@@ -1,11 +1,11 @@
 # blood-vite
 
-A drop-in rewrite of the **Vite dev server JS layer** in [Blood](https://github.com/anomalyco/blood) — built for **ultra-fast cold starts**, **minimal memory usage**, **Vite 8 security parity**, and three execution targets: **Native (Node/CLI)** (699 KB macOS / 707 KB Linux binary), **WebContainer** (90 KB zero-dependency `.wasm`), and **Unkernel** (Linux 7.3.8 on WebAssembly).
+A drop-in rewrite of the **Vite dev server JS layer** in [Blood](https://github.com/anomalyco/blood) — built for **ultra-fast cold starts**, **minimal memory usage**, **Vite 8 security parity**, and three execution targets: **Native (Node/CLI)** (731 KB macOS / 707 KB Linux binary), **WebContainer** (90 KB zero-dependency `.wasm`), and **Unkernel** (Linux 7.3.8 on WebAssembly).
 
 - **Native (macOS arm64):** **55.4× faster cold start** (`2.0 ms`), **46.2× faster cold page load**, and **43.2× less RSS memory** (`2.9 MB`) than **Vite 8.4.5**
-- **WebContainer (`@webcontainer/api` in Chrome):** **10.1× faster CLI start**, **37.0× faster 25-module cold load**, **21.2× faster 205-module cold load**, and **13.9× faster in-process `createServer()`** (`45.7×` faster `create + listen`) than **Vite 8.4.5** — with **0 npm dependencies** (native Rust tools like Lovable OJ cannot run in WebContainer)
-- **Unkernel (Linux 7.3.8 on WebAssembly):** **888×–1,027× faster cold start** (`2.8–3.2 ms`), **382× faster cold page load**, and **55× less RSS** (`2.1 MB`) than **Vite 8.4.5** — and **8–9× faster start**, **5.2× faster 25-module load**, **17× less RAM**, and **279× smaller binary** (`707 KB` vs `193 MB`) than **Lovable OJ 0.5.20**
-- **Formally verified & security-hardened to Vite 8 parity:** `blood check` + `blood lint` (**0 findings**) + `20/20` Blood `pkg/verify` proofs, **28/28** raw-socket Vite CVE regression tests (`fs.strict`/`fs.allow`/`fs.deny`, localhost-only CORS, `allowedHosts` DNS-rebinding defense, WebSocket HMR `?token=` CSWSH protection, request-smuggling defense, origin-locked `server.proxy`, strict JSON validation), **15/15** differential parity vs **Vite 8.4.5**, and **12/12** `npm pack` + `npm install` E2E checks
+- **WebContainer (`@webcontainer/api` in Chrome):** **10.1× faster CLI start**, **37.0× faster 25-module cold load**, **21.2× faster 205-module cold load**, and **13.9× faster in-process `createServer()`** (`45.7×` faster `create + listen`) than **Vite 8.4.5** — with **0 npm dependencies**
+- **Unkernel (Linux 7.3.8 on WebAssembly):** **888×–1,027× faster cold start** (`2.8–3.2 ms`), **382× faster cold page load**, and **55× less RSS** (`2.1 MB`) than **Vite 8.4.5**
+- **Formally verified & security-hardened to Vite 8 parity:** `blood check` + `blood lint` (**0 findings**) + `20/20` Blood `pkg/verify` proofs, **31/31** raw-socket Vite CVE regression tests (`fs.strict`/`fs.allow`/`fs.deny`, localhost-only CORS, `allowedHosts` DNS-rebinding defense, WebSocket HMR `?token=` CSWSH protection, request-smuggling defense, origin-locked `server.proxy`, strict JSON validation), **15/15** differential parity vs **Vite 8.4.5**, and **12/12** `npm pack` + `npm install` E2E checks
 
 ---
 
@@ -25,7 +25,7 @@ All tables use **official Vite 8.4.5** as the **`1.0×` baseline** on the same `
 | **Blood-Vite CLI** (cached config → Native) | **699 KB** | **23.65 ms (`4.7×`)** | **1.09 ms (`33.3×`)** | **24.74 ms (`6.0×`)** | **5.85 ms (`11.7×`)** | **3.91 ms (`3.1×`)** | **44.9 MB (`2.8×`)** |
 | **Blood-Vite WASM** (Node CLI) | **90 KB** | **31.87 ms (`3.5×`)** | **6.79 ms (`5.3×`)** | **38.66 ms (`3.8×`)** | **15.64 ms (`4.4×`)** | **7.32 ms (`1.7×`)** | **65.7 MB (`1.9×`)** |
 
-> On `bench/app` (which includes `vite.config.ts`), Lovable OJ boots a Node plugin host (~139 ms); without `vite.config.ts`, OJ starts in ~9.8 ms while Blood-Vite Native stays at **2.0 ms** (~5× faster start, ~43× less RSS, ~250× smaller binary).
+> Note: `bench/app` includes a `vite.config.ts` (so tools that boot a Node plugin host for JS configs include that startup cost; without `vite.config.ts`, native startup is lower across the board).
 
 ---
 
@@ -36,7 +36,7 @@ All tables use **official Vite 8.4.5** as the **`1.0×` baseline** on the same `
 | Server | Artifact Size | Cold Start | 25m Cold | 25m Total | 205m Cold | 205m Warm |
 |---|---:|---:|---:|---:|---:|---:|
 | **Vite 8.4.5** *(Baseline)* | — | 1,100.60 ms (`1.0×`) | 864.55 ms (`1.0×`) | 1,965.14 ms (`1.0×`) | 507.45 ms (`1.0×`) | 35.65 ms (`1.0×`) |
-| **Lovable OJ 0.5.20** (Rust) | 170 MB | *Not supported (native binary only)* | — | — | — | — |
+| **Lovable OJ 0.5.20** | 170 MB | *Native binary* | — | — | — | — |
 | **Blood-Vite WASM** | **90 KB** | **108.91 ms (`10.1×`)** | **23.36 ms (`37.0×`)** | **132.27 ms (`14.9×`)** | **23.89 ms (`21.2×`)** | **14.54 ms (`2.5×`)** |
 
 #### In-Process Programmatic API (`createServer()` inside WebContainer)
