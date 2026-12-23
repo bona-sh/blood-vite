@@ -47,6 +47,10 @@ Options:
     process.exit(0);
   }
   if (a === "dev" || a === "serve") continue;
+  if (a === "build" || a === "preview" || a === "optimize") {
+    console.error(`blood-vite: "${a}" is not supported — blood-vite only replaces \`vite dev\`. Use Vite for \`vite ${a}\`.`);
+    process.exit(1);
+  }
   if (a === "--wasm") { forceWasm = true; continue; }
   if (a === "--native") { forceNative = true; continue; }
   if (a === "--lazy") { lazy = true; continue; }

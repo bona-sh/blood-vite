@@ -199,6 +199,12 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let start_ns = std.sys.Clock.now()
         let args = std.os.args()
+        for a in args {
+            if a == "build" || a == "preview" || a == "optimize" {
+                std.sys.Stdio.eprintln("blood-vite: \"$a\" is not supported — blood-vite only replaces `vite dev`.")
+                return 1
+            }
+        }
         let cfg = parse_cli_config(args)
         canonicalize_config_paths(mut cfg)
 

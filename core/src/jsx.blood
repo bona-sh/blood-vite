@@ -352,6 +352,46 @@ priv fn transform_jsx_slice_into(b: [u8], mut out: std.bytes.Bytes, depth: u64) 
     }
 }
 
+@overflow(wrap)
+priv fn jsx_contains_bytes(hay: [u8], needle: [u8]) -> bool {
+    let hl = hay.len()
+    let nl = needle.len()
+    if nl == 0 || nl > hl { return false }
+    let first = needle[0]
+    let i: u64 = 0
+    while i + nl <= hl {
+        if hay[i] == first {
+            let eq = for j in 1..nl {
+                if hay[i + j] != needle[j] { break false }
+            } else {
+                true
+            }
+            if eq { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn jsx_has_react_binding(b: [u8]) -> bool {
+    jsx_contains_bytes(b, "import React")
+        || jsx_contains_bytes(b, "as React")
+        || jsx_contains_bytes(b, "const React")
+        || jsx_contains_bytes(b, "let React")
+        || jsx_contains_bytes(b, "var React")
+        || jsx_contains_bytes(b, "function React")
+}
+
 pub fn transform_jsx_bytes_into(b: [u8], mut out: std.bytes.Bytes) {
-    transform_jsx_slice_into(b, mut out, 0)
+    if jsx_has_react_binding(b) {
+        transform_jsx_slice_into(b, mut out, 0)
+        return
+    }
+    let tmp = std.bytes.Bytes.with_capacity(b.len() + 128)
+    transform_jsx_slice_into(b, mut tmp, 0)
+    let view = tmp.view_of()
+    if jsx_contains_bytes(view, "React.createElement(") || jsx_contains_bytes(view, "React.Fragment") {
+        out.push_str("import React from \"react\";\n")
+    }
+    out.push_bytes(view)
 }

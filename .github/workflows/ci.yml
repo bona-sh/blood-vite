@@ -1,0 +1,163 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BLOOD_VERSION: "0.0.19"
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+jobs:
+  verify:
+    name: Verify & Test (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/blood
+          key: blood-v${{ env.BLOOD_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install Blood toolchain (SHA-256 verified)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$HOME/.local/blood"
+          if [ -x "$dir/blood" ] && [ -s "$dir/std-store/sysroot.k2" ]; then
+            echo "Using cached Blood v$BLOOD_VERSION at $dir"
+          else
+            if [ -e "$dir" ] || [ -L "$dir" ]; then
+              if [ ! -L "$dir" ] && [ -d "$dir/std-store" ]; then
+                find -P "$dir/std-store" -type d -exec chmod u+w {} + || :
+              fi
+              rm -rf "$dir"
+            fi
+            platform="$(uname -sm)"
+            case "$platform" in
+              "Darwin arm64") host="macos-arm64" ;;
+              "Linux x86_64") host="linux-x86_64" ;;
+              "Linux aarch64") host="linux-arm64" ;;
+              *)
+                echo "No prebuilt Blood v$BLOOD_VERSION archive for $platform" >&2
+                exit 1
+                ;;
+            esac
+            mkdir -p "$HOME/.local"
+            tmp="$(mktemp -d "$HOME/.local/blood.XXXXXX")"
+            cleanup() {
+              rc=$?
+              if [ ! -L "$tmp" ] && [ ! -L "$tmp/install" ] &&
+                 [ ! -L "$tmp/install/std-store" ] && [ -d "$tmp/install/std-store" ]; then
+                find -P "$tmp/install/std-store" -type d -exec chmod u+w {} + || :
+              fi
+              rm -rf "$tmp" || :
+              return "$rc"
+            }
+            trap cleanup EXIT
+            archive="blood-${BLOOD_VERSION}-${host}.tar.gz"
+            base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+            curl -fsSL "$base/$archive" -o "$tmp/$archive"
+            curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+            (
+              cd -- "$tmp"
+              grep "  ${archive}\$" SHA256SUMS.txt > archive.sha256
+              if command -v sha256sum >/dev/null; then
+                sha256sum -c archive.sha256
+              else
+                shasum -a 256 -c archive.sha256
+              fi
+            )
+            mkdir "$tmp/install"
+            tar -xzf "$tmp/$archive" -C "$tmp/install"
+            if [ ! -x "$tmp/install/blood" ] || [ ! -s "$tmp/install/std-store/sysroot.k2" ]; then
+              echo "Expected blood binary and std-store/sysroot.k2 at archive root" >&2
+              exit 1
+            fi
+            mv "$tmp/install" "$dir"
+          fi
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/blood" --version
+
+      - name: Install wasm-ld and wasm-opt
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install lld binaryen
+          if [ -d "/opt/homebrew/opt/lld/bin" ]; then
+            echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
+            export PATH="/opt/homebrew/opt/lld/bin:$PATH"
+          fi
+          wasm_ld="$(command -v wasm-ld)"
+          echo "BLOOD_WASM_LD=$wasm_ld" >> "$GITHUB_ENV"
+          "$wasm_ld" --version
+          wasm-opt --version
+          clang --version | head -n 2
+
+      - name: Blood check, lint, unit/guard tests, and fuzz tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood check
+          blood lint core server wasm
+          blood test --skip-tag fuzz --guard
+          blood test --engine vm --tag fuzz --fuzz 200
+
+      - name: Build Native binary and WASM module
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/build-npm.mjs
+
+      - name: Install bench/app dependencies for Vite parity suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix bench/app install --no-audit --no-fund
+
+      - name: Run security, Vite parity, and drop-in test suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          node test/security.test.mjs
+          node test/vite-parity.test.mjs
+          node test/drop-in.test.mjs
+
+      - name: Run Cloudflare Workers (workerd) test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/workerd-ci
+          printf '{"private":true}\n' > /tmp/workerd-ci/package.json
+          npm --prefix /tmp/workerd-ci install --no-save --no-audit --no-fund workerd
+          WORKERD_BIN=/tmp/workerd-ci/node_modules/.bin/workerd node test/worker.test.mjs
+
+      - name: Dry-run npm pack for publishable packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd packages/darwin-arm64 && npm pack --dry-run)
+          (cd packages/blood-vite && npm pack --dry-run)

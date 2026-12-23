@@ -689,7 +689,18 @@ priv fn resolve_or_build_wire(mut state: ServerState, raw_target: str, accepts_h
 
         let is_ts = is_ts_like(path)
         let is_jsx = is_jsx_ext(path)
-        let spans = if is_ts {
+        let use_scratch_a = is_ts || is_jsx
+        let spans = if is_jsx {
+            state.scratch_a.clear()
+            if is_ts {
+                let ts_tmp = std.bytes.Bytes.with_capacity(raw.len() + 64)
+                let _ = strip_ts_and_scan_into(raw, mut ts_tmp)
+                transform_jsx_bytes_into(ts_tmp.view_of(), mut state.scratch_a)
+            } else {
+                transform_jsx_bytes_into(raw, mut state.scratch_a)
+            }
+            scan_import_spans_bytes(state.scratch_a.view_of())
+        } else if is_ts {
             state.scratch_a.clear()
             strip_ts_and_scan_into(raw, mut state.scratch_a)
         } else {
@@ -698,7 +709,7 @@ priv fn resolve_or_build_wire(mut state: ServerState, raw_target: str, accepts_h
 
         let has_rewritten = spans.len() > 0
         if has_rewritten {
-            let code_view = if is_ts { state.scratch_a.view_of() } else { raw.view_of() }
+            let code_view = if use_scratch_a { state.scratch_a.view_of() } else { raw.view_of() }
             let raw_specs: Vec<str> = Vec.with_capacity(spans.len())
             for sp in spans {
                 let spec_str = slice_to_str_lossy(code_view[sp.start..sp.end])
@@ -711,13 +722,13 @@ priv fn resolve_or_build_wire(mut state: ServerState, raw_target: str, accepts_h
                 resolved.push(move r)
             }
             state.scratch_b.clear()
-            let final_code_view = if is_ts { state.scratch_a.view_of() } else { raw.view_of() }
+            let final_code_view = if use_scratch_a { state.scratch_a.view_of() } else { raw.view_of() }
             rewrite_byte_spans_into(final_code_view, spans, resolved, mut state.scratch_b)
         }
 
         let cur_in = if has_rewritten {
             state.scratch_b.view_of()
-        } else if is_ts {
+        } else if use_scratch_a {
             state.scratch_a.view_of()
         } else {
             raw.view_of()
@@ -726,21 +737,13 @@ priv fn resolve_or_build_wire(mut state: ServerState, raw_target: str, accepts_h
         let needs_env = contains_bytes(cur_in, "import.meta.env")
         let needs_define = state.cfg.define_keys.len() > 0
 
-        if is_jsx || needs_env || needs_define {
+        if needs_env || needs_define {
             state.scratch_c.clear()
             if needs_env {
                 ensure_env_loaded(mut state)
                 state.scratch_c.push_str(state.env_preamble)
             }
-            if is_jsx {
-                let jsx_tmp = std.bytes.Bytes.with_capacity(cur_in.len() + 256)
-                transform_jsx_bytes_into(cur_in, mut jsx_tmp)
-                if needs_define {
-                    apply_defines_into(jsx_tmp.view_of(), state.cfg.define_keys, state.cfg.define_vals, mut state.scratch_c)
-                } else {
-                    state.scratch_c.push_bytes(jsx_tmp.view_of())
-                }
-            } else if needs_define {
+            if needs_define {
                 apply_defines_into(cur_in, state.cfg.define_keys, state.cfg.define_vals, mut state.scratch_c)
             } else {
                 state.scratch_c.push_bytes(cur_in)
