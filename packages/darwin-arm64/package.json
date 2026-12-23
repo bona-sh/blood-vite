@@ -1,8 +1,13 @@
 {
-  "name": "@blood-vite/darwin-arm64",
+  "name": "blood-vite-darwin-arm64",
   "version": "0.1.0",
   "description": "Native macOS arm64 binary for blood-vite",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/julionav/blood-vite.git",
+    "directory": "packages/darwin-arm64"
+  },
   "os": [
     "darwin"
   ],

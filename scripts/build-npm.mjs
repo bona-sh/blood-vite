@@ -20,7 +20,7 @@ function run(cmd, env = process.env) {
 run("blood test && blood check");
 run("blood build main --release --opt 3 --lto thin -o packages/blood-vite/dist/blood-vite");
 
-// Copy native binary into @blood-vite/darwin-arm64 if on darwin-arm64
+// Copy native binary into blood-vite-darwin-arm64 if on darwin-arm64
 if (process.platform === "darwin" && process.arch === "arm64") {
   fs.copyFileSync(path.join(distDir, "blood-vite"), path.join(darwinBinDir, "blood-vite"));
   fs.chmodSync(path.join(darwinBinDir, "blood-vite"), 0o755);

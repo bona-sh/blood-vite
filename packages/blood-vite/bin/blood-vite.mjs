@@ -87,10 +87,10 @@ function isExecutableRegularFile(filePath, mustStayInsideDir) {
 async function resolveNativeBinary() {
   const pkgRoot = fileURLToPath(new URL("..", import.meta.url));
   const ownPkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, "package.json"), "utf8"));
-  const expectedName = `@blood-vite/${process.platform}-${process.arch}`;
+  const expectedName = `blood-vite-${process.platform}-${process.arch}`;
   const binRel = `bin/blood-vite${process.platform === "win32" ? ".exe" : ""}`;
 
-  // 1. Check version-pinned optional platform package (@blood-vite/<platform>-<arch>)
+  // 1. Check version-pinned optional platform package (blood-vite-<platform>-<arch>)
   try {
     const pkgJsonUrl = import.meta.resolve(`${expectedName}/package.json`);
     const pkgJsonPath = fileURLToPath(pkgJsonUrl);

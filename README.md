@@ -85,7 +85,7 @@ Blood-Vite enforces the same dev-server security boundaries as official Vite 6/7
 - **Filesystem confinement (`server.fs.strict`, `fs.allow`, `fs.deny`):** Restricts `/@fs/` and disk reads to workspace `fs.allow`, blocks traversal (`..`, non-origin targets, `%2e`/`%2f`/`%5c`/`%00`, `#`, Windows `\`), and denies `.env`, `.env.*`, `*.{crt,pem}`, `**/.git/**`, and internal `.blood-vite` config artifacts case-insensitively (`403`) across all query modifiers (`?raw`, `?inline`, `?url`, `?import`).
 - **Browser Cross-Origin & DNS Rebinding protection (CVE-2025-24010):** Uses Vite 6.0.9+ localhost-only CORS (`defaultAllowedOrigins`) + `Vary: Origin` + `OPTIONS` preflight (never hardcoded `*`), validates `Host` headers against `server.allowedHosts` (`403`), and protects WebSocket HMR upgrades with `Host`, `Origin`, and a per-process random `?token=` embedded in `/@vite/client`.
 - **HTTP/1.1 framing, proxy & transform safety:** Rejects ambiguous `Content-Length`/`Transfer-Encoding` request smuggling, locks `server.proxy` rewrites to the configured target origin (preventing `//` SSRF), validates `.json` strictly before emitting ESM, bounds JSX/TS recursion & WASM buffers dynamically, and isolates WebContainer `net.Socket` writes from pooled `Buffer` slabs.
-- **Version-pinned native binary resolution:** `@blood-vite/<platform>-<arch>` is resolved via exact version-pinned `optionalDependencies` with manifest, `os`/`cpu`, and `realpath` verification.
+- **Version-pinned native binary resolution:** `blood-vite-<platform>-<arch>` is resolved via exact version-pinned `optionalDependencies` with manifest, `os`/`cpu`, and `realpath` verification.
 
 ---
 
