@@ -19,7 +19,7 @@ function hashConfigContent(configPath) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export const version = "0.1.0";
+export const version = "0.1.1";
 
 export const DEFAULT_FS_DENY = [
   ".env",
