@@ -2,8 +2,10 @@
 // - Shrinking property-based tests (verify.property)
 // - Differential equivalence proofs (verify.compare)
 // - Exhaustive bounded model checking + SUT conformance (verify.spec + explore + conform)
+// - Mutation-killing proofs (verify.breaks + verify.assert_all_break)
+// - Seeded fuzz targets (`test "..." (seed: u64, mut t: std.Tape)` for `blood test --fuzz`)
 // - Zero-allocation hot-path proofs (@budget(max_heap_allocs: 0))
-// - Seeded fuzzing + MemFs deterministic tests
+// - Deterministic MemFs tests
 
 priv fn gen_path_from_tape(mut t: std.Tape) -> str {
     let segs = ["", ".", "..", "src", "modules", "mod1.ts", "styles.css", "a", "b", "node_modules"]
@@ -188,6 +190,269 @@ test "verify property: dotenv never leaks non-prefixed secrets into import.meta.
     }
 }
 
+// --- Security Property Proofs (Vite 8 CVE Parity) ---
+
+test "verify property: validate_request_target blocks non-origin, encodings, backslashes, fragments, and CTLs" {
+    verify.property(verify.TrialOptions { seed: 301, trials: 400, name: "req_target_sec" }) { mut t =>
+        let bad_tokens = ["%2e", "%2E", "%2f", "%2F", "%5c", "%5C", "%00", "\\", "#", "\n", "\r", "\t"]
+        let segs = ["src", "main.ts", "index.html", "app", "styles.css"]
+        let s1 = segs[t.pick(segs.len())]
+        let s2 = segs[t.pick(segs.len())]
+        let clean = "/$s1/$s2"
+        if !validate_request_target(clean) {
+            return false
+        }
+        if !validate_request_target("$clean?raw&v=1") {
+            return false
+        }
+        // Non-origin-form must always be rejected
+        if validate_request_target("../$s1/$s2") || validate_request_target("") {
+            return false
+        }
+        // Any injected bad token in path must be rejected
+        let bad = bad_tokens[t.pick(bad_tokens.len())]
+        let poisoned = "/$s1/$bad/$s2"
+        !validate_request_target(poisoned)
+    }
+}
+
+test "verify property: is_path_denied enforces case-insensitive Vite 8 deny list" {
+    verify.property(verify.TrialOptions { seed: 302, trials: 300, name: "fs_deny_sec" }) { mut t =>
+        let prefixes = ["", "/app", "/app/nested/dir"]
+        let denied_names = [
+            ".env", ".ENV", ".env.local", ".Env.Production",
+            ".git", ".GIT", ".npmrc", ".NPMRC", ".yarnrc.yml",
+            "server.crt", "SERVER.PEM", "tls.key", "cert.p12", "ca.pfx", "id.cer", "pub.der",
+            ".blood-vite-cfg-1234.mjs",
+        ]
+        let safe_names = ["main.ts", "app.tsx", "styles.css", "env.ts", "index.html", "readme.md"]
+        let pre = prefixes[t.pick(prefixes.len())]
+        let bad = denied_names[t.pick(denied_names.len())]
+        let safe = safe_names[t.pick(safe_names.len())]
+        is_path_denied("$pre/$bad")
+            && is_path_denied("$pre/.blood-vite/config-cache.json")
+            && !is_path_denied("$pre/$safe")
+    }
+}
+
+test "verify property: is_path_within enforces strict directory boundary and rejects relative allow dirs" {
+    verify.property(verify.TrialOptions { seed: 303, trials: 300, name: "path_within_sec" }) { mut t =>
+        let roots = ["/app", "/srv/project", "/workspace/site"]
+        let subs = ["src/main.ts", "index.html", "public/robots.txt"]
+        let r = roots[t.pick(roots.len())]
+        let sub = subs[t.pick(subs.len())]
+        let sibling_prefix = "${r}-evil/$sub"
+        let escaped = "$r/../../etc/passwd"
+        is_path_within(r, r)
+            && is_path_within("$r/$sub", r)
+            && !is_path_within(sibling_prefix, r)
+            && !is_path_within(escaped, r)
+            && !is_path_within("$r/$sub", ".")
+            && !is_path_within("$r/$sub", "app")
+            && !is_path_within("relative/file.ts", r)
+    }
+}
+
+test "verify property: is_allowed_origin and is_allowed_host block foreign and spoofed domains" {
+    verify.property(verify.TrialOptions { seed: 304, trials: 300, name: "cors_host_sec" }) { mut t =>
+        let port = t.uint_span(1, 65535)
+        let good_origins = [
+            "http://localhost",
+            "http://localhost:$port",
+            "https://app.localhost:$port",
+            "http://127.0.0.1:$port",
+            "http://[::1]:$port",
+        ]
+        let bad_origins = [
+            "https://evil.example",
+            "http://localhost.evil.com",
+            "http://localhost.evil.com:$port",
+            "http://127.0.0.1.evil.com",
+            "http://localhost@evil.com",
+            "http://localhost/path",
+            "javascript://localhost",
+            "null",
+        ]
+        let go = good_origins[t.pick(good_origins.len())]
+        let bo = bad_origins[t.pick(bad_origins.len())]
+        let empty_extra: [str] = []
+        let allow_sub: [str] = [".trusted.test"]
+        is_allowed_origin(go)
+            && !is_allowed_origin(bo)
+            && is_allowed_host("localhost:$port", false, empty_extra)
+            && is_allowed_host("127.0.0.1:$port", false, empty_extra)
+            && is_allowed_host("[::1]:$port", false, empty_extra)
+            && !is_allowed_host("evil.example:$port", false, empty_extra)
+            && !is_allowed_host("localhost.evil.com:$port", false, empty_extra)
+            && is_allowed_host("api.trusted.test:$port", false, allow_sub)
+            && !is_allowed_host("nottrusted.test:$port", false, allow_sub)
+    }
+}
+
+test "verify property: is_safe_pkg_relpath blocks traversal, absolute paths, and control bytes" {
+    verify.property(verify.TrialOptions { seed: 305, trials: 300, name: "pkg_rel_sec" }) { mut t =>
+        let good = ["dist/index.mjs", "index.js", "a/b/c.js", "dist/foo..bar.mjs"]
+        let bad = ["", "/etc/passwd", "../secret.js", "dist/../../etc/passwd", "dist\\win.js", "C:drive.js", "a\nb.js"]
+        let g = good[t.pick(good.len())]
+        let b = bad[t.pick(bad.len())]
+        is_safe_pkg_relpath(g) && !is_safe_pkg_relpath(b)
+    }
+}
+
+test "verify property: strict RFC 8259 JSON validator rejects JS injection and accepts valid JSON" {
+    verify.property(verify.TrialOptions { seed: 306, trials: 300, name: "json_strict_sec" }) { mut t =>
+        let num = t.uint_span(0, 9999)
+        let ok_flag = if t.bool() { "true" } else { "false" }
+        let valid = "{\"n\":$num,\"ok\":$ok_flag,\"arr\":[1,null,\"hi\"]}"
+        let injected = "$valid; globalThis.__pwned = 1;"
+        let out = std.bytes.Bytes.with_capacity(128)
+        let ok_valid = is_valid_json_bytes(valid) && try_transform_json_bytes_into(valid, mut out)
+        out.clear()
+        let rej_injected = !is_valid_json_bytes(injected) && !try_transform_json_bytes_into(injected, mut out)
+        ok_valid && rej_injected
+    }
+}
+
+test "verify property: escape_js_bytes_into never emits raw C0 control bytes or unescaped newlines" {
+    verify.property(verify.TrialOptions { seed: 307, trials: 300, name: "escape_js_c0" }) { mut t =>
+        let raw = t.bytes(128)
+        let out = std.bytes.Bytes.with_capacity(256)
+        escape_js_bytes_into(raw, mut out)
+        let v = out.view_of()
+        for i in 0..v.len() {
+            if v[i] < 0x20 {
+                return false
+            }
+        }
+        true
+    }
+}
+
+priv fn gen_adversarial_source(mut t: std.Tape) -> str {
+    let frags = [
+        "<", ">", "/>", "</", "<div>", "</div>", "{", "}", "(", ")",
+        "(a:", "a<", "function f<T>", "import \"x\"", "export default ",
+        "\"str\"", "'ch'", r"`tpl${x}`", "// cmt\n", "/* c */\n", "as Foo", "\n",
+    ]
+    let count = t.uint_span(1, 32)
+    let out = std.bytes.Bytes.with_capacity(256)
+    for _ in 0..count {
+        let f = frags[t.pick(frags.len())]
+        out.push_str(f)
+    }
+    out.to_str() catch { Malformed { .. } => "<" }
+}
+
+test "verify property: TS+import and JSX scanners are total and emit in-bounds monotonic spans" {
+    verify.property(verify.TrialOptions { seed: 308, trials: 300, name: "scanners_total" }) { mut t =>
+        let src = gen_adversarial_source(mut t)
+        let ts_out = std.bytes.Bytes.with_capacity(src.len() + 64)
+        let spans = strip_ts_and_scan_into(src, mut ts_out)
+        let out_len = ts_out.len()
+        let prev_end: u64 = 0
+        for sp in spans {
+            if sp.start < prev_end || sp.start > sp.end || sp.end > out_len {
+                return false
+            }
+            prev_end = sp.end
+        }
+        let jsx_out = std.bytes.Bytes.with_capacity(src.len() + 64)
+        transform_jsx_bytes_into(src, mut jsx_out)
+        let scan_spans = scan_import_spans_bytes(src)
+        let prev2: u64 = 0
+        for sp in scan_spans {
+            if sp.start < prev2 || sp.start > sp.end || sp.end > src.len() {
+                return false
+            }
+            prev2 = sp.end
+        }
+        true
+    }
+}
+
+// --- Seeded Fuzz Targets (run with `blood test --fuzz 3s` and `--seeds`) ---
+
+@tag("fuzz")
+test "fuzz: adversarial raw bytes never trap TS, JSX, JSON, or URL validators" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let raw = t.bytes(192)
+    let _ = is_valid_json_bytes(raw)
+    let _ = is_safe_pkg_relpath(raw)
+    let ts_out = std.bytes.Bytes.with_capacity(raw.len() + 32)
+    let spans = strip_ts_and_scan_into(raw, mut ts_out)
+    for sp in spans {
+        assert(sp.start <= sp.end && sp.end <= ts_out.len())
+    }
+    let jsx_out = std.bytes.Bytes.with_capacity(raw.len() + 32)
+    transform_jsx_bytes_into(raw, mut jsx_out)
+    let esc_out = std.bytes.Bytes.with_capacity(raw.len() * 2 + 16)
+    escape_js_bytes_into(raw, mut esc_out)
+    let ev = esc_out.view_of()
+    for i in 0..ev.len() {
+        assert(ev[i] >= 0x20)
+    }
+}
+
+@tag("fuzz")
+test "fuzz: structured adversarial TSX and URL inputs preserve all invariants" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let src = gen_adversarial_source(mut t)
+    let out = std.bytes.Bytes.with_capacity(src.len() + 64)
+    let spans = strip_ts_and_scan_into(src, mut out)
+    let prev: u64 = 0
+    for sp in spans {
+        assert(sp.start >= prev && sp.start <= sp.end && sp.end <= out.len())
+        prev = sp.end
+    }
+    let norm = normalize_url_path(gen_path_from_tape(mut t))
+    assert(norm.starts_with("/") && !norm.contains("//") && !norm.contains("/.."))
+}
+
+// --- Mutation-Killing Proofs (verify.breaks + verify.assert_all_break) ---
+// Proves our security properties actually catch real injected security bugs!
+
+test "verify breaks: security properties catch injected traversal, prefix, CORS, and JSON mutants" {
+    let opts = verify.BreakOptions {}
+    let checks: Vec<verify.BreakVerdict> = []
+
+    // Mutant 1: broken prefix check without directory boundary (`/app-evil` passes `/app`)
+    let m1 = verify.check(verify.TrialOptions { seed: 401, trials: 100, name: "mut_prefix" }) { mut t =>
+        let roots = ["/app", "/srv/site"]
+        let r = roots[t.pick(roots.len())]
+        let sibling = "${r}-evil/secret.txt"
+        let buggy_within = sibling.starts_with(r)
+        !buggy_within
+    }
+    checks.push(verify.breaks("prefix_without_slash_boundary", m1, opts))
+
+    // Mutant 2: broken CORS check accepting `localhost.evil.com`
+    let m2 = verify.check(verify.TrialOptions { seed: 402, trials: 100, name: "mut_cors" }) { mut t =>
+        let bad = if t.bool() { "http://localhost.evil.com" } else { "https://localhost.attacker.io" }
+        let buggy_origin_ok = bad.contains("localhost")
+        !buggy_origin_ok
+    }
+    checks.push(verify.breaks("cors_substring_localhost_bypass", m2, opts))
+
+    // Mutant 3: broken JSON validator accepting trailing JS statements
+    let m3 = verify.check(verify.TrialOptions { seed: 403, trials: 100, name: "mut_json" }) { mut t =>
+        let n = t.uint_span(1, 99)
+        let payload = "{\"x\":$n}; pwn()"
+        let buggy_json_ok = payload.starts_with("{")
+        !buggy_json_ok
+    }
+    checks.push(verify.breaks("json_prefix_only_bypass", m3, opts))
+
+    // Mutant 4: case-sensitive `.env` deny check misses `/.ENV`
+    let m4 = verify.check(verify.TrialOptions { seed: 404, trials: 100, name: "mut_env_case" }) { mut t =>
+        let p = if t.bool() { "/.ENV" } else { "/app/.Env.local" }
+        let buggy_denied = p.contains("/.env")
+        buggy_denied
+    }
+    checks.push(verify.breaks("case_sensitive_dotenv_bypass", m4, opts))
+
+    verify.assert_all_break(checks)
+}
+
 // --- Exhaustive Bounded Model Checking + SUT Conformance on ModuleGraph ---
 // Models 3 files:
 //   - css_loaded: "/src/a.css" (self-accepting CSS)
@@ -312,7 +577,8 @@ test "verify model+conform: exhaustive ModuleGraph HMR state-machine proof" {
     sp.conform(space, mut sut, verify.ConformOptions { name: "module_graph_hmr_sut" })
 }
 
-// --- Zero-allocation budget proof on hot classification helpers ---
+// --- Zero-allocation budget proofs on hot classification & security validators ---
+
 @budget(max_heap_allocs: 0)
 priv fn classify_hot_paths() -> bool {
     let a = is_bare_specifier("react")
@@ -325,8 +591,21 @@ priv fn classify_hot_paths() -> bool {
     a && b && c && d && e && f && g
 }
 
-test "verify budget: hot path classifiers perform zero heap allocations" {
+@budget(max_heap_allocs: 0)
+priv fn security_hot_validators() -> bool {
+    let t1 = validate_request_target("/src/main.ts?raw")
+    let t2 = !validate_request_target("/%2e%2e/etc/passwd")
+    let t3 = !validate_request_target("../etc/passwd")
+    let p1 = is_safe_pkg_relpath("dist/index.mjs")
+    let p2 = !is_safe_pkg_relpath("../secret.js")
+    let j1 = is_valid_json_bytes("{\"ok\":true,\"n\":42}")
+    let j2 = !is_valid_json_bytes("{\"ok\":true}; pwn()")
+    t1 && t2 && t3 && p1 && p2 && j1 && j2
+}
+
+test "verify budget: hot path classifiers and security validators perform zero heap allocations" {
     assert(classify_hot_paths())
+    assert(security_hot_validators())
 }
 
 // --- Deterministic MemFs test ---

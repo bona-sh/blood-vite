@@ -317,41 +317,42 @@ pub fn is_allowed_host(host_header: str, allow_all: bool, extra_hosts: [str]) ->
     false
 }
 
-pub fn normalize_url_path(path: str) -> str {
+pub fn normalize_url_path(path: str) -> str ensures { r => r.starts_with("/") } {
     // Fast path: already normalized absolute path without `..`, `//`, or `/.`
     if path.starts_with("/") && !path.contains("/.") && !path.contains("//") {
-        return path.clone()
-    }
-    let parts = path.split("/")
-    let stack: Vec<str> = []
-    for p in parts {
-        if p.is_empty() || p == "." {
-            continue
-        }
-        if p == ".." {
-            if !stack.is_empty() {
-                let popped: Result<str, NotFound> = try stack.pop()
-                match popped {
-                    .Ok(_) => ()
-                    .Err(_) => ()
-                }
+        path.clone()
+    } else {
+        let parts = path.split("/")
+        let stack: Vec<str> = []
+        for p in parts {
+            if p.is_empty() || p == "." {
+                continue
             }
-        } else {
-            stack.push(p.clone())
+            if p == ".." {
+                if !stack.is_empty() {
+                    let popped: Result<str, NotFound> = try stack.pop()
+                    match popped {
+                        .Ok(_) => ()
+                        .Err(_) => ()
+                    }
+                }
+            } else {
+                stack.push(p.clone())
+            }
         }
-    }
-    let out = std.bytes.Bytes.with_capacity(path.len() + 2)
-    out.push_byte('/')
-    for i in 0..stack.len() {
-        if i > 0 {
-            out.push_byte('/')
+        let out = std.bytes.Bytes.with_capacity(path.len() + 2)
+        out.push_byte('/')
+        for i in 0..stack.len() {
+            if i > 0 {
+                out.push_byte('/')
+            }
+            out.push_str(stack[i])
         }
-        out.push_str(stack[i])
+        out.to_str() catch { Malformed { .. } => "/" }
     }
-    out.to_str() catch { Malformed { .. } => "/" }
 }
 
-pub fn url_dirname(url: str) -> str {
+pub fn url_dirname(url: str) -> str ensures { r => r.starts_with("/") } {
     let n = url.len()
     if n == 0 {
         return "/"

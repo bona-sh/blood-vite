@@ -3,12 +3,12 @@
 
 @overflow(wrap)
 @inline(always)
-priv fn rotl32(v: u32, bits: u32) -> u32 {
+priv fn rotl32(v: u32, bits: u32) -> u32 requires bits > 0u32 && bits < 32u32 {
     (v << bits) | (v >> (32u32 - bits))
 }
 
 @overflow(wrap)
-pub fn sha1_digest(data: [u8]) -> Vec<u8> {
+pub fn sha1_digest(data: [u8]) -> Vec<u8> ensures { r => r.len() == 20 } {
     let orig_len = data.len()
     let bit_len = orig_len * 8
 
@@ -99,7 +99,7 @@ pub fn sha1_digest(data: [u8]) -> Vec<u8> {
 }
 
 @overflow(wrap)
-pub fn base64_encode(data: [u8]) -> str {
+pub fn base64_encode(data: [u8]) -> str ensures { r => r.len() % 4 == 0 } {
     let table: [u8] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     let n = data.len()
     let out = std.bytes.Bytes.with_capacity(((n + 2) / 3) * 4)
@@ -129,7 +129,7 @@ pub fn base64_encode(data: [u8]) -> str {
     bytes_to_str_lossy(out)
 }
 
-pub fn ws_accept_key(client_key: str) -> str {
+pub fn ws_accept_key(client_key: str) -> str ensures { r => r.len() == 28 } {
     let combined = "${client_key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     let digest = sha1_digest(combined)
     base64_encode(digest)

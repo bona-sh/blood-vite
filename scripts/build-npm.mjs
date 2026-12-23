@@ -17,7 +17,7 @@ function run(cmd, env = process.env) {
   execSync(cmd, { cwd: root, stdio: "inherit", env });
 }
 
-run("blood test && blood check");
+run("blood check && blood lint core server wasm && blood test --skip-tag fuzz --guard && blood test --engine vm --tag fuzz --fuzz 200");
 run("blood build main --release --opt 3 --lto thin -o packages/blood-vite/dist/blood-vite");
 
 // Copy native binary into blood-vite-darwin-arm64 if on darwin-arm64
@@ -26,9 +26,13 @@ if (process.platform === "darwin" && process.arch === "arm64") {
   fs.chmodSync(path.join(darwinBinDir, "blood-vite"), 0o755);
 }
 
-const wasmLd =
-  process.env.BLOOD_WASM_LD ||
-  `${process.env.HOME}/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/gcc-ld/wasm-ld`;
+const wasmLdCandidates = [
+  process.env.BLOOD_WASM_LD,
+  "/opt/homebrew/bin/wasm-ld",
+  "/opt/homebrew/opt/lld/bin/wasm-ld",
+  `${process.env.HOME}/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/gcc-ld/wasm-ld`,
+].filter(Boolean);
+const wasmLd = wasmLdCandidates.find((p) => fs.existsSync(p)) || "wasm-ld";
 
 run(
   "blood build vite_wasm --release --opt 3 --lto thin --target wasm32-unknown-unknown --emit cdylib -o packages/blood-vite/dist/blood_vite.raw.wasm",
