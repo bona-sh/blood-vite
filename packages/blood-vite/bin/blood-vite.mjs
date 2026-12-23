@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 // Blood-Vite drop-in CLI for Node.js & WebContainer.
-// Automatically uses the Native Blood binary (~2ms start, ~2MB RSS) when available and no JS plugins/proxy are needed,
-// and seamlessly uses the Blood WASM engine (82KB, zero npm deps) on WebContainer, `--wasm`, or when JS plugins/proxy are configured.
+// Automatically uses the verified Native Blood binary (~1.6ms start, ~2.5MB RSS) when available
+// and compatible with the resolved Vite config, and seamlessly uses the Blood WASM engine
+// (zero npm deps) on WebContainer, `--wasm`, or when JS plugins/proxy/custom security config are active.
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 
@@ -34,6 +39,7 @@ Options:
   --base <path>       Public base path (default: /)
   --mode, -m <mode>   Set env mode (default: development)
   --config, -c <file> Use specified config file
+  --lazy              Disable background pre-warm
   --wasm              Force Blood WASM engine (Node & WebContainer)
   --native            Force Native Blood binary
   -v, --version       Display version number
@@ -59,24 +65,54 @@ Options:
   if (!a.startsWith("-")) { root = a; }
 }
 
-async function resolveNativeBinary() {
-  const fs = await import("node:fs");
-  const { fileURLToPath } = await import("node:url");
-  // 1. Check platform-specific optional npm package (@blood-vite/<platform>-<arch>)
+function isExecutableRegularFile(filePath, mustStayInsideDir) {
   try {
-    const pkgBin = `@blood-vite/${process.platform}-${process.arch}/bin/blood-vite${process.platform === "win32" ? ".exe" : ""}`;
-    const resolved = import.meta.resolve(pkgBin);
-    const p = fileURLToPath(resolved);
-    if (fs.existsSync(p)) return p;
-  } catch {}
-  // 2. Check bundled dist/blood-vite
-  const localUrl = new URL(`../dist/blood-vite${process.platform === "win32" ? ".exe" : ""}`, import.meta.url);
-  const localPath = fileURLToPath(localUrl);
-  if (fs.existsSync(localPath)) return localPath;
-  return null;
+    const realFile = fs.realpathSync.native(filePath);
+    const realDir = fs.realpathSync.native(mustStayInsideDir);
+    const rel = path.relative(realDir, realFile);
+    if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+      return null;
+    }
+    const st = fs.statSync(realFile);
+    if (!st.isFile()) return null;
+    if (process.platform !== "win32") {
+      fs.accessSync(realFile, fs.constants.X_OK);
+    }
+    return realFile;
+  } catch {
+    return null;
+  }
 }
 
-if (forceWasm) {
+async function resolveNativeBinary() {
+  const pkgRoot = fileURLToPath(new URL("..", import.meta.url));
+  const ownPkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, "package.json"), "utf8"));
+  const expectedName = `@blood-vite/${process.platform}-${process.arch}`;
+  const binRel = `bin/blood-vite${process.platform === "win32" ? ".exe" : ""}`;
+
+  // 1. Check version-pinned optional platform package (@blood-vite/<platform>-<arch>)
+  try {
+    const pkgJsonUrl = import.meta.resolve(`${expectedName}/package.json`);
+    const pkgJsonPath = fileURLToPath(pkgJsonUrl);
+    const pkgDir = path.dirname(pkgJsonPath);
+    const platPkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8"));
+    if (
+      platPkg.name === expectedName &&
+      platPkg.version === ownPkg.version &&
+      (!Array.isArray(platPkg.os) || platPkg.os.includes(process.platform)) &&
+      (!Array.isArray(platPkg.cpu) || platPkg.cpu.includes(process.arch))
+    ) {
+      const verified = isExecutableRegularFile(path.join(pkgDir, binRel), pkgDir);
+      if (verified) return verified;
+    }
+  } catch {}
+
+  // 2. Check bundled dist/blood-vite (source checkout / vendored distribution)
+  const localPath = path.join(pkgRoot, "dist", `blood-vite${process.platform === "win32" ? ".exe" : ""}`);
+  return isExecutableRegularFile(localPath, pkgRoot);
+}
+
+async function startWasm() {
   const { createServer } = await import("../src/wasm-host.mjs");
   const server = await createServer({
     root,
@@ -92,41 +128,41 @@ if (forceWasm) {
   });
   await server.listen();
   server.printUrls();
+}
+
+if (forceWasm) {
+  await startWasm();
 } else {
   const nativeBin = await resolveNativeBinary();
   let useNative = Boolean(nativeBin);
-  const nativeArgs = ["--root", root];
+  const absRoot = path.resolve(root);
+  const nativeArgs = ["--root", absRoot];
+  const effectiveMode = mode || "development";
 
-  // Fast disk-cached config extraction (`.blood-vite/config-cache.json`)!
-  // On cache hit with no JS plugins/proxy, skips loading WASM & vite.config.ts completely!
-  if (useNative && !forceNative && configFile !== false) {
+  // Content-hashed disk-cached config extraction (`.blood-vite/config-cache.json`).
+  // Routes to WASM whenever JS plugins, proxy, or custom WASM-only security config are present.
+  if (useNative && configFile !== false) {
     const { findConfigFile, readCachedConfigMeta, writeCachedConfigMeta, resolveConfig } = await import("../src/config.mjs");
-    const cfgPath = findConfigFile(root, configFile);
+    const cfgPath = findConfigFile(absRoot, configFile);
     if (cfgPath) {
-      let meta = readCachedConfigMeta(root, cfgPath);
+      let meta = readCachedConfigMeta(absRoot, cfgPath, effectiveMode);
       if (!meta) {
         const { loadBloodCoreSync } = await import("../src/wasm-host.mjs");
         const resolved = await resolveConfig(
           {
-            root,
+            root: absRoot,
             configFile: cfgPath,
-            base,
-            mode,
-            server: {
-              ...(port !== undefined ? { port } : {}),
-              ...(host !== undefined ? { host } : {}),
-              ...(strictPort ? { strictPort } : {}),
-            },
+            mode: effectiveMode,
           },
           "serve",
-          mode || "development",
+          effectiveMode,
           loadBloodCoreSync()
         );
-        writeCachedConfigMeta(root, cfgPath, resolved);
-        meta = readCachedConfigMeta(root, cfgPath);
+        writeCachedConfigMeta(absRoot, cfgPath, resolved);
+        meta = readCachedConfigMeta(absRoot, cfgPath, effectiveMode);
       }
       if (meta) {
-        if (meta.hasPlugins || meta.hasProxy) {
+        if (!forceNative && (meta.hasPlugins || meta.hasProxy || meta.hasCustomSecurityConfig)) {
           useNative = false;
         } else {
           if (port === undefined) port = meta.port;
@@ -134,6 +170,11 @@ if (forceWasm) {
           if (!strictPort) strictPort = meta.strictPort;
           if (!base) base = meta.base;
           if (!mode) mode = meta.mode;
+          if (meta.publicDir && meta.publicDir !== "public") nativeArgs.push("--publicDir", meta.publicDir);
+          if (meta.envPrefix && meta.envPrefix !== "VITE_") nativeArgs.push("--envPrefix", meta.envPrefix);
+          if (meta.allowAllHosts) nativeArgs.push("--allow-all-hosts");
+          for (const h of meta.allowedHosts || []) nativeArgs.push("--allowedHost", h);
+          for (const dir of meta.fsAllow || []) nativeArgs.push("--fs-allow", dir);
           for (const [k, v] of meta.aliases || []) nativeArgs.push("--alias", `${k}=${v}`);
           for (const [k, v] of meta.defines || []) nativeArgs.push("--define", `${k}=${v}`);
         }
@@ -151,24 +192,13 @@ if (forceWasm) {
 
     const { spawn } = await import("node:child_process");
     const child = spawn(nativeBin, nativeArgs, { stdio: "inherit" });
+    child.on("error", async () => {
+      await startWasm();
+    });
     child.on("exit", (code) => process.exit(code ?? 0));
     process.on("SIGINT", () => child.kill("SIGINT"));
     process.on("SIGTERM", () => child.kill("SIGTERM"));
   } else {
-    const { createServer } = await import("../src/wasm-host.mjs");
-    const server = await createServer({
-      root,
-      configFile,
-      base,
-      mode,
-      lazy,
-      server: {
-        ...(port !== undefined ? { port } : {}),
-        ...(host !== undefined ? { host } : {}),
-        ...(strictPort ? { strictPort } : {}),
-      },
-    });
-    await server.listen();
-    server.printUrls();
+    await startWasm();
   }
 }

@@ -82,7 +82,9 @@ pub fn bv_transform_css_inline(css_bytes: [u8], mut out: [u8]) -> i32 {
 @export("bv_transform_json")
 pub fn bv_transform_json(input: [u8], mut out: [u8]) -> i32 {
     let b = std.bytes.Bytes.with_capacity(input.len() + 24)
-    transform_json_bytes_into(input, mut b)
+    if !try_transform_json_bytes_into(input, mut b) {
+        return -2
+    }
     copy_slice_to_out(b.view_of(), mut out)
 }
 

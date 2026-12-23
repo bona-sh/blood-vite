@@ -12,6 +12,10 @@
   "files": [
     "bin/blood-vite"
   ],
+  "exports": {
+    "./package.json": "./package.json",
+    "./bin/blood-vite": "./bin/blood-vite"
+  },
   "publishConfig": {
     "access": "public"
   }

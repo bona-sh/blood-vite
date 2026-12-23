@@ -88,8 +88,15 @@ priv fn prev_allows_jsx(b: [u8], pos: u64) -> bool {
 // Parses a single JSX element or fragment starting at `pos` (where `b[pos] == '<'`)
 // and writes `React.createElement(...)` into `out`. Returns the byte index after the closing tag.
 @overflow(wrap)
-priv fn parse_jsx_element(b: [u8], pos: u64, mut out: std.bytes.Bytes) -> u64 {
+priv fn parse_jsx_element(b: [u8], pos: u64, mut out: std.bytes.Bytes, depth: u64) -> u64 {
     let n = b.len()
+    if depth >= 128 || pos + 1 >= n {
+        if pos < n {
+            out.push_byte(b[pos])
+            return pos + 1
+        }
+        return n
+    }
     let i = pos + 1
 
     // Fragment: <>...</>
@@ -99,10 +106,19 @@ priv fn parse_jsx_element(b: [u8], pos: u64, mut out: std.bytes.Bytes) -> u64 {
     if is_fragment {
         i += 1
     } else {
+        if !jsx_is_id_start(b[i]) {
+            out.push_byte('<')
+            return pos + 1
+        }
         while i < n && jsx_is_id_char(b[i]) {
             i += 1
         }
         tag_end = i
+    }
+
+    if !is_fragment && tag_end <= tag_start {
+        out.push_byte('<')
+        return pos + 1
     }
 
     out.push_str("React.createElement(")
@@ -129,12 +145,15 @@ priv fn parse_jsx_element(b: [u8], pos: u64, mut out: std.bytes.Bytes) -> u64 {
             // Spread attribute `{...expr}`
             if b[i] == '{' && i + 3 < n && b[i + 1] == '.' && b[i + 2] == '.' && b[i + 3] == '.' {
                 let close = jsx_find_balanced_brace_end(b, i)
+                let slice_end = if close <= n { close } else { n }
                 if prop_count > 0 { props_buf.push_str(", ") }
                 props_buf.push_str("...")
-                transform_jsx_slice_into(b[i + 4..close], mut props_buf)
+                if i + 4 <= slice_end {
+                    transform_jsx_slice_into(b[i + 4..slice_end], mut props_buf, depth + 1)
+                }
                 has_props = true
                 prop_count += 1
-                i = jsx_skip_ws(b, close + 1)
+                i = if close < n { jsx_skip_ws(b, close + 1) } else { n }
                 continue
             }
 
@@ -173,8 +192,11 @@ priv fn parse_jsx_element(b: [u8], pos: u64, mut out: std.bytes.Bytes) -> u64 {
                     i = qend
                 } else if i < n && b[i] == '{' {
                     let close = jsx_find_balanced_brace_end(b, i)
-                    transform_jsx_slice_into(b[i + 1..close], mut props_buf)
-                    i = close + 1
+                    let slice_end = if close <= n { close } else { n }
+                    if i + 1 <= slice_end {
+                        transform_jsx_slice_into(b[i + 1..slice_end], mut props_buf, depth + 1)
+                    }
+                    i = if close < n { close + 1 } else { n }
                 } else {
                     props_buf.push_str("true")
                 }
@@ -220,20 +242,26 @@ priv fn parse_jsx_element(b: [u8], pos: u64, mut out: std.bytes.Bytes) -> u64 {
         }
         // Nested JSX element
         if b[i] == '<' {
+            if i + 1 >= n || !(b[i + 1] == '>' || jsx_is_id_start(b[i + 1])) || depth + 1 >= 128 {
+                out.push_str(", \"<\"")
+                i += 1
+                continue
+            }
             out.push_str(", ")
-            i = parse_jsx_element(b, i, mut out)
+            i = parse_jsx_element(b, i, mut out, depth + 1)
             continue
         }
         // Expression child `{expr}`
         if b[i] == '{' {
             let close = jsx_find_balanced_brace_end(b, i)
+            let slice_end = if close <= n { close } else { n }
             let expr_s = jsx_skip_ws(b, i + 1)
             // Skip empty `{/* comment */}` or whitespace-only braces
-            if expr_s < close && !(b[expr_s] == '/' && expr_s + 1 < close && b[expr_s + 1] == '*') {
+            if expr_s < slice_end && !(b[expr_s] == '/' && expr_s + 1 < slice_end && b[expr_s + 1] == '*') {
                 out.push_str(", ")
-                transform_jsx_slice_into(b[i + 1..close], mut out)
+                transform_jsx_slice_into(b[i + 1..slice_end], mut out, depth + 1)
             }
-            i = close + 1
+            i = if close < n { close + 1 } else { n }
             continue
         }
         // Text child
@@ -280,8 +308,12 @@ priv fn parse_jsx_element(b: [u8], pos: u64, mut out: std.bytes.Bytes) -> u64 {
 }
 
 @overflow(wrap)
-priv fn transform_jsx_slice_into(b: [u8], mut out: std.bytes.Bytes) {
+priv fn transform_jsx_slice_into(b: [u8], mut out: std.bytes.Bytes, depth: u64) {
     let n = b.len()
+    if depth >= 128 {
+        out.push_bytes(b)
+        return
+    }
     let i: u64 = 0
     let run_start: u64 = 0
 
@@ -308,7 +340,7 @@ priv fn transform_jsx_slice_into(b: [u8], mut out: std.bytes.Bytes) {
             if i > run_start {
                 out.push_bytes(b[run_start..i])
             }
-            i = parse_jsx_element(b, i, mut out)
+            i = parse_jsx_element(b, i, mut out, depth + 1)
             run_start = i
             continue
         }
@@ -321,5 +353,5 @@ priv fn transform_jsx_slice_into(b: [u8], mut out: std.bytes.Bytes) {
 }
 
 pub fn transform_jsx_bytes_into(b: [u8], mut out: std.bytes.Bytes) {
-    transform_jsx_slice_into(b, mut out)
+    transform_jsx_slice_into(b, mut out, 0)
 }

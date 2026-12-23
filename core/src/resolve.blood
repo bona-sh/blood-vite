@@ -24,15 +24,20 @@ pub fn is_bare_specifier(spec: str) -> bool {
 pub fn parse_bare_specifier(spec: str) -> BareSpec {
     if spec.starts_with("@") {
         let first_slash = spec.find("/") catch { NotFound { .. } => spec.len() }
-        if first_slash >= spec.len() {
-            return BareSpec { pkg: spec.clone(), subpath: "" }
+        if first_slash >= spec.len() || first_slash + 1 >= spec.len() {
+            return BareSpec { pkg: "", subpath: "" }
         }
         let second_slash = spec.find_from("/", first_slash + 1) catch { NotFound { .. } => spec.len() }
+        let pkg = spec[0..second_slash].clone()
+        let name_part = spec[first_slash + 1..second_slash]
+        if name_part.is_empty() || name_part == "." || name_part == ".." {
+            return BareSpec { pkg: "", subpath: "" }
+        }
         if second_slash >= spec.len() {
-            return BareSpec { pkg: spec.clone(), subpath: "" }
+            return BareSpec { pkg, subpath: "" }
         }
         return BareSpec {
-            pkg: spec[0..second_slash].clone()
+            pkg
             subpath: spec[second_slash + 1..spec.len()].clone()
         }
     }
@@ -44,6 +49,266 @@ pub fn parse_bare_specifier(spec: str) -> BareSpec {
         pkg: spec[0..slash].clone()
         subpath: spec[slash + 1..spec.len()].clone()
     }
+}
+
+// Vite-compatible request-target validation: must be origin-form (`/...`),
+// and reject `#`, `\`, NUL/C0 control bytes, and percent-encoded path separators/dots.
+@overflow(wrap)
+pub fn validate_request_target(raw: str) -> bool {
+    let b: [u8] = raw
+    let n = b.len()
+    if n == 0 || b[0] != '/' {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        let c = b[i]
+        if c < 0x20 || c == 0x7f || c == '#' || c == '\\' {
+            return false
+        }
+        if c == '?' {
+            // Validate remaining query bytes for control chars / `#` only
+            let q = i + 1
+            while q < n {
+                let qc = b[q]
+                if qc < 0x20 || qc == 0x7f || qc == '#' {
+                    return false
+                }
+                q += 1
+            }
+            return true
+        }
+        if c == '%' && i + 2 < n {
+            let h1 = to_ascii_lower(b[i + 1])
+            let h2 = to_ascii_lower(b[i + 2])
+            // Reject %00, %2e (.), %2f (/), %5c (\) in path component
+            if (h1 == '0' && h2 == '0')
+                || (h1 == '2' && (h2 == 'e' || h2 == 'f'))
+                || (h1 == '5' && h2 == 'c')
+            {
+                return false
+            }
+        }
+        i += 1
+    }
+    true
+}
+
+@inline(always)
+priv fn to_ascii_lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+@overflow(wrap)
+priv fn ascii_lower_str(s: str) -> str {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        out.push_byte(to_ascii_lower(b[i]))
+        i += 1
+    }
+    out.to_str() catch { Malformed { .. } => s.clone() }
+}
+
+// Vite default `server.fs.deny`: `['.env', '.env.*', '*.{crt,pem}', '**/.git/**']`
+// plus Blood-Vite internal config temp/cache files. Matched case-insensitively.
+pub fn is_path_denied(norm_path: str) -> bool {
+    let lower = ascii_lower_str(norm_path)
+    let parts = lower.split("/")
+    for p in parts {
+        if p.is_empty() {
+            continue
+        }
+        if p == ".env" || p.starts_with(".env.") || p == ".git"
+            || p.ends_with(".crt") || p.ends_with(".pem")
+            || p.starts_with(".blood-vite-cfg-")
+        {
+            return true
+        }
+    }
+    if lower.contains("/.blood-vite/config-cache.json") {
+        return true
+    }
+    false
+}
+
+// Boundary-aware path containment (`candidate == dir || candidate.starts_with(dir + "/")`).
+pub fn is_path_within(candidate: str, allowed_dir: str) -> bool {
+    let c = normalize_url_path(candidate)
+    let d = normalize_url_path(allowed_dir)
+    if d == "/" {
+        return c.starts_with("/")
+    }
+    let d_clean = if d.ends_with("/") { d[0..d.len() - 1].clone() } else { d }
+    if c == d_clean {
+        return true
+    }
+    c.starts_with("$d_clean/")
+}
+
+// Checks whether a package entry/subpath stays strictly inside the package directory.
+@overflow(wrap)
+pub fn is_safe_pkg_relpath(rel: [u8]) -> bool {
+    let n = rel.len()
+    if n == 0 || rel[0] == '/' || rel[0] == '\\' {
+        return false
+    }
+    let seg_start: u64 = 0
+    let i: u64 = 0
+    while i <= n {
+        let at_end = i == n
+        let c: u8 = if at_end { '/' } else { rel[i] }
+        if !at_end && (c < 0x20 || c == 0x7f || c == '\\' || c == ':') {
+            return false
+        }
+        if c == '/' {
+            let seg_len = i - seg_start
+            if seg_len == 2 && rel[seg_start] == '.' && rel[seg_start + 1] == '.' {
+                return false
+            }
+            seg_start = i + 1
+        }
+        i += 1
+    }
+    true
+}
+
+// Vite 6.0.9+ defaultAllowedOrigins (CVE-2025-24010):
+// allows `http(s)://localhost`, `*.localhost`, `127.0.0.1`, `[::1]` with optional `:port`.
+pub fn is_allowed_origin(origin: str) -> bool {
+    let lower = ascii_lower_str(origin)
+    let rest = if lower.starts_with("http://") {
+        lower[7..lower.len()]
+    } else if lower.starts_with("https://") {
+        lower[8..lower.len()]
+    } else {
+        return false
+    }
+    if rest.is_empty() || rest.contains("/") || rest.contains("@") || rest.contains("?") || rest.contains("#") {
+        return false
+    }
+    is_loopback_hostport(rest)
+}
+
+@overflow(wrap)
+priv fn is_digits_only(s: str) -> bool {
+    let b: [u8] = s
+    if b.len() == 0 || b.len() > 5 { return false }
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] < '0' || b[i] > '9' { return false }
+        i += 1
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn is_loopback_hostport(hostport: str) -> bool {
+    if hostport.starts_with("[::1]") {
+        if hostport.len() == 5 { return true }
+        if hostport.len() > 6 && hostport.byte(5) == ':' {
+            return is_digits_only(hostport[6..hostport.len()])
+        }
+        return false
+    }
+    let colon = hostport.find(":") catch { NotFound { .. } => hostport.len() }
+    let host = hostport[0..colon]
+    if colon < hostport.len() {
+        if !is_digits_only(hostport[colon + 1..hostport.len()]) {
+            return false
+        }
+    }
+    if host == "localhost" || host == "127.0.0.1" {
+        return true
+    }
+    if host.ends_with(".localhost") && host.len() > 10 {
+        let sub: [u8] = host[0..host.len() - 10]
+        let i: u64 = 0
+        while i < sub.len() {
+            let c = sub[i]
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.') {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn is_ipv4_literal(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    for p in parts {
+        let b: [u8] = p
+        if b.len() == 0 || b.len() > 3 { return false }
+        let val: u64 = 0
+        let i: u64 = 0
+        while i < b.len() {
+            if b[i] < '0' || b[i] > '9' { return false }
+            val = val * 10 + (b[i] - '0').to_u64()
+            i += 1
+        }
+        if val > 255 { return false }
+    }
+    true
+}
+
+// Vite 6.0.9+ Host header validation (`server.allowedHosts`, CVE-2025-24010).
+@overflow(wrap)
+pub fn is_allowed_host(host_header: str, allow_all: bool, extra_hosts: [str]) -> bool {
+    if allow_all {
+        return true
+    }
+    let lower = ascii_lower_str(host_header.trim())
+    if lower.is_empty() || lower.contains("/") || lower.contains("@") || lower.contains(" ") {
+        return false
+    }
+    if is_loopback_hostport(lower) {
+        return true
+    }
+    // Bracketed IPv6 literal `[...]` with optional `:port`
+    if lower.starts_with("[") {
+        let rb = lower.find("]") catch { NotFound { .. } => return false }
+        let inner: [u8] = lower[1..rb]
+        if inner.len() == 0 { return false }
+        let i: u64 = 0
+        while i < inner.len() {
+            let c = inner[i]
+            if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == ':' || c == '.') {
+                return false
+            }
+            i += 1
+        }
+        if rb + 1 == lower.len() { return true }
+        if rb + 2 <= lower.len() && lower.byte(rb + 1) == ':' {
+            return is_digits_only(lower[rb + 2..lower.len()])
+        }
+        return false
+    }
+    let colon = lower.find(":") catch { NotFound { .. } => lower.len() }
+    let hostname = lower[0..colon]
+    if colon < lower.len() && !is_digits_only(lower[colon + 1..lower.len()]) {
+        return false
+    }
+    if is_ipv4_literal(hostname) {
+        return true
+    }
+    for allowed in extra_hosts {
+        let al = ascii_lower_str(allowed.trim())
+        if al.is_empty() { continue }
+        if al.starts_with(".") {
+            let bare = al[1..al.len()]
+            if hostname == bare || hostname.ends_with(al) {
+                return true
+            }
+        } else if hostname == al {
+            return true
+        }
+    }
+    false
 }
 
 pub fn normalize_url_path(path: str) -> str {
@@ -194,8 +459,13 @@ pub fn resolve_pkg_entry(pkg_json: str, subpath: str) -> str {
 }
 
 priv fn strip_leading_dot_slash(s: str) -> str {
-    if s.starts_with("./") {
-        return s[2..s.len()].clone()
+    let trimmed = if s.starts_with("./") {
+        s[2..s.len()].clone()
+    } else {
+        s.clone()
     }
-    s.clone()
+    if !is_safe_pkg_relpath(trimmed) {
+        return ""
+    }
+    trimmed
 }

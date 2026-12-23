@@ -171,7 +171,8 @@ export default defineConfig({
   const tsx = await (await fetch(`${base}/src/App.tsx`)).text();
   assert(!tsx.includes("interface Props"), "TS interface not stripped");
   assert(tsx.includes('"/src/Button.module.css"'), `Alias @ failed: ${tsx}`);
-  assert(tsx.includes('"/.blood-vite/deps/fake-cjs.js"'), `Bare CJS pre-cache resolve failed: ${tsx}`);
+  const depMatch = /"(\/\.blood-vite\/deps\/fake-cjs_[0-9a-f]+\.js)"/.exec(tsx);
+  assert(depMatch, `Bare CJS pre-cache resolve failed: ${tsx}`);
   assert(tsx.includes("React.createElement(\"button\""), `JSX transform failed: ${tsx}`);
   assert(tsx.includes('"2.0.0"'), `define __APP_VER__ failed: ${tsx}`);
   assert(tsx.includes('"VITE_APP_NAME":"BloodDropIn"'), `import.meta.env failed: ${tsx}`);
@@ -181,7 +182,7 @@ export default defineConfig({
   const cssMod = await (await fetch(`${base}/src/Button.module.css`)).text();
   assert(cssMod.includes("updateStyle") && cssMod.includes('"btn": "btn_'), `CSS module failed: ${cssMod}`);
 
-  const cjsMod = await (await fetch(`${base}/.blood-vite/deps/fake-cjs.js`)).text();
+  const cjsMod = await (await fetch(`${base}${depMatch[1]}`)).text();
   assert(cjsMod.includes("export const answer = __cjs_exports.answer;"), `CJS interop failed: ${cjsMod}`);
 
   const virtMod = await (await fetch(`${base}/@id/virtual:hello`)).text();

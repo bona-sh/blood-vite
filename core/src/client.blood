@@ -129,7 +129,8 @@ export function createHotContext(ownerPath) {
 
 if (typeof window !== "undefined" && typeof WebSocket !== "undefined") {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const socketUrl = proto + "://" + location.host + "/";
+  const wsToken = "__BLOOD_VITE_WS_TOKEN__";
+  const socketUrl = proto + "://" + location.host + "/" + (wsToken && !wsToken.startsWith("__") ? "?token=" + encodeURIComponent(wsToken) : "");
   function connect() {
     const socket = new WebSocket(socketUrl, "vite-hmr");
     activeSocket = socket;
@@ -185,4 +186,11 @@ if (typeof window !== "undefined" && typeof WebSocket !== "undefined") {
   connect();
 }
 """
+}
+
+pub fn vite_client_js_with_token(token: str) -> str {
+    if token.is_empty() {
+        return vite_client_js()
+    }
+    vite_client_js().replace("__BLOOD_VITE_WS_TOKEN__", token)
 }

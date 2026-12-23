@@ -18,15 +18,30 @@ export interface ProxyOptions {
   rewrite?: (path: string) => string;
 }
 
+export interface CorsOptions {
+  origin?: boolean | string | RegExp | Array<string | RegExp>;
+  methods?: string;
+  allowedHeaders?: string;
+  credentials?: boolean;
+}
+
+export interface FileSystemServeOptions {
+  strict?: boolean;
+  allow?: string[];
+  deny?: string[];
+}
+
 export interface ServerOptions {
   host?: string | boolean;
   port?: number;
   strictPort?: boolean;
-  cors?: boolean;
+  cors?: boolean | CorsOptions;
   headers?: Record<string, string>;
   proxy?: Record<string, string | ProxyOptions>;
   open?: boolean | string;
   hmr?: boolean | Record<string, unknown>;
+  allowedHosts?: string[] | true;
+  fs?: FileSystemServeOptions;
 }
 
 export interface Plugin {
@@ -50,7 +65,7 @@ export interface UserConfig {
   mode?: string;
   publicDir?: string | false;
   cacheDir?: string;
-  envDir?: string;
+  envDir?: string | false;
   envPrefix?: string | string[];
   define?: Record<string, unknown>;
   plugins?: Array<Plugin | Plugin[] | null | undefined | false>;

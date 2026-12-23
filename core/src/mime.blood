@@ -84,22 +84,6 @@ pub fn is_html(path: str) -> bool {
 
 pub fn escape_js_string(s: str) -> str {
     let b = std.bytes.Bytes.with_capacity(s.len() + 16)
-    let n = s.len()
-    for i in 0..n {
-        let c = s.byte(i)
-        if c == '\\' {
-            b.push_str("\\\\")
-        } else if c == '"' {
-            b.push_str("\\\"")
-        } else if c == '\n' {
-            b.push_str("\\n")
-        } else if c == '\r' {
-            b.push_str("\\r")
-        } else if c == '\t' {
-            b.push_str("\\t")
-        } else {
-            b.push_byte(c)
-        }
-    }
+    escape_js_bytes_into(s, mut b)
     bytes_to_str_lossy(b)
 }

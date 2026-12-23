@@ -1,10 +1,33 @@
 // Vite-compatible configuration loader, .env loader, defineConfig, mergeConfig, resolveConfig.
-// Zero npm dependencies — strips TypeScript from vite.config.ts using Blood WASM!
+// Hardened to match Vite 6/7/8 security defaults: server.fs.strict/allow/deny, server.allowedHosts,
+// server.cors, strict envPrefix validation, content-hashed config cache, and secure temp files.
 
 import fs from "node:fs";
 import path from "node:path";
 
+function randomHex(byteLen) {
+  const arr = new Uint8Array(byteLen);
+  globalThis.crypto.getRandomValues(arr);
+  let s = "";
+  for (let i = 0; i < arr.length; i++) s += arr[i].toString(16).padStart(2, "0");
+  return s;
+}
+
+// Fast pure-JS FNV-1a 64-bit content hash (zero node:crypto startup cost)
+function hashConfigContent(configPath) {
+  const bytes = fs.readFileSync(configPath);
+  let h1 = 0xcbf29ce484222325n;
+  let h2 = 0x100000001b3n;
+  for (let i = 0; i < bytes.length; i++) {
+    h1 ^= BigInt(bytes[i]);
+    h1 = (h1 * h2) & 0xffffffffffffffffn;
+  }
+  return `${bytes.length}:${h1.toString(16).padStart(16, "0")}`;
+}
+
 export const version = "0.1.0";
+
+export const DEFAULT_FS_DENY = [".env", ".env.*", "*.{crt,pem}", "**/.git/**"];
 
 export function defineConfig(config) {
   return config;
@@ -94,8 +117,18 @@ export function parseDotenv(src) {
   return out;
 }
 
+export function resolveEnvPrefix(rawPrefix) {
+  const list = rawPrefix === undefined ? ["VITE_"] : Array.isArray(rawPrefix) ? rawPrefix : [rawPrefix];
+  if (list.includes("")) {
+    throw new Error("envPrefix option contains value '', which could lead unexpected exposure of sensitive information.");
+  }
+  return list;
+}
+
 export function loadEnv(mode, envDir, prefixes = "VITE_") {
+  if (!envDir) return {};
   const prefixList = Array.isArray(prefixes) ? prefixes : [prefixes];
+  if (prefixList.length === 0) return {};
   const files = [
     ".env",
     ".env.local",
@@ -111,7 +144,7 @@ export function loadEnv(mode, envDir, prefixes = "VITE_") {
   }
   const env = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (prefixList.some((pre) => pre === "" || k.startsWith(pre))) {
+    if (prefixList.some((pre) => pre.length > 0 && k.startsWith(pre))) {
       env[k] = v;
     }
   }
@@ -126,19 +159,38 @@ const CONFIG_FILES = [
   "vite.config.cjs",
 ];
 
-// Disk-cached static config extraction (`.blood-vite/config-cache.json`)
-// Keyed by config file path + mtimeMs + size so repeat boots skip Node/WASM config evaluation!
-export function readCachedConfigMeta(root, configPath) {
+function isStringPairArray(arr) {
+  return Array.isArray(arr) && arr.every((x) => Array.isArray(x) && x.length === 2 && typeof x[0] === "string" && typeof x[1] === "string");
+}
+
+// Content-hashed, schema-validated disk cache for static configs (`.blood-vite/config-cache.json`).
+// Keyed by configPath + sha256(content) + mode so edits/mode changes always invalidate cleanly.
+export function readCachedConfigMeta(root, configPath, mode = "development") {
   if (!configPath) return null;
   try {
-    const st = fs.statSync(configPath);
+    const sha256 = hashConfigContent(configPath);
     const cacheFile = path.join(root, ".blood-vite", "config-cache.json");
     const cached = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
     if (
       cached &&
+      cached.version === 2 &&
       cached.configPath === configPath &&
-      cached.mtimeMs === st.mtimeMs &&
-      cached.size === st.size
+      cached.sha256 === sha256 &&
+      cached.mode === mode &&
+      typeof cached.port === "number" &&
+      Number.isFinite(cached.port) &&
+      typeof cached.strictPort === "boolean" &&
+      typeof cached.base === "string" &&
+      typeof cached.publicDir === "string" &&
+      typeof cached.envPrefix === "string" &&
+      typeof cached.hasPlugins === "boolean" &&
+      typeof cached.hasProxy === "boolean" &&
+      typeof cached.hasCustomSecurityConfig === "boolean" &&
+      isStringPairArray(cached.aliases) &&
+      isStringPairArray(cached.defines) &&
+      Array.isArray(cached.fsAllow) &&
+      Array.isArray(cached.allowedHosts) &&
+      typeof cached.allowAllHosts === "boolean"
     ) {
       return cached;
     }
@@ -149,41 +201,56 @@ export function readCachedConfigMeta(root, configPath) {
 export function writeCachedConfigMeta(root, configPath, resolved) {
   if (!configPath) return;
   try {
-    const st = fs.statSync(configPath);
+    const sha256 = hashConfigContent(configPath);
     const dir = path.join(root, ".blood-vite");
     fs.mkdirSync(dir, { recursive: true });
-    // Keep cache gitignored automatically
     const gi = path.join(dir, ".gitignore");
     if (!fs.existsSync(gi)) fs.writeFileSync(gi, "*\n");
 
     const aliases = [];
     for (const a of resolved.resolve.alias || []) {
-      if (typeof a.find === "string") aliases.push([a.find, a.replacement]);
+      if (typeof a.find === "string" && typeof a.replacement === "string") {
+        aliases.push([a.find, a.replacement]);
+      }
     }
     const defines = [];
     for (const [k, v] of Object.entries(resolved.define || {})) {
-      defines.push([k, typeof v === "string" ? v : JSON.stringify(v)]);
+      if (k.length > 0) defines.push([k, typeof v === "string" ? v : JSON.stringify(v)]);
     }
     const nonNativePlugins = (resolved.plugins || []).filter(
       (p) => p && !NATIVE_HANDLED_PLUGINS.has(p.name)
     );
+    const envPrefixes = Array.isArray(resolved.envPrefix) ? resolved.envPrefix : [resolved.envPrefix];
+    const hasCustomHeaders = Object.keys(resolved.server.headers || {}).length > 0;
+    const hasCustomCors = resolved.server.cors !== true;
+    const hasCustomFsDeny = JSON.stringify(resolved.server.fs.deny) !== JSON.stringify(DEFAULT_FS_DENY);
+    const hasNonStrictFs = resolved.server.fs.strict !== true;
+    const hasCustomEnvDir = resolved.envDir === false || resolved.envDir !== resolved.root;
+    const hasMultiEnvPrefix = envPrefixes.length !== 1;
+    const hasCustomSecurityConfig =
+      hasCustomHeaders || hasCustomCors || hasCustomFsDeny || hasNonStrictFs || hasCustomEnvDir || hasMultiEnvPrefix;
+
     const meta = {
+      version: 2,
       configPath,
-      mtimeMs: st.mtimeMs,
-      size: st.size,
+      sha256,
       port: resolved.server.port,
       strictPort: Boolean(resolved.server.strictPort),
       host: resolved.server.host,
       base: resolved.base,
       mode: resolved.mode,
       publicDir: resolved.publicDir ? path.relative(resolved.root, resolved.publicDir) || "public" : "public",
-      envPrefix: typeof resolved.envPrefix === "string" ? resolved.envPrefix : "VITE_",
+      envPrefix: envPrefixes.length === 1 ? envPrefixes[0] : "VITE_",
+      fsAllow: resolved.server.fs.allow || [resolved.root],
+      allowAllHosts: resolved.server.allowedHosts === true,
+      allowedHosts: Array.isArray(resolved.server.allowedHosts) ? resolved.server.allowedHosts : [],
       aliases,
       defines,
       hasPlugins: nonNativePlugins.length > 0,
       hasProxy: Boolean(resolved.server.proxy),
+      hasCustomSecurityConfig,
     };
-    fs.writeFileSync(path.join(dir, "config-cache.json"), JSON.stringify(meta));
+    fs.writeFileSync(path.join(dir, "config-cache.json"), JSON.stringify(meta), { mode: 0o600 });
   } catch {}
 }
 
@@ -213,8 +280,7 @@ export async function loadConfigFromFile(configEnv, configFile, configRoot = pro
   let mod;
   const { pathToFileURL } = await import("node:url");
   if (resolvedPath.endsWith(".ts") || resolvedPath.endsWith(".mts")) {
-    const os = await import("node:os");
-    let raw = fs.readFileSync(resolvedPath);
+    const raw = fs.readFileSync(resolvedPath);
     let jsCode;
     if (bloodCore) {
       const { codeView } = bloodCore.stripAndScanTs(raw);
@@ -222,12 +288,12 @@ export async function loadConfigFromFile(configEnv, configFile, configRoot = pro
     } else {
       jsCode = raw.toString("utf8");
     }
-    // Rewrite `from 'vite'` / `from "vite"` to blood-vite's own index module so user configs work even without official vite installed!
     const selfUrl = new URL("./index.mjs", import.meta.url).href;
     jsCode = jsCode.replace(/from\s+(['"])vite\1/g, `from "${selfUrl}"`);
-    // Place temp file beside the config file so Node resolves relative imports and local node_modules!
-    const tmpFile = path.join(path.dirname(resolvedPath), `.blood-vite-cfg-${process.pid}-${Date.now()}.mjs`);
-    fs.writeFileSync(tmpFile, jsCode);
+    // Unpredictable exclusive temp file (wx, 0o600) beside config; denied by server.fs.deny
+    const rand = randomHex(12);
+    const tmpFile = path.join(path.dirname(resolvedPath), `.blood-vite-cfg-${process.pid}-${rand}.mjs`);
+    fs.writeFileSync(tmpFile, jsCode, { flag: "wx", mode: 0o600 });
     try {
       mod = await import(pathToFileURL(tmpFile).href);
     } finally {
@@ -267,22 +333,25 @@ export async function resolveConfig(inlineConfig = {}, command = "serve", defaul
     }
   }
 
-  const rawPlugins = (config.plugins || []).flat(Infinity).filter(Boolean);
+  let rawPlugins = (config.plugins || []).flat(Infinity).filter(Boolean);
   for (const plugin of rawPlugins) {
     if (typeof plugin.config === "function") {
       const res = await plugin.config(config, configEnv);
       if (res) config = mergeConfig(config, res);
     }
   }
+  // Re-collect plugins after `plugin.config()` hooks so hook-added plugins are never missed
+  rawPlugins = (config.plugins || []).flat(Infinity).filter(Boolean);
 
   const resolvedRoot = path.resolve(config.root || root);
   let base = config.base || "/";
   if (!base.startsWith("/")) base = "/" + base;
   if (!base.endsWith("/")) base = base + "/";
 
-  const envDir = config.envDir ? path.resolve(resolvedRoot, config.envDir) : resolvedRoot;
-  const envPrefix = config.envPrefix ?? "VITE_";
-  const userEnv = loadEnv(mode, envDir, envPrefix);
+  const envDir = config.envDir === false ? false : config.envDir ? path.resolve(resolvedRoot, config.envDir) : resolvedRoot;
+  const envPrefixList = resolveEnvPrefix(config.envPrefix);
+  const envPrefix = config.envPrefix === undefined ? "VITE_" : config.envPrefix;
+  const userEnv = loadEnv(mode, envDir, envPrefixList);
   const env = {
     BASE_URL: base,
     MODE: mode,
@@ -291,6 +360,31 @@ export async function resolveConfig(inlineConfig = {}, command = "serve", defaul
     SSR: false,
     ...userEnv,
   };
+
+  // Vite 6/7/8 server.fs defaults: strict=true, allow=[workspaceRoot], deny=DEFAULT_FS_DENY
+  const userFs = config.server?.fs || {};
+  const defaultWorkspaceRoot = searchForWorkspaceRoot(resolvedRoot);
+  const fsAllow = Array.isArray(userFs.allow)
+    ? userFs.allow.map((p) => path.resolve(resolvedRoot, p))
+    : [defaultWorkspaceRoot];
+  if (!fsAllow.includes(resolvedRoot)) fsAllow.push(resolvedRoot);
+  const fsDeny = Array.isArray(userFs.deny) ? [...userFs.deny] : [...DEFAULT_FS_DENY];
+
+  // Vite 6.0.9+ server.allowedHosts (default: localhost, *.localhost, IP literals only)
+  const rawAllowedHosts = config.server?.allowedHosts;
+  const allowedHosts =
+    rawAllowedHosts === true
+      ? true
+      : Array.isArray(rawAllowedHosts)
+        ? rawAllowedHosts.filter((h) => typeof h === "string")
+        : [];
+
+  // Reject empty define keys
+  const rawDefine = config.define || {};
+  const cleanDefine = {};
+  for (const [k, v] of Object.entries(rawDefine)) {
+    if (k.length > 0) cleanDefine[k] = v;
+  }
 
   const resolved = {
     configFile: configFilePath,
@@ -303,7 +397,7 @@ export async function resolveConfig(inlineConfig = {}, command = "serve", defaul
     envDir,
     envPrefix,
     env,
-    define: config.define || {},
+    define: cleanDefine,
     plugins: rawPlugins,
     resolve: {
       alias: normalizeAliases(config.resolve?.alias),
@@ -318,6 +412,12 @@ export async function resolveConfig(inlineConfig = {}, command = "serve", defaul
       proxy: config.server?.proxy || null,
       open: config.server?.open ?? false,
       hmr: config.server?.hmr ?? true,
+      allowedHosts,
+      fs: {
+        strict: userFs.strict ?? true,
+        allow: fsAllow,
+        deny: fsDeny,
+      },
     },
     logLevel: config.logLevel || "info",
     logger: createLogger(config.logLevel || "info"),

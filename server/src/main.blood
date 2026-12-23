@@ -10,6 +10,9 @@ priv fn parse_cli_config(args: [str]) -> ServerConfig {
     let strict_port = false
     let host_all = false
     let lazy = false
+    let allow_all_hosts = false
+    let allowed_hosts: Vec<str> = []
+    let fs_allow: Vec<str> = []
     let alias_keys: Vec<str> = []
     let alias_vals: Vec<str> = []
     let define_keys: Vec<str> = []
@@ -46,6 +49,21 @@ priv fn parse_cli_config(args: [str]) -> ServerConfig {
         if a == "--lazy" {
             lazy = true
             i += 1
+            continue
+        }
+        if a == "--allow-all-hosts" {
+            allow_all_hosts = true
+            i += 1
+            continue
+        }
+        if a == "--allowedHost" && i + 1 < args.len() {
+            allowed_hosts.push(args[i + 1].clone())
+            i += 2
+            continue
+        }
+        if a == "--fs-allow" && i + 1 < args.len() {
+            fs_allow.push(args[i + 1].clone())
+            i += 2
             continue
         }
         if a == "--host" {
@@ -106,6 +124,10 @@ priv fn parse_cli_config(args: [str]) -> ServerConfig {
         i += 1
     }
 
+    if fs_allow.is_empty() {
+        fs_allow.push(root.clone())
+    }
+
     ServerConfig {
         root
         base
@@ -116,6 +138,9 @@ priv fn parse_cli_config(args: [str]) -> ServerConfig {
         strict_port
         host_all
         lazy
+        allow_all_hosts
+        allowed_hosts
+        fs_allow
         alias_keys
         alias_vals
         define_keys
@@ -187,41 +212,41 @@ pub fn main() -> u8 {
         let elapsed_ns = std.sys.Clock.now() - start_ns
         let elapsed_ms = elapsed_ns / 1_000_000
         let base_str = cfg.base.clone()
-        let banner = "\n  BLOOD-VITE v${version()}  ready in ${elapsed_ms} ms\n\n  ➜  Local:   http://localhost:${bound_port}${base_str}\n"
+        let net_line = if cfg.host_all { "  ➜  Network: http://0.0.0.0:${bound_port}${base_str}\n" } else { "" }
+        let banner = "\n  BLOOD-VITE v${version()}  ready in ${elapsed_ms} ms\n\n  ➜  Local:   http://localhost:${bound_port}${base_str}\n${net_line}"
         let write_res: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(std.bytes.of_str(banner))
         match write_res {
             .Ok(_) => ()
             .Err(_) => ()
         }
 
-        let state = new_server_state(move cfg)
+        let state = new_server_state(move cfg, start_ns)
         init_warm_queue(mut state)
         let events: Vec<std.sys.PollEvent> = Vec.with_capacity(64)
         let rx_buf = std.bytes.Bytes.with_capacity(8192)
         let running = true
+        let last_maint_ns = start_ns
+        let max_conns: u64 = 512
 
         while running {
-            // Non-blocking poll (0ns) while background pre-warm has queued modules,
-            // so incoming HTTP requests ALWAYS take priority with 0us wait;
-            // once warm queue drains, sleep efficiently in kqueue/epoll!
             let warming = has_warm_work(state)
+            let has_conns = state.conn_last_ns.len() > 0 || state.ws_fds.len() > 0
             let timeout: Option<u64> = if warming {
                 .Some(0u64)
             } else if state.ws_fds.len() > 0 {
                 .Some(150_000_000u64)
+            } else if has_conns {
+                .Some(1_000_000_000u64)
             } else {
                 .None
             }
             let n_events = std.sys.Poll.wait(mut poller, mut events, timeout) catch { std.sys.IoError { .. } => 0 }
-            if n_events == 0 {
-                if warming {
-                    warm_one_module(mut state)
-                } else if state.ws_fds.len() > 0 {
-                    let now_ms = std.sys.Clock.now() / 1_000_000
-                    poll_hmr_changes(mut state, now_ms)
-                }
-                continue
+            let now_ns = std.sys.Clock.now()
+
+            if n_events == 0 && warming {
+                warm_one_module(mut state)
             }
+
             for i in 0..n_events {
                 let ev = events[i]
                 let ev_raw = ev.token.raw.to_i32()
@@ -236,8 +261,12 @@ pub fn main() -> u8 {
                         }
                         match move c_opt {
                             .Some(cfd) => {
+                                if state.conn_last_ns.len() >= max_conns {
+                                    std.sys.Net.close_quiet(move cfd)
+                                    continue(acc + 1)
+                                }
                                 let craw_peek = cfd.borrow().raw_fd()
-                                let action = handle_client_readable(mut state, cfd, craw_peek, mut rx_buf)
+                                let action = handle_client_readable(mut state, cfd, craw_peek, now_ns, mut rx_buf)
                                 if action == 1 {
                                     let craw = std.os.into_raw(move cfd)
                                     let ctok = std.sys.Token { raw: craw.to_u64() }
@@ -248,13 +277,12 @@ pub fn main() -> u8 {
                                         std.sys.IoError { .. } => false
                                     }
                                     if !reg_ok {
+                                        cleanup_conn_state(mut state, craw)
                                         let drop_fd = std.os.from_raw(craw)
                                         std.sys.Net.close_quiet(move drop_fd)
                                     }
-                                } else if action == 2 {
-                                    // WebSocket upgraded — fd ownership moved into state.ws_fds
-                                    let _ = std.os.into_raw(move cfd)
                                 } else {
+                                    cleanup_conn_state(mut state, craw_peek)
                                     std.sys.Net.close_quiet(move cfd)
                                 }
                                 continue(acc + 1)
@@ -268,19 +296,29 @@ pub fn main() -> u8 {
                     let action: u8 = if ev.error {
                         0
                     } else {
-                        handle_client_readable(mut state, cfd, ev_raw, mut rx_buf)
+                        handle_client_readable(mut state, cfd, ev_raw, now_ns, mut rx_buf)
                     }
                     if action == 1 && !ev.hangup {
-                        let _ = std.os.into_raw(move cfd)
-                    } else if action == 2 {
-                        let d_res: Result<(), std.sys.IoError> = try std.sys.Poll.deregister(mut poller, ev_raw)
-                        match d_res { .Ok(_) => (), .Err(_) => () }
                         let _ = std.os.into_raw(move cfd)
                     } else {
                         let d_res: Result<(), std.sys.IoError> = try std.sys.Poll.deregister(mut poller, ev_raw)
                         match d_res { .Ok(_) => (), .Err(_) => () }
+                        cleanup_conn_state(mut state, ev_raw)
                         std.sys.Net.close_quiet(move cfd)
                     }
+                }
+            }
+
+            // Periodic maintenance independent of poll event starvation
+            if now_ns > last_maint_ns && (now_ns - last_maint_ns) >= 150_000_000 {
+                last_maint_ns = now_ns
+                poll_hmr_changes(mut state, now_ns / 1_000_000)
+                let expired = reap_idle_connections(mut state, now_ns)
+                for dead_raw in expired {
+                    let d_res: Result<(), std.sys.IoError> = try std.sys.Poll.deregister(mut poller, dead_raw)
+                    match d_res { .Ok(_) => (), .Err(_) => () }
+                    let dead_fd = std.os.from_raw(dead_raw)
+                    std.sys.Net.close_quiet(move dead_fd)
                 }
             }
         }
