@@ -167,11 +167,40 @@ priv fn bind_with_fallback(ip: std.sys.Ipv4Addr, start_port: u16, strict_port: b
     .None
 }
 
+priv fn canonicalize_config_paths(mut cfg: ServerConfig) needs { std.sys.Fs } {
+    let real_root = std.sys.Fs.resolve(cfg.root) catch { std.sys.IoError { .. } => cfg.root.clone() }
+    cfg.root = move real_root
+
+    let resolved_allow: Vec<str> = []
+    for dir in cfg.fs_allow {
+        let real_dir = std.sys.Fs.resolve(dir) catch { std.sys.IoError { .. } => dir.clone() }
+        if real_dir.starts_with("/") {
+            resolved_allow.push(move real_dir)
+        }
+    }
+    if resolved_allow.is_empty() && cfg.root.starts_with("/") {
+        resolved_allow.push(cfg.root.clone())
+    }
+    // If `<root>/node_modules` is a symlink (e.g. monorepo/shared deps), allow its resolved target
+    // while still blocking arbitrary per-file/per-package symlink escapes outside it.
+    if cfg.root.starts_with("/") {
+        let nm_path = "${cfg.root}/node_modules"
+        let nm_real: Option<str> = try { .Some(std.sys.Fs.resolve(nm_path)?) } catch { std.sys.IoError { .. } => .None }
+        if nm_real is .Some(real_nm) {
+            if real_nm.starts_with("/") && !resolved_allow.contains(real_nm) {
+                resolved_allow.push(move real_nm)
+            }
+        }
+    }
+    cfg.fs_allow = move resolved_allow
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let start_ns = std.sys.Clock.now()
         let args = std.os.args()
         let cfg = parse_cli_config(args)
+        canonicalize_config_paths(mut cfg)
 
         let bind_ip = if cfg.host_all {
             std.sys.Ipv4Addr { addr: 0x0000_0000 }

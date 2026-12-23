@@ -104,25 +104,27 @@ export function loadBloodCoreSync(wasmPath = WASM_PATH) {
       auxCap = Math.min(MAX_WASM_IN, Math.max(buf.length, auxCap * 2));
       auxPtr = e.blood_alloc(auxCap, 16) >>> 0;
       refreshViews();
+      if (!auxPtr || auxPtr + auxCap > memU8.byteLength) throw new RangeError("WASM aux allocation failed");
     }
     memU8.set(buf, auxPtr);
     return buf.length;
   }
 
   function callOutRetry(initialCap, fn) {
-    ensureOut(initialCap);
-    for (let attempt = 0; attempt < 5; attempt++) {
+    ensureOut(Math.min(MAX_WASM_OUT, initialCap));
+    for (let attempt = 0; attempt < 6; attempt++) {
       const n = fn();
       refreshViews();
       if (n >= 0) return Buffer.from(memU8.subarray(outPtr, outPtr + n));
       if (n === -2) throw new SyntaxError("Invalid JSON module");
-      ensureOut(outCap * 2);
+      if (outCap >= MAX_WASM_OUT) break;
+      ensureOut(Math.min(MAX_WASM_OUT, outCap * 2));
     }
     throw new RangeError("WASM transform output exceeded maximum buffer capacity");
   }
 
   function callPackedRetry(initialOutCap, fn) {
-    ensureOut(initialOutCap);
+    ensureOut(Math.min(MAX_WASM_OUT, initialOutCap));
     for (let attempt = 0; attempt < 6; attempt++) {
       const rawPacked = fn();
       refreshViews();
@@ -142,6 +144,7 @@ export function loadBloodCoreSync(wasmPath = WASM_PATH) {
         }
         return { codeView: codeBuf, spanCount, spansU32: spans, spanU32Base: 0 };
       }
+      if (outCap >= MAX_WASM_OUT && spanCap >= MAX_WASM_SPANS) break;
       // Grow both output and span buffers on overflow sentinel
       if (outCap < MAX_WASM_OUT) ensureOut(Math.min(MAX_WASM_OUT, outCap * 2));
       if (spanCap < MAX_WASM_SPANS) ensureSpan(Math.min(MAX_WASM_SPANS, spanCap * 2));
@@ -202,6 +205,7 @@ export function loadBloodCoreSync(wasmPath = WASM_PATH) {
         const spanCount = e.bv_scan_imports_bin(inPtr, inLen, spanPtr, spanCap);
         refreshViews();
         if (spanCount >= 0) {
+          if (spanCount * 8 > spanCap) throw new RangeError("Invalid WASM span count");
           const spanU32Base = spanPtr >>> 2;
           const spans = new Uint32Array(spanCount * 2);
           if (spanCount > 0) {
@@ -209,6 +213,7 @@ export function loadBloodCoreSync(wasmPath = WASM_PATH) {
           }
           return { codeView: rawBuf, spanCount, spansU32: spans, spanU32Base: 0 };
         }
+        if (spanCap >= MAX_WASM_SPANS) break;
         ensureSpan(Math.min(MAX_WASM_SPANS, spanCap * 2));
       }
       throw new RangeError("WASM import span buffer exceeded maximum capacity");
@@ -383,11 +388,48 @@ function isPathWithin(candidate, parentDir) {
   return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
 }
 
+function globSegmentToRegex(p) {
+  let out = "";
+  for (let i = 0; i < p.length; i++) {
+    const ch = p[i];
+    if (ch === "*") {
+      if (p[i + 1] === "*") {
+        if (p[i + 2] === "/") {
+          out += "(?:.*/)?";
+          i += 2;
+        } else {
+          out += ".*";
+          i += 1;
+        }
+      } else {
+        out += "[^/]*";
+      }
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else if (ch === "[") {
+      const close = p.indexOf("]", i + 1);
+      if (close > i + 1) {
+        let cls = p.slice(i + 1, close);
+        if (cls.startsWith("!")) cls = "^" + cls.slice(1);
+        out += `[${cls.replace(/\\/g, "\\\\")}]`;
+        i = close;
+      } else {
+        out += "\\[";
+      }
+    } else if (".+^${}()|\\".includes(ch)) {
+      out += "\\" + ch;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 function compileDenyMatcher(patterns) {
   const regexes = [];
   for (const pat of patterns || []) {
     if (typeof pat !== "string" || !pat) continue;
-    // Expand simple brace groups like `*.{crt,pem}`
+    // Expand simple brace groups like `*.{crt,pem,key}`
     const expanded = [];
     const brace = pat.match(/^(.*)\{([^}]+)\}(.*)$/);
     if (brace) {
@@ -397,11 +439,7 @@ function compileDenyMatcher(patterns) {
     }
     for (const p of expanded) {
       const hasSlash = p.includes("/");
-      const reStr = p
-        .replace(/[.+^${}()|[\]\\?]/g, "\\$&")
-        .replace(/\*\*\//g, "(?:.*/)?")
-        .replace(/\*\*/g, ".*")
-        .replace(/\*/g, "[^/]*");
+      const reStr = globSegmentToRegex(p);
       if (hasSlash) {
         regexes.push(new RegExp(`(?:^|/)${reStr}$`, "i"));
       } else {
@@ -531,12 +569,13 @@ function parseHttpHeaders(headerBlock) {
       badFraming = true;
       continue;
     }
-    const name = line.slice(0, colon).trim().toLowerCase();
-    const val = line.slice(colon + 1).trim();
-    if (!HEADER_NAME_RE.test(name)) {
+    const rawName = line.slice(0, colon);
+    if (!HEADER_NAME_RE.test(rawName)) {
       badFraming = true;
       continue;
     }
+    const name = rawName.toLowerCase();
+    const val = line.slice(colon + 1).trim();
     if (name === "host") {
       hostCount++;
       headers.host = val;
@@ -546,7 +585,7 @@ function parseHttpHeaders(headerBlock) {
         badFraming = true;
       } else {
         const parsed = Number(val);
-        if (!Number.isSafeInteger(parsed) || (clCount > 1 && parsed !== contentLength)) {
+        if (!Number.isSafeInteger(parsed) || clCount > 1) {
           badFraming = true;
         }
         contentLength = parsed;
@@ -588,6 +627,12 @@ export async function createServer(inlineConfig = {}) {
   const fsAllowDirs = (config.server.fs.allow || [absRoot]).map((d) => {
     try { return fs.realpathSync.native(d); } catch { return path.resolve(d); }
   });
+  // Allow resolved `<root>/node_modules` directory (e.g. symlinked monorepo node_modules)
+  // without exempting arbitrary symlinks inside node_modules to outside paths.
+  try {
+    const nmReal = fs.realpathSync.native(path.join(absRoot, "node_modules"));
+    if (!fsAllowDirs.includes(nmReal)) fsAllowDirs.push(nmReal);
+  } catch {}
   const fsAllowLexical = (config.server.fs.allow || [absRoot]).map((d) => path.resolve(d));
   const realPublicDir = config.publicDir
     ? (() => { try { return fs.realpathSync.native(config.publicDir); } catch { return path.resolve(config.publicDir); } })()
@@ -625,13 +670,12 @@ export async function createServer(inlineConfig = {}) {
     if (!config.server.fs.strict) return true;
     const lexicalOk = fsAllowLexical.some((dir) => isPathWithin(resolved, dir));
     if (!lexicalOk) return false;
-    const isNodeModules = isPathWithin(resolved, path.join(absRoot, "node_modules"));
     // Fast check parent dir realpath (cached) + lstat on file only if needed
     const dirToCheck = resolved === absRoot ? resolved : path.dirname(resolved);
     const parentReal = cachedRealpathDir(dirToCheck);
     if (parentReal) {
       if (isDenied(parentReal)) return false;
-      if (!isNodeModules && !fsAllowDirs.some((dir) => isPathWithin(parentReal, dir))) {
+      if (!fsAllowDirs.some((dir) => isPathWithin(parentReal, dir))) {
         return false;
       }
     }
@@ -640,7 +684,7 @@ export async function createServer(inlineConfig = {}) {
       if (lst.isSymbolicLink()) {
         const real = fs.realpathSync.native(resolved);
         if (isDenied(real)) return false;
-        if (!isNodeModules && !fsAllowDirs.some((dir) => isPathWithin(real, dir))) {
+        if (!fsAllowDirs.some((dir) => isPathWithin(real, dir))) {
           return false;
         }
       }
@@ -1260,9 +1304,12 @@ export async function createServer(inlineConfig = {}) {
     let processing = false;
     let upgradedToWs = false;
 
+    let awaitingBody = false;
+
     async function drainPending() {
       if (processing || upgradedToWs || socket.destroyed) return;
       processing = true;
+      awaitingBody = false;
       try {
         while (!upgradedToWs && !socket.destroyed && pending.length > 0) {
           const headerEnd = pending.indexOf("\r\n\r\n");
@@ -1272,6 +1319,12 @@ export async function createServer(inlineConfig = {}) {
               socket.end();
               pending = Buffer.alloc(0);
             }
+            return;
+          }
+          if (headerEnd > MAX_PENDING_BYTES) {
+            safeSocketWrite(socket, HEADER_TOO_LARGE_WIRE);
+            socket.end();
+            pending = Buffer.alloc(0);
             return;
           }
 
@@ -1374,7 +1427,8 @@ export async function createServer(inlineConfig = {}) {
               return;
             }
             if (pending.length < bodyStart + contentLength) {
-              return; // wait for complete body
+              awaitingBody = true;
+              return; // wait for complete body without microtask spin!
             }
           }
           const reqBody = contentLength > 0 ? pending.subarray(bodyStart, bodyStart + contentLength) : null;
@@ -1433,7 +1487,7 @@ export async function createServer(inlineConfig = {}) {
         pending = Buffer.alloc(0);
       } finally {
         processing = false;
-        if (!upgradedToWs && !socket.destroyed && pending.length > 0 && pending.indexOf("\r\n\r\n") !== -1) {
+        if (!awaitingBody && !upgradedToWs && !socket.destroyed && pending.length > 0 && pending.indexOf("\r\n\r\n") !== -1) {
           queueMicrotask(drainPending);
         }
       }
@@ -1454,6 +1508,7 @@ export async function createServer(inlineConfig = {}) {
     socket.on("data", onHttpData);
     socket.on("error", () => {});
   });
+  netServer.maxConnections = 512;
 
   let fsWatcher = null;
   function startWatcher() {

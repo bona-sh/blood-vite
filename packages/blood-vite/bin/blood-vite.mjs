@@ -162,7 +162,13 @@ if (forceWasm) {
         meta = readCachedConfigMeta(absRoot, cfgPath, effectiveMode);
       }
       if (meta) {
-        if (!forceNative && (meta.hasPlugins || meta.hasProxy || meta.hasCustomSecurityConfig)) {
+        if (meta.hasCustomSecurityConfig) {
+          // Never allow --native to silently bypass custom security config (fs.deny, cors, headers, root, publicDir:false)
+          if (forceNative) {
+            console.warn("blood-vite: custom security config requires WASM host; ignoring --native.");
+          }
+          useNative = false;
+        } else if (!forceNative && (meta.hasPlugins || meta.hasProxy)) {
           useNative = false;
         } else {
           if (port === undefined) port = meta.port;

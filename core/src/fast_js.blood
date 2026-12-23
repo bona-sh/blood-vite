@@ -131,9 +131,11 @@ priv fn find_byte_from(b: [u8], target: u8, pos: u64) -> u64 {
 @overflow(wrap)
 priv fn skip_balanced_angles_b(b: [u8], pos: u64) -> u64 {
     let n = b.len()
+    // Cap speculative generic lookahead to 512 bytes to guarantee linear O(n) scanning
+    let limit = if pos + 512 < n { pos + 512 } else { n }
     let i = pos
     let depth: u64 = 0
-    while i < n {
+    while i < limit {
         let c = b[i]
         if c == '\n' || c == ';' {
             return n
@@ -144,6 +146,9 @@ priv fn skip_balanced_angles_b(b: [u8], pos: u64) -> u64 {
         }
         if c == '<' {
             depth += 1
+            if depth > 16 {
+                return n
+            }
         } else if c == '>' {
             if depth <= 1 {
                 return i + 1
@@ -195,14 +200,15 @@ priv fn skip_balanced_braces_b(b: [u8], pos: u64) -> u64 {
 }
 
 @overflow(wrap)
-priv fn skip_type_expr_b(b: [u8], pos: u64, stop_on_brace: bool) -> u64 {
+priv fn skip_type_expr_bounded_b(b: [u8], pos: u64, stop_on_brace: bool, max_span: u64) -> u64 {
     let n = b.len()
+    let limit = if max_span == 0 || pos + max_span > n { n } else { pos + max_span }
     let i = pos
     let paren: u64 = 0
     let brace: u64 = 0
     let bracket: u64 = 0
     let angle: u64 = 0
-    while i < n {
+    while i < limit {
         let c = b[i]
         if c == '"' || c == '\'' {
             i = skip_quoted_b(b, i, c)
@@ -242,7 +248,11 @@ priv fn skip_type_expr_b(b: [u8], pos: u64, stop_on_brace: bool) -> u64 {
         }
         i += 1
     }
-    n
+    limit
+}
+
+priv fn skip_type_expr_b(b: [u8], pos: u64, stop_on_brace: bool) -> u64 {
+    skip_type_expr_bounded_b(b, pos, stop_on_brace, 0)
 }
 
 @overflow(wrap)
@@ -271,7 +281,11 @@ priv fn looks_like_param_type_b(b: [u8], colon_pos: u64) -> bool {
             continue
         }
         if ch == '(' || ch == ',' {
-            let end_type = skip_type_expr_b(b, skip_ws_inline_b(b, colon_pos + 1), false)
+            let type_start = skip_ws_inline_b(b, colon_pos + 1)
+            let end_type = skip_type_expr_bounded_b(b, type_start, false, 256)
+            if end_type >= n || end_type - type_start >= 256 {
+                return false
+            }
             let p = end_type
             let depth: u64 = 1
             let steps: u64 = 0

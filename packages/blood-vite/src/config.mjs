@@ -4,6 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 
 function randomHex(byteLen) {
   const arr = new Uint8Array(byteLen);
@@ -13,21 +14,21 @@ function randomHex(byteLen) {
   return s;
 }
 
-// Fast pure-JS FNV-1a 64-bit content hash (zero node:crypto startup cost)
 function hashConfigContent(configPath) {
   const bytes = fs.readFileSync(configPath);
-  let h1 = 0xcbf29ce484222325n;
-  let h2 = 0x100000001b3n;
-  for (let i = 0; i < bytes.length; i++) {
-    h1 ^= BigInt(bytes[i]);
-    h1 = (h1 * h2) & 0xffffffffffffffffn;
-  }
-  return `${bytes.length}:${h1.toString(16).padStart(16, "0")}`;
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 export const version = "0.1.0";
 
-export const DEFAULT_FS_DENY = [".env", ".env.*", "*.{crt,pem}", "**/.git/**"];
+export const DEFAULT_FS_DENY = [
+  ".env",
+  ".env.*",
+  "*.{crt,pem,key,p12,pfx,cer,der}",
+  "**/.git/**",
+  ".npmrc",
+  ".yarnrc.yml",
+];
 
 export function defineConfig(config) {
   return config;
@@ -163,8 +164,12 @@ function isStringPairArray(arr) {
   return Array.isArray(arr) && arr.every((x) => Array.isArray(x) && x.length === 2 && typeof x[0] === "string" && typeof x[1] === "string");
 }
 
+function isStringArray(arr) {
+  return Array.isArray(arr) && arr.every((x) => typeof x === "string" && x.length > 0);
+}
+
 // Content-hashed, schema-validated disk cache for static configs (`.blood-vite/config-cache.json`).
-// Keyed by configPath + sha256(content) + mode so edits/mode changes always invalidate cleanly.
+// Keyed by configPath + sha256(content) + mode + package version so edits/upgrades always invalidate cleanly.
 export function readCachedConfigMeta(root, configPath, mode = "development") {
   if (!configPath) return null;
   try {
@@ -173,7 +178,8 @@ export function readCachedConfigMeta(root, configPath, mode = "development") {
     const cached = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
     if (
       cached &&
-      cached.version === 2 &&
+      cached.version === 3 &&
+      cached.pkgVersion === version &&
       cached.configPath === configPath &&
       cached.sha256 === sha256 &&
       cached.mode === mode &&
@@ -188,8 +194,8 @@ export function readCachedConfigMeta(root, configPath, mode = "development") {
       typeof cached.hasCustomSecurityConfig === "boolean" &&
       isStringPairArray(cached.aliases) &&
       isStringPairArray(cached.defines) &&
-      Array.isArray(cached.fsAllow) &&
-      Array.isArray(cached.allowedHosts) &&
+      isStringArray(cached.fsAllow) &&
+      isStringArray(cached.allowedHosts) &&
       typeof cached.allowAllHosts === "boolean"
     ) {
       return cached;
@@ -227,11 +233,21 @@ export function writeCachedConfigMeta(root, configPath, resolved) {
     const hasNonStrictFs = resolved.server.fs.strict !== true;
     const hasCustomEnvDir = resolved.envDir === false || resolved.envDir !== resolved.root;
     const hasMultiEnvPrefix = envPrefixes.length !== 1;
+    const hasCustomRoot = resolved.root !== path.resolve(root);
+    const hasDisabledPublicDir = resolved.publicDir === false;
     const hasCustomSecurityConfig =
-      hasCustomHeaders || hasCustomCors || hasCustomFsDeny || hasNonStrictFs || hasCustomEnvDir || hasMultiEnvPrefix;
+      hasCustomHeaders ||
+      hasCustomCors ||
+      hasCustomFsDeny ||
+      hasNonStrictFs ||
+      hasCustomEnvDir ||
+      hasMultiEnvPrefix ||
+      hasCustomRoot ||
+      hasDisabledPublicDir;
 
     const meta = {
-      version: 2,
+      version: 3,
+      pkgVersion: version,
       configPath,
       sha256,
       port: resolved.server.port,

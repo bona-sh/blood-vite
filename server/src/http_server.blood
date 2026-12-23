@@ -59,16 +59,35 @@ pub struct ServerState {
 }
 
 @overflow(wrap)
-priv fn generate_ws_token(seed_ns: u64, root: str) -> str {
+priv fn hex_encode_bytes(raw: [u8]) -> str {
+    let hex: [u8] = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(raw.len() * 2)
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        out.push_byte(hex[(b >> 4).to_u64()])
+        out.push_byte(hex[(b & 0x0f).to_u64()])
+        i += 1
+    }
+    bytes_to_str_lossy(out)
+}
+
+@overflow(wrap)
+priv fn generate_ws_token(start_ns: u64, root: str) -> str needs { std.sys.Random } {
+    let rand_opt: Option<Vec<u8>> = try { .Some(std.sys.Random.bytes(16)?) } catch { std.os.Errno { .. } => .None }
+    if rand_opt is .Some(raw) {
+        if raw.len() == 16 {
+            return hex_encode_bytes(raw)
+        }
+    }
     let seed = std.bytes.Bytes.with_capacity(root.len() + 48)
     seed.push_str("bv-ws-token:")
-    seed.push_u64(seed_ns)
+    seed.push_u64(start_ns)
     seed.push_byte(':')
-    seed.push_u64(seed_ns ^ 0x9e37_79b9_7f4a_7c15)
+    seed.push_u64(start_ns ^ 0x9e37_79b9_7f4a_7c15)
     seed.push_byte(':')
     seed.push_str(root)
     let digest = ws_accept_key(bytes_to_str_lossy(seed))
-    // Keep only alphanumeric characters so it is URL-safe without escaping
     let b: [u8] = digest
     let out = std.bytes.Bytes.with_capacity(24)
     let i: u64 = 0
@@ -80,12 +99,12 @@ priv fn generate_ws_token(seed_ns: u64, root: str) -> str {
         i += 1
     }
     if out.len() < 8 {
-        out.push_u64(seed_ns)
+        out.push_u64(start_ns)
     }
     bytes_to_str_lossy(out)
 }
 
-pub fn new_server_state(move cfg: ServerConfig, start_ns: u64) -> ServerState {
+pub fn new_server_state(move cfg: ServerConfig, start_ns: u64) -> ServerState needs { std.sys.Random } {
     let token = generate_ws_token(start_ns, cfg.root)
     let nf = build_wire_response_vec("404 Not Found", "text/plain; charset=utf-8", "Not Found")
     let br = build_wire_response_close_vec("400 Bad Request", "text/plain; charset=utf-8", "Bad Request")
@@ -232,11 +251,11 @@ priv fn build_wire_response_close_vec(status: str, content_type: str, body: [u8]
     std.bytes.Bytes.into_vec(move b)
 }
 
-// Appends a wire response with optional CORS Origin header (for allowed localhost origins only)
-// and optional HEAD body stripping. Fast zero-copy path when no Origin and not HEAD!
+// Appends a wire response with optional CORS Origin header (for allowed localhost origins only),
+// optional HEAD body stripping, and Connection: close rewrite. Fast zero-copy path on common GET!
 @overflow(wrap)
-priv fn emit_wire_response(raw_wire: [u8], allowed_origin: str, is_head: bool, mut out: std.bytes.Bytes) {
-    if allowed_origin.is_empty() && !is_head {
+priv fn emit_wire_response(raw_wire: [u8], allowed_origin: str, is_head: bool, close_conn: bool, mut out: std.bytes.Bytes) {
+    if allowed_origin.is_empty() && !is_head && !close_conn {
         out.push_bytes(raw_wire)
         return
     }
@@ -245,8 +264,22 @@ priv fn emit_wire_response(raw_wire: [u8], allowed_origin: str, is_head: bool, m
         out.push_bytes(raw_wire)
         return
     }
-    // Emit headers up to final \r\n\r\n (i.e. hdr_end - 2 keeps the preceding \r\n)
-    out.push_bytes(raw_wire[0..hdr_end - 2])
+    if close_conn {
+        let hdr_opt: Option<str> = try {
+            .Some(std.text.from_utf8_slice(raw_wire[0..hdr_end - 2])?)
+        } catch {
+            Malformed { .. } => .None
+        }
+        if hdr_opt is .Some(hdr_str) {
+            let replaced = hdr_str.replace("Connection: keep-alive\r\n", "Connection: close\r\n")
+            out.push_str(replaced)
+        } else {
+            out.push_bytes(raw_wire[0..hdr_end - 2])
+        }
+    } else {
+        // Emit headers up to final \r\n\r\n (i.e. hdr_end - 2 keeps the preceding \r\n)
+        out.push_bytes(raw_wire[0..hdr_end - 2])
+    }
     if !allowed_origin.is_empty() {
         out.push_str("Access-Control-Allow-Origin: ")
         out.push_str(allowed_origin)
@@ -277,22 +310,39 @@ priv fn strip_base_prefix(base: str, url_path: str) -> str {
     url_path.clone()
 }
 
+priv fn is_within_allow_list(cfg: ServerConfig, path: str) -> bool {
+    for allow_dir in cfg.fs_allow {
+        if is_path_within(path, allow_dir) {
+            return true
+        }
+    }
+    is_path_within(path, cfg.root)
+}
+
 // Checks whether a filesystem path is permitted under `cfg.fs_allow` and not in `server.fs.deny`.
-priv fn is_fs_path_allowed(cfg: ServerConfig, abs_path: str) -> bool {
+// Enforces BOTH lexical containment AND symlink-resolved canonical realpath containment (CVE-2025-30208/H5).
+priv fn is_fs_path_allowed(cfg: ServerConfig, abs_path: str) -> bool needs { std.sys.Fs } {
     let norm = normalize_url_path(abs_path)
     if is_path_denied(norm) {
         return false
     }
-    for allow_dir in cfg.fs_allow {
-        if is_path_within(norm, allow_dir) {
-            return true
+    if !is_within_allow_list(cfg, norm) {
+        return false
+    }
+    let real_opt: Option<str> = try { .Some(std.sys.Fs.resolve(norm)?) } catch { std.sys.IoError { .. } => .None }
+    if real_opt is .Some(real_path) {
+        if is_path_denied(real_path) {
+            return false
+        }
+        if !is_within_allow_list(cfg, real_path) {
+            return false
         }
     }
-    is_path_within(norm, cfg.root)
+    true
 }
 
 // Resolves a normalized URL path to a disk path, returning `.None` if access is denied (403).
-priv fn resolve_allowed_fs_path(cfg: ServerConfig, norm_url_path: str) -> Option<str> {
+priv fn resolve_allowed_fs_path(cfg: ServerConfig, norm_url_path: str) -> Option<str> needs { std.sys.Fs } {
     if is_path_denied(norm_url_path) {
         return .None
     }
@@ -309,7 +359,7 @@ priv fn resolve_allowed_fs_path(cfg: ServerConfig, norm_url_path: str) -> Option
         return .Some("${cfg.root}/index.html")
     }
     let full = "${cfg.root}/$rel"
-    if is_path_denied(full) {
+    if !is_fs_path_allowed(cfg, full) {
         return .None
     }
     .Some(full)
@@ -721,7 +771,7 @@ priv fn resolve_or_build_wire(mut state: ServerState, raw_target: str, accepts_h
         let pub_root = normalize_url_path("${state.cfg.root}/${state.cfg.public_dir}")
         let pub_rel = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
         let pub_path = normalize_url_path("$pub_root/$pub_rel")
-        if is_path_within(pub_path, pub_root) && !is_path_denied(pub_path) {
+        if is_path_within(pub_path, pub_root) && is_fs_path_allowed(state.cfg, pub_path) {
             if read_file_bounded(pub_path) is .Some(pub_bytes) {
                 let ct = content_type(path)
                 build_wire_response_into(mut state.scratch_resp, "200 OK", ct, pub_bytes)
@@ -846,6 +896,20 @@ priv struct ParsedHeaders {
     pub is_ws_upgrade: bool
 }
 
+@overflow(wrap)
+priv fn is_valid_http_header_name(name: [u8]) -> bool {
+    if name.len() == 0 { return false }
+    for i in 0..name.len() {
+        let c = name[i]
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '_' || c == '.' || c == '!' || c == '#' || c == '$'
+            || c == '%' || c == '&' || c == '\'' || c == '*' || c == '+' || c == '^'
+            || c == '`' || c == '|' || c == '~'
+        if !ok { return false }
+    }
+    true
+}
+
 priv fn parse_headers(req_str: str) -> ParsedHeaders {
     let host = ""
     let host_count: u64 = 0
@@ -866,6 +930,10 @@ priv fn parse_headers(req_str: str) -> ParsedHeaders {
         if line.is_empty() { continue }
         let colon = line.find(":") catch { NotFound { .. } => { bad_framing = true; continue } }
         let name = line[0..colon]
+        if !is_valid_http_header_name(name) {
+            bad_framing = true
+            continue
+        }
         let val = line[colon + 1..line.len()].trim()
         if eq_ascii_ignore_case(name, "host") {
             host_count += 1
@@ -890,7 +958,7 @@ priv fn parse_headers(req_str: str) -> ParsedHeaders {
                 Malformed { .. } => { bad_framing = true; 0 }
                 std.Overflow { .. } => { bad_framing = true; 0 }
             }
-            if cl_count > 1 && parsed != content_length {
+            if cl_count > 1 {
                 bad_framing = true
             }
             content_length = parsed
@@ -1038,6 +1106,8 @@ pub fn poll_hmr_changes(mut state: ServerState, now_ms: u64) needs { std.sys.Fs,
                 alive.push(raw_fd)
             } else {
                 let _ = state.ws_fd_set.remove(raw_fd)
+                let _ = state.conn_last_ns.remove(raw_fd)
+                let _ = state.conn_bufs.remove(raw_fd)
                 std.sys.Net.close_quiet(move fd)
             }
         }
@@ -1224,11 +1294,12 @@ pub fn handle_client_readable(mut state: ServerState, fd: std.os.Fd, raw_fd: i32
             }
         }
 
+        let req_close = hdrs.close_conn || rl.is_http10
         let single = std.bytes.Bytes.with_capacity(4096)
         resolve_or_build_wire(mut state, rl.target, hdrs.accept_html, mut single)
-        emit_wire_response(single.view_of(), allowed_origin, is_head, mut batch)
+        emit_wire_response(single.view_of(), allowed_origin, is_head, req_close, mut batch)
 
-        if hdrs.close_conn || rl.is_http10 {
+        if req_close {
             close_after = true
             break
         }

@@ -111,7 +111,7 @@ priv fn ascii_lower_str(s: str) -> str {
     out.to_str() catch { Malformed { .. } => s.clone() }
 }
 
-// Vite default `server.fs.deny`: `['.env', '.env.*', '*.{crt,pem}', '**/.git/**']`
+// Vite 8 default `server.fs.deny`: `['.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '**/.git/**', '.npmrc', '.yarnrc.yml']`
 // plus Blood-Vite internal config temp/cache files. Matched case-insensitively.
 pub fn is_path_denied(norm_path: str) -> bool {
     let lower = ascii_lower_str(norm_path)
@@ -121,7 +121,9 @@ pub fn is_path_denied(norm_path: str) -> bool {
             continue
         }
         if p == ".env" || p.starts_with(".env.") || p == ".git"
-            || p.ends_with(".crt") || p.ends_with(".pem")
+            || p == ".npmrc" || p == ".yarnrc.yml"
+            || p.ends_with(".crt") || p.ends_with(".pem") || p.ends_with(".key")
+            || p.ends_with(".p12") || p.ends_with(".pfx") || p.ends_with(".cer") || p.ends_with(".der")
             || p.starts_with(".blood-vite-cfg-")
         {
             return true
@@ -134,11 +136,15 @@ pub fn is_path_denied(norm_path: str) -> bool {
 }
 
 // Boundary-aware path containment (`candidate == dir || candidate.starts_with(dir + "/")`).
+// Rejects non-absolute paths so relative dirs (e.g. `.`) can never normalize to `/`.
 pub fn is_path_within(candidate: str, allowed_dir: str) -> bool {
+    if !candidate.starts_with("/") || !allowed_dir.starts_with("/") {
+        return false
+    }
     let c = normalize_url_path(candidate)
     let d = normalize_url_path(allowed_dir)
     if d == "/" {
-        return c.starts_with("/")
+        return allowed_dir == "/" && c.starts_with("/")
     }
     let d_clean = if d.ends_with("/") { d[0..d.len() - 1].clone() } else { d }
     if c == d_clean {
