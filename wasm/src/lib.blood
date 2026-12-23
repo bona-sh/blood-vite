@@ -1,0 +1,149 @@
+// High-performance WebAssembly C-ABI exports for vite_core (Node.js & WebContainer).
+// Operates directly on [u8] byte slices — zero UTF-8 re-validation, fused TS-strip + JSX + CSS Modules + binary span ABI!
+
+@overflow(wrap)
+priv fn copy_slice_to_out(src: [u8], mut out: [u8]) -> i32 {
+    let n = src.len()
+    if n > out.len() {
+        return -1
+    }
+    let i: u64 = 0
+    while i < n {
+        out[i] = src[i]
+        i += 1
+    }
+    n.to_i64().to_i32()
+}
+
+@overflow(wrap)
+priv fn write_u32_le(mut out: [u8], offset: u64, v: u32) {
+    out[offset] = (v & 0xff).to_u8()
+    out[offset + 1] = ((v >> 8) & 0xff).to_u8()
+    out[offset + 2] = ((v >> 16) & 0xff).to_u8()
+    out[offset + 3] = ((v >> 24) & 0xff).to_u8()
+}
+
+@overflow(wrap)
+priv fn write_spans_bin(spans: [ByteSpan], mut out_spans: [u8]) -> i32 {
+    let count = spans.len()
+    if count * 8 > out_spans.len() {
+        return -1
+    }
+    let i: u64 = 0
+    while i < count {
+        let sp = spans[i]
+        let off = i * 8
+        write_u32_le(mut out_spans, off, sp.start.to_u32())
+        write_u32_le(mut out_spans, off + 4, sp.end.to_u32())
+        i += 1
+    }
+    count.to_i64().to_i32()
+}
+
+@export("bv_version")
+pub fn bv_version() -> u32 {
+    3
+}
+
+@export("bv_vite_client")
+pub fn bv_vite_client(mut out: [u8]) -> i32 {
+    let js = vite_client_js()
+    copy_slice_to_out(js, mut out)
+}
+
+@export("bv_transform_html")
+pub fn bv_transform_html(input: [u8], mut out: [u8]) -> i32 {
+    let b = std.bytes.Bytes.with_capacity(input.len() + 64)
+    transform_html_bytes_into(input, mut b)
+    copy_slice_to_out(b.view_of(), mut out)
+}
+
+@export("bv_transform_css")
+pub fn bv_transform_css(url_bytes: [u8], css_bytes: [u8], mut out: [u8]) -> i32 {
+    let b = std.bytes.Bytes.with_capacity(css_bytes.len() + url_bytes.len() + 320)
+    transform_css_bytes_into(url_bytes, css_bytes, mut b)
+    copy_slice_to_out(b.view_of(), mut out)
+}
+
+@export("bv_transform_css_module")
+pub fn bv_transform_css_module(url_bytes: [u8], css_bytes: [u8], mut out: [u8]) -> i32 {
+    let b = std.bytes.Bytes.with_capacity(css_bytes.len() + url_bytes.len() + 512)
+    transform_css_module_scoped_into(url_bytes, css_bytes, mut b)
+    copy_slice_to_out(b.view_of(), mut out)
+}
+
+@export("bv_transform_css_inline")
+pub fn bv_transform_css_inline(css_bytes: [u8], mut out: [u8]) -> i32 {
+    let b = std.bytes.Bytes.with_capacity(css_bytes.len() + 32)
+    transform_css_inline_bytes_into(css_bytes, mut b)
+    copy_slice_to_out(b.view_of(), mut out)
+}
+
+@export("bv_transform_json")
+pub fn bv_transform_json(input: [u8], mut out: [u8]) -> i32 {
+    let b = std.bytes.Bytes.with_capacity(input.len() + 24)
+    transform_json_bytes_into(input, mut b)
+    copy_slice_to_out(b.view_of(), mut out)
+}
+
+@export("bv_transform_jsx")
+pub fn bv_transform_jsx(input: [u8], mut out: [u8]) -> i32 {
+    let b = std.bytes.Bytes.with_capacity(input.len() + 128)
+    transform_jsx_bytes_into(input, mut b)
+    copy_slice_to_out(b.view_of(), mut out)
+}
+
+// Fused single-call TypeScript stripper + binary import-span scanner!
+@export("bv_strip_and_scan_ts")
+pub fn bv_strip_and_scan_ts(input: [u8], mut out_code: [u8], mut out_spans: [u8]) -> u64 {
+    let b = std.bytes.Bytes.with_capacity(input.len())
+    let spans = strip_ts_and_scan_into(input, mut b)
+    let code_n = copy_slice_to_out(b.view_of(), mut out_code)
+    if code_n < 0 {
+        return std.u64.MAX
+    }
+    let span_n = write_spans_bin(spans, mut out_spans)
+    if span_n < 0 {
+        return std.u64.MAX
+    }
+    (code_n.to_u64() << 32) | span_n.to_u64()
+}
+
+// Fused TSX -> stripped JS + JSX -> React.createElement + binary import spans in ONE call!
+@export("bv_transform_tsx")
+pub fn bv_transform_tsx(input: [u8], mut out_code: [u8], mut out_spans: [u8]) -> u64 {
+    let stripped = std.bytes.Bytes.with_capacity(input.len())
+    let _ = strip_ts_and_scan_into(input, mut stripped)
+    let jsx_out = std.bytes.Bytes.with_capacity(stripped.len() + 128)
+    transform_jsx_bytes_into(stripped.view_of(), mut jsx_out)
+    let spans = scan_import_spans_bytes(jsx_out.view_of())
+    let code_n = copy_slice_to_out(jsx_out.view_of(), mut out_code)
+    if code_n < 0 {
+        return std.u64.MAX
+    }
+    let span_n = write_spans_bin(spans, mut out_spans)
+    if span_n < 0 {
+        return std.u64.MAX
+    }
+    (code_n.to_u64() << 32) | span_n.to_u64()
+}
+
+@export("bv_scan_imports_bin")
+pub fn bv_scan_imports_bin(input: [u8], mut out_spans: [u8]) -> i32 {
+    let spans = scan_import_spans_bytes(input)
+    write_spans_bin(spans, mut out_spans)
+}
+
+@export("bv_resolve_pkg_entry")
+pub fn bv_resolve_pkg_entry(pkg_bytes: [u8], sub_bytes: [u8], mut out: [u8]) -> i32 {
+    let b = std.bytes.Bytes.with_capacity(64)
+    resolve_pkg_entry_bytes_into(pkg_bytes, sub_bytes, mut b)
+    copy_slice_to_out(b.view_of(), mut out)
+}
+
+@export("bv_content_type")
+pub fn bv_content_type(path_bytes: [u8], mut out: [u8]) -> i32 {
+    let path = slice_to_str_lossy(path_bytes)
+    let ct = content_type(path)
+    copy_slice_to_out(ct, mut out)
+}

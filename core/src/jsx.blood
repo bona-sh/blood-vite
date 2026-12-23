@@ -1,0 +1,325 @@
+// Fast single-pass JSX/TSX -> React.createElement transpiler in pure Blood.
+// Handles elements (<div className="a">, <Comp x={1} disabled {...props} />),
+// fragments (<>...</>), nested elements, expressions {expr}, and text children.
+
+@inline(always)
+priv fn jsx_is_id_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+}
+
+@inline(always)
+priv fn jsx_is_id_char(c: u8) -> bool {
+    jsx_is_id_start(c) || (c >= '0' && c <= '9') || c == '-' || c == '.'
+}
+
+@inline(always)
+priv fn jsx_is_ws(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+@overflow(wrap)
+priv fn jsx_skip_ws(b: [u8], pos: u64) -> u64 {
+    let n = b.len()
+    let i = pos
+    while i < n && jsx_is_ws(b[i]) {
+        i += 1
+    }
+    i
+}
+
+@overflow(wrap)
+priv fn jsx_skip_str(b: [u8], pos: u64, q: u8) -> u64 {
+    let n = b.len()
+    let i = pos + 1
+    while i < n {
+        if b[i] == '\\' { i += 2; continue }
+        if b[i] == q { return i + 1 }
+        i += 1
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn jsx_find_balanced_brace_end(b: [u8], open_pos: u64) -> u64 {
+    let n = b.len()
+    let i = open_pos + 1
+    let depth: u64 = 1
+    while i < n && depth > 0 {
+        let c = b[i]
+        if c == '"' || c == '\'' || c == '`' {
+            i = jsx_skip_str(b, i, c)
+            continue
+        }
+        if c == '{' { depth += 1 }
+        else if c == '}' { depth -= 1; if depth == 0 { return i } }
+        i += 1
+    }
+    n
+}
+
+// Determines whether `<` at `pos` starts a JSX element (vs `<` less-than comparison).
+@overflow(wrap)
+priv fn prev_allows_jsx(b: [u8], pos: u64) -> bool {
+    if pos == 0 {
+        return true
+    }
+    let k = pos
+    while k > 0 {
+        k -= 1
+        let c = b[k]
+        if jsx_is_ws(c) {
+            continue
+        }
+        // Expression-start tokens before JSX: `(`, `{`, `[`, `=`, `,`, `:`, `?`, `!`, `&`, `|`, `;`, `>`
+        if c == '(' || c == '{' || c == '[' || c == '=' || c == ',' || c == ':'
+            || c == '?' || c == '!' || c == '&' || c == '|' || c == ';' || c == '>'
+        {
+            return true
+        }
+        // Check `return <...>` or `=> <...>`
+        if k >= 5 && b[k] == 'n' && b[k - 1] == 'r' && b[k - 2] == 'u' && b[k - 3] == 't' && b[k - 4] == 'e' && b[k - 5] == 'r' {
+            return true
+        }
+        return false
+    }
+    true
+}
+
+// Parses a single JSX element or fragment starting at `pos` (where `b[pos] == '<'`)
+// and writes `React.createElement(...)` into `out`. Returns the byte index after the closing tag.
+@overflow(wrap)
+priv fn parse_jsx_element(b: [u8], pos: u64, mut out: std.bytes.Bytes) -> u64 {
+    let n = b.len()
+    let i = pos + 1
+
+    // Fragment: <>...</>
+    let is_fragment = i < n && b[i] == '>'
+    let tag_start = i
+    let tag_end = i
+    if is_fragment {
+        i += 1
+    } else {
+        while i < n && jsx_is_id_char(b[i]) {
+            i += 1
+        }
+        tag_end = i
+    }
+
+    out.push_str("React.createElement(")
+    if is_fragment {
+        out.push_str("React.Fragment, null")
+    } else {
+        // Lowercase tag -> string literal `"div"`, Uppercase / dotted -> identifier `MyComp`
+        let first = b[tag_start]
+        if first >= 'a' && first <= 'z' {
+            out.push_byte('"')
+            out.push_bytes(b[tag_start..tag_end])
+            out.push_byte('"')
+        } else {
+            out.push_bytes(b[tag_start..tag_end])
+        }
+
+        // Parse attributes until `>` or `/>`
+        let has_props = false
+        let props_buf = std.bytes.Bytes.with_capacity(64)
+        let prop_count: u64 = 0
+
+        i = jsx_skip_ws(b, i)
+        while i < n && b[i] != '>' && !(b[i] == '/' && i + 1 < n && b[i + 1] == '>') {
+            // Spread attribute `{...expr}`
+            if b[i] == '{' && i + 3 < n && b[i + 1] == '.' && b[i + 2] == '.' && b[i + 3] == '.' {
+                let close = jsx_find_balanced_brace_end(b, i)
+                if prop_count > 0 { props_buf.push_str(", ") }
+                props_buf.push_str("...")
+                transform_jsx_slice_into(b[i + 4..close], mut props_buf)
+                has_props = true
+                prop_count += 1
+                i = jsx_skip_ws(b, close + 1)
+                continue
+            }
+
+            // Named attribute `name="val"` | `name={expr}` | `name` (boolean true)
+            let ak_start = i
+            while i < n && jsx_is_id_char(b[i]) {
+                i += 1
+            }
+            let ak_end = i
+            if ak_end == ak_start {
+                i += 1
+                continue
+            }
+            if prop_count > 0 { props_buf.push_str(", ") }
+            // Quote attribute names containing `-` (like `data-testid` or `aria-label`)
+            let needs_quote = for k in ak_start..ak_end {
+                if b[k] == '-' { break true }
+            } else {
+                false
+            }
+            if needs_quote {
+                props_buf.push_byte('"')
+                props_buf.push_bytes(b[ak_start..ak_end])
+                props_buf.push_str("\": ")
+            } else {
+                props_buf.push_bytes(b[ak_start..ak_end])
+                props_buf.push_str(": ")
+            }
+
+            i = jsx_skip_ws(b, i)
+            if i < n && b[i] == '=' {
+                i = jsx_skip_ws(b, i + 1)
+                if i < n && (b[i] == '"' || b[i] == '\'') {
+                    let qend = jsx_skip_str(b, i, b[i])
+                    props_buf.push_bytes(b[i..qend])
+                    i = qend
+                } else if i < n && b[i] == '{' {
+                    let close = jsx_find_balanced_brace_end(b, i)
+                    transform_jsx_slice_into(b[i + 1..close], mut props_buf)
+                    i = close + 1
+                } else {
+                    props_buf.push_str("true")
+                }
+            } else {
+                props_buf.push_str("true")
+            }
+            has_props = true
+            prop_count += 1
+            i = jsx_skip_ws(b, i)
+        }
+
+        if has_props {
+            out.push_str(", { ")
+            out.push_bytes(props_buf.view_of())
+            out.push_str(" }")
+        } else {
+            out.push_str(", null")
+        }
+
+        // Self-closing `<Tag ... />`
+        if i + 1 < n && b[i] == '/' && b[i + 1] == '>' {
+            out.push_byte(')')
+            return i + 2
+        }
+        if i < n && b[i] == '>' {
+            i += 1
+        }
+    }
+
+    // Parse children until closing `</...>`
+    while i < n {
+        // Closing tag `</...>`
+        if b[i] == '<' && i + 1 < n && b[i + 1] == '/' {
+            i += 2
+            while i < n && b[i] != '>' {
+                i += 1
+            }
+            if i < n && b[i] == '>' {
+                i += 1
+            }
+            out.push_byte(')')
+            return i
+        }
+        // Nested JSX element
+        if b[i] == '<' {
+            out.push_str(", ")
+            i = parse_jsx_element(b, i, mut out)
+            continue
+        }
+        // Expression child `{expr}`
+        if b[i] == '{' {
+            let close = jsx_find_balanced_brace_end(b, i)
+            let expr_s = jsx_skip_ws(b, i + 1)
+            // Skip empty `{/* comment */}` or whitespace-only braces
+            if expr_s < close && !(b[expr_s] == '/' && expr_s + 1 < close && b[expr_s + 1] == '*') {
+                out.push_str(", ")
+                transform_jsx_slice_into(b[i + 1..close], mut out)
+            }
+            i = close + 1
+            continue
+        }
+        // Text child
+        let t_start = i
+        while i < n && b[i] != '<' && b[i] != '{' {
+            i += 1
+        }
+        // Trim whitespace-only newline runs between JSX tags
+        let has_non_ws = for k in t_start..i {
+            if !jsx_is_ws(b[k]) {
+                break true
+            }
+        } else {
+            false
+        }
+        if has_non_ws {
+            // Trim leading/trailing newlines+indentation while preserving single spaces
+            let ts = t_start
+            let te = i
+            while ts < te && (b[ts] == '\n' || b[ts] == '\r') {
+                ts += 1
+                while ts < te && (b[ts] == ' ' || b[ts] == '\t') { ts += 1 }
+            }
+            while te > ts && (b[te - 1] == '\n' || b[te - 1] == '\r' || b[te - 1] == ' ' || b[te - 1] == '\t') {
+                // Only trim trailing whitespace if it contains a newline
+                let found_nl = false
+                let scan = te
+                while scan > ts && jsx_is_ws(b[scan - 1]) {
+                    scan -= 1
+                    if b[scan] == '\n' || b[scan] == '\r' { found_nl = true }
+                }
+                if found_nl { te = scan } else { break }
+            }
+            if te > ts {
+                out.push_str(", \"")
+                escape_js_bytes_into(b[ts..te], mut out)
+                out.push_byte('"')
+            }
+        }
+    }
+
+    out.push_byte(')')
+    n
+}
+
+@overflow(wrap)
+priv fn transform_jsx_slice_into(b: [u8], mut out: std.bytes.Bytes) {
+    let n = b.len()
+    let i: u64 = 0
+    let run_start: u64 = 0
+
+    while i < n {
+        let c = b[i]
+        if c == '"' || c == '\'' || c == '`' {
+            i = jsx_skip_str(b, i, c)
+            continue
+        }
+        if c == '/' && i + 1 < n {
+            if b[i + 1] == '/' {
+                i += 2
+                while i < n && b[i] != '\n' { i += 1 }
+                continue
+            }
+            if b[i + 1] == '*' {
+                i += 2
+                while i + 1 < n && !(b[i] == '*' && b[i + 1] == '/') { i += 1 }
+                i = if i + 2 <= n { i + 2 } else { n }
+                continue
+            }
+        }
+        if c == '<' && i + 1 < n && (b[i + 1] == '>' || jsx_is_id_start(b[i + 1])) && prev_allows_jsx(b, i) {
+            if i > run_start {
+                out.push_bytes(b[run_start..i])
+            }
+            i = parse_jsx_element(b, i, mut out)
+            run_start = i
+            continue
+        }
+        i += 1
+    }
+
+    if n > run_start {
+        out.push_bytes(b[run_start..n])
+    }
+}
+
+pub fn transform_jsx_bytes_into(b: [u8], mut out: std.bytes.Bytes) {
+    transform_jsx_slice_into(b, mut out)
+}

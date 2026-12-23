@@ -1,0 +1,20 @@
+:root {
+  --bg: #0b0d12;
+  --fg: #e5e9f0;
+  --accent: #ef4444;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.card {
+  border: 1px solid #232836;
+  border-radius: 12px;
+  padding: 16px;
+  margin: 12px 0;
+  background: #131722;
+}

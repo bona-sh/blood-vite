@@ -1,0 +1,144 @@
+// CSS Modules (*.module.css) scoping, ?inline CSS, and FNV-1a ETag / hash helpers.
+
+@overflow(wrap)
+pub fn fnv1a_32_hex(data: [u8]) -> str {
+    let h: u32 = 2166136261u32
+    let n = data.len()
+    let i: u64 = 0
+    while i < n {
+        h = (h ^ data[i].to_u32()) * 16777619u32
+        i += 1
+    }
+    let hex: [u8] = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(8)
+    for shift in 0..8 {
+        let nib = (h >> ((7 - shift).to_u32() * 4u32)) & 0xfu32
+        out.push_byte(hex[nib.to_u64()])
+    }
+    out.to_str() catch { Malformed { .. } => "00000000" }
+}
+
+@inline(always)
+priv fn css_is_ident_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-'
+}
+
+@inline(always)
+priv fn css_is_ident_char(c: u8) -> bool {
+    css_is_ident_start(c) || (c >= '0' && c <= '9')
+}
+
+pub fn is_css_module(path: str) -> bool {
+    path.ends_with(".module.css")
+}
+
+// Scopes `.className` selectors in `*.module.css` to `.className_<hash>`
+// and emits a Vite-compatible HMR JS module exporting both named exports and default mapping.
+@overflow(wrap)
+pub fn transform_css_module_scoped_into(url: [u8], css: [u8], mut out: std.bytes.Bytes) {
+    let hash = fnv1a_32_hex(url)
+    let scoped = std.bytes.Bytes.with_capacity(css.len() + 128)
+    let class_names: Vec<str> = []
+    let seen: Set<str> = Set.new()
+
+    let n = css.len()
+    let i: u64 = 0
+    let run_start: u64 = 0
+    let brace_depth: u64 = 0
+
+    while i < n {
+        let c = css[i]
+        // Skip comments
+        if c == '/' && i + 1 < n && css[i + 1] == '*' {
+            i += 2
+            while i + 1 < n && !(css[i] == '*' && css[i + 1] == '/') { i += 1 }
+            i = if i + 2 <= n { i + 2 } else { n }
+            continue
+        }
+        // Skip strings
+        if c == '"' || c == '\'' {
+            let q = c
+            i += 1
+            while i < n {
+                if css[i] == '\\' { i += 2; continue }
+                if css[i] == q { i += 1; break }
+                i += 1
+            }
+            continue
+        }
+        if c == '{' {
+            brace_depth += 1
+            i += 1
+            continue
+        }
+        if c == '}' {
+            if brace_depth > 0 { brace_depth -= 1 }
+            i += 1
+            continue
+        }
+        // Scope `.className` selectors when outside declaration blocks (`brace_depth == 0`)
+        if brace_depth == 0 && c == '.' && i + 1 < n && css_is_ident_start(css[i + 1]) {
+            let start = i + 1
+            let end = start
+            while end < n && css_is_ident_char(css[end]) {
+                end += 1
+            }
+            if end > start {
+                let cname = slice_to_str_lossy(css[start..end])
+                if !cname.is_empty() && !seen.contains(cname) {
+                    let _ = seen.insert(cname.clone())
+                    class_names.push(move cname)
+                }
+                if end > run_start { scoped.push_bytes(css[run_start..end]) }
+                scoped.push_byte('_')
+                scoped.push_str(hash)
+                i = end
+                run_start = end
+                continue
+            }
+        }
+        i += 1
+    }
+    if n > run_start {
+        scoped.push_bytes(css[run_start..n])
+    }
+
+    // Emit Vite HMR JS module with default + named exports
+    out.push_str("import { createHotContext as __vite__createHotContext, updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\";\nimport.meta.hot = __vite__createHotContext(\"")
+    escape_js_bytes_into(url, mut out)
+    out.push_str("\");\nconst __vite__id = \"")
+    escape_js_bytes_into(url, mut out)
+    out.push_str("\";\nconst __vite__css = \"")
+    escape_js_bytes_into(scoped.view_of(), mut out)
+    out.push_str("\";\n__vite__updateStyle(__vite__id, __vite__css);\nimport.meta.hot.accept();\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id));\n")
+    out.push_str("export default {\n")
+    for idx in 0..class_names.len() {
+        let name = class_names[idx]
+        out.push_str("  \"")
+        escape_js_bytes_into(name, mut out)
+        out.push_str("\": \"")
+        escape_js_bytes_into(name, mut out)
+        out.push_byte('_')
+        out.push_str(hash)
+        out.push_str("\"")
+        if idx + 1 < class_names.len() {
+            out.push_byte(',')
+        }
+        out.push_byte('\n')
+    }
+    out.push_str("};\n")
+}
+
+pub fn transform_css_inline_bytes_into(css: [u8], mut out: std.bytes.Bytes) {
+    out.push_str("export default \"")
+    escape_js_bytes_into(css, mut out)
+    out.push_str("\";\n")
+}
+
+pub fn is_asset_ext(path: str) -> bool {
+    path.ends_with(".svg") || path.ends_with(".png") || path.ends_with(".jpg")
+        || path.ends_with(".jpeg") || path.ends_with(".webp") || path.ends_with(".gif")
+        || path.ends_with(".ico") || path.ends_with(".woff2") || path.ends_with(".woff")
+        || path.ends_with(".ttf") || path.ends_with(".mp4") || path.ends_with(".webm")
+        || path.ends_with(".mp3") || path.ends_with(".wav") || path.ends_with(".pdf")
+}

@@ -1,0 +1,294 @@
+// Native Blood Vite dev server — kqueue/epoll HTTP/1.1 Keep-Alive + WebSocket HMR.
+
+priv fn parse_cli_config(args: [str]) -> ServerConfig {
+    let root = "."
+    let base = "/"
+    let mode = "development"
+    let public_dir = "public"
+    let env_prefix = "VITE_"
+    let port: u16 = 5173
+    let strict_port = false
+    let host_all = false
+    let lazy = false
+    let alias_keys: Vec<str> = []
+    let alias_vals: Vec<str> = []
+    let define_keys: Vec<str> = []
+    let define_vals: Vec<str> = []
+
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "dev" || a == "serve" {
+            i += 1
+            continue
+        }
+        if (a == "--root" || a == "-r") && i + 1 < args.len() {
+            root = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if (a == "--port" || a == "-p") && i + 1 < args.len() {
+            let parsed = std.num.parse_u64(args[i + 1]) catch {
+                Malformed { .. } => 5173
+                std.Overflow { .. } => 5173
+            }
+            if parsed <= 65535 {
+                port = parsed.to_u16()
+            }
+            i += 2
+            continue
+        }
+        if a == "--strictPort" || a == "--strict-port" {
+            strict_port = true
+            i += 1
+            continue
+        }
+        if a == "--lazy" {
+            lazy = true
+            i += 1
+            continue
+        }
+        if a == "--host" {
+            if i + 1 < args.len() && !args[i + 1].starts_with("-") {
+                let h = args[i + 1]
+                host_all = h == "0.0.0.0" || h == "true"
+                i += 2
+            } else {
+                host_all = true
+                i += 1
+            }
+            continue
+        }
+        if a == "--base" && i + 1 < args.len() {
+            let b = args[i + 1]
+            base = if b.ends_with("/") { b.clone() } else { "$b/" }
+            i += 2
+            continue
+        }
+        if (a == "--mode" || a == "-m") && i + 1 < args.len() {
+            mode = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if a == "--publicDir" && i + 1 < args.len() {
+            public_dir = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if a == "--envPrefix" && i + 1 < args.len() {
+            env_prefix = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if a == "--alias" && i + 1 < args.len() {
+            let pair = args[i + 1]
+            let eq = pair.find("=") catch { NotFound { .. } => pair.len() }
+            if eq > 0 && eq + 1 < pair.len() {
+                alias_keys.push(pair[0..eq].clone())
+                alias_vals.push(pair[eq + 1..pair.len()].clone())
+            }
+            i += 2
+            continue
+        }
+        if a == "--define" && i + 1 < args.len() {
+            let pair = args[i + 1]
+            let eq = pair.find("=") catch { NotFound { .. } => pair.len() }
+            if eq > 0 && eq + 1 < pair.len() {
+                define_keys.push(pair[0..eq].clone())
+                define_vals.push(pair[eq + 1..pair.len()].clone())
+            }
+            i += 2
+            continue
+        }
+        if !a.starts_with("-") {
+            root = a.clone()
+        }
+        i += 1
+    }
+
+    ServerConfig {
+        root
+        base
+        mode
+        public_dir
+        env_prefix
+        port
+        strict_port
+        host_all
+        lazy
+        alias_keys
+        alias_vals
+        define_keys
+        define_vals
+    }
+}
+
+priv fn bind_with_fallback(ip: std.sys.Ipv4Addr, start_port: u16, strict_port: bool) -> Option<std.os.Fd> needs { std.sys.Net } {
+    let opts = std.sys.ListenOptions {
+        reuse_addr: true
+        reuse_port: false
+        backlog: 512
+    }
+    let max_tries: u16 = if strict_port || start_port == 0 { 1 } else { 20 }
+    for offset in 0..max_tries.to_u64() {
+        let p = (start_port.to_u64() + offset).to_u16()
+        let addr = std.sys.SocketAddr.V4 { ip, port: p }
+        let res: Option<std.os.Fd> = try { .Some(std.sys.Net.listen(addr, opts)?) } catch { std.sys.IoError { .. } => .None }
+        match move res {
+            .Some(fd) => return .Some(move fd)
+            .None => ()
+        }
+    }
+    .None
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let start_ns = std.sys.Clock.now()
+        let args = std.os.args()
+        let cfg = parse_cli_config(args)
+
+        let bind_ip = if cfg.host_all {
+            std.sys.Ipv4Addr { addr: 0x0000_0000 }
+        } else {
+            std.sys.Ipv4Addr { addr: 0x7f00_0001 }
+        }
+
+        let listener_opt = bind_with_fallback(bind_ip, cfg.port, cfg.strict_port)
+        let .Some(listener) = listener_opt else {
+            std.sys.Stdio.eprintln("blood-vite: port ${cfg.port} is already in use")
+            return 1
+        }
+        let nb_res: Result<(), std.sys.IoError> = try std.sys.Net.set_nonblocking(listener, true)
+        if nb_res is .Err(_) {
+            std.sys.Stdio.eprintln("blood-vite: failed to set nonblocking")
+            std.sys.Net.close_quiet(move listener)
+            return 1
+        }
+        let bound_port = std.sys.Net.local_port(listener) catch { std.sys.IoError { .. } => cfg.port }
+
+        let poller_opt: Option<std.sys.Poller> = try { .Some(std.sys.Poll.open()?) } catch { std.sys.IoError { .. } => .None }
+        let .Some(poller) = poller_opt else {
+            std.sys.Net.close_quiet(move listener)
+            std.sys.Stdio.eprintln("blood-vite: failed to open poller")
+            return 1
+        }
+
+        let listen_raw = std.os.into_raw(move listener)
+        let listen_tok = std.sys.Token { raw: listen_raw.to_u64() }
+        let reg_res: Result<(), std.sys.IoError> = try std.sys.Poll.register(mut poller, listen_raw, listen_tok, std.sys.Interest.of(.Readable))
+        if reg_res is .Err(_) {
+            std.sys.Stdio.eprintln("blood-vite: failed to register listener")
+            let final_fd = std.os.from_raw(listen_raw)
+            std.sys.Net.close_quiet(move final_fd)
+            return 1
+        }
+
+        let elapsed_ns = std.sys.Clock.now() - start_ns
+        let elapsed_ms = elapsed_ns / 1_000_000
+        let base_str = cfg.base.clone()
+        let banner = "\n  BLOOD-VITE v${version()}  ready in ${elapsed_ms} ms\n\n  ➜  Local:   http://localhost:${bound_port}${base_str}\n"
+        let write_res: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(std.bytes.of_str(banner))
+        match write_res {
+            .Ok(_) => ()
+            .Err(_) => ()
+        }
+
+        let state = new_server_state(move cfg)
+        init_warm_queue(mut state)
+        let events: Vec<std.sys.PollEvent> = Vec.with_capacity(64)
+        let rx_buf = std.bytes.Bytes.with_capacity(8192)
+        let running = true
+
+        while running {
+            // Non-blocking poll (0ns) while background pre-warm has queued modules,
+            // so incoming HTTP requests ALWAYS take priority with 0us wait;
+            // once warm queue drains, sleep efficiently in kqueue/epoll!
+            let warming = has_warm_work(state)
+            let timeout: Option<u64> = if warming {
+                .Some(0u64)
+            } else if state.ws_fds.len() > 0 {
+                .Some(150_000_000u64)
+            } else {
+                .None
+            }
+            let n_events = std.sys.Poll.wait(mut poller, mut events, timeout) catch { std.sys.IoError { .. } => 0 }
+            if n_events == 0 {
+                if warming {
+                    warm_one_module(mut state)
+                } else if state.ws_fds.len() > 0 {
+                    let now_ms = std.sys.Clock.now() / 1_000_000
+                    poll_hmr_changes(mut state, now_ms)
+                }
+                continue
+            }
+            for i in 0..n_events {
+                let ev = events[i]
+                let ev_raw = ev.token.raw.to_i32()
+                if ev_raw == listen_raw {
+                    let lfd = std.os.from_raw(listen_raw)
+                    loop (acc: u64 = 0) {
+                        if acc >= 128 { break }
+                        let c_opt: Option<std.os.Fd> = try {
+                            .Some(std.sys.Net.accept_nonblocking(lfd)?)
+                        } catch {
+                            std.sys.IoError { .. } => .None
+                        }
+                        match move c_opt {
+                            .Some(cfd) => {
+                                let craw_peek = cfd.borrow().raw_fd()
+                                let action = handle_client_readable(mut state, cfd, craw_peek, mut rx_buf)
+                                if action == 1 {
+                                    let craw = std.os.into_raw(move cfd)
+                                    let ctok = std.sys.Token { raw: craw.to_u64() }
+                                    let reg_ok = try {
+                                        std.sys.Poll.register(mut poller, craw, ctok, std.sys.Interest.of(.Readable))?
+                                        true
+                                    } catch {
+                                        std.sys.IoError { .. } => false
+                                    }
+                                    if !reg_ok {
+                                        let drop_fd = std.os.from_raw(craw)
+                                        std.sys.Net.close_quiet(move drop_fd)
+                                    }
+                                } else if action == 2 {
+                                    // WebSocket upgraded — fd ownership moved into state.ws_fds
+                                    let _ = std.os.into_raw(move cfd)
+                                } else {
+                                    std.sys.Net.close_quiet(move cfd)
+                                }
+                                continue(acc + 1)
+                            }
+                            .None => break
+                        }
+                    }
+                    let _ = std.os.into_raw(move lfd)
+                } else {
+                    let cfd = std.os.from_raw(ev_raw)
+                    let action: u8 = if ev.error {
+                        0
+                    } else {
+                        handle_client_readable(mut state, cfd, ev_raw, mut rx_buf)
+                    }
+                    if action == 1 && !ev.hangup {
+                        let _ = std.os.into_raw(move cfd)
+                    } else if action == 2 {
+                        let d_res: Result<(), std.sys.IoError> = try std.sys.Poll.deregister(mut poller, ev_raw)
+                        match d_res { .Ok(_) => (), .Err(_) => () }
+                        let _ = std.os.into_raw(move cfd)
+                    } else {
+                        let d_res: Result<(), std.sys.IoError> = try std.sys.Poll.deregister(mut poller, ev_raw)
+                        match d_res { .Ok(_) => (), .Err(_) => () }
+                        std.sys.Net.close_quiet(move cfd)
+                    }
+                }
+            }
+        }
+
+        let c_res: Result<(), std.sys.IoError> = try std.sys.Poll.close(mut poller)
+        match c_res { .Ok(_) => (), .Err(_) => () }
+        let final_lfd = std.os.from_raw(listen_raw)
+        std.sys.Net.close_quiet(move final_lfd)
+    }
+    0
+}

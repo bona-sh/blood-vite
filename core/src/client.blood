@@ -1,0 +1,188 @@
+// /@vite/client virtual module — Vite-compatible HMR runtime + Error Overlay.
+
+pub fn vite_client_js() -> str {
+    """
+const sheetsMap = new Map();
+
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+
+// Vite-compatible Error Overlay custom element
+const overlayId = "vite-error-overlay";
+function showErrorOverlay(err) {
+  clearErrorOverlay();
+  if (typeof document === "undefined") return;
+  const el = document.createElement("div");
+  el.id = overlayId;
+  el.style.cssText = "position:fixed;inset:0;z-index:99999;background:rgba(11,14,20,0.92);color:#e6edf3;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:32px;overflow:auto;";
+  const msg = (err && (err.message || String(err))) || "Unknown error";
+  const stack = (err && err.stack) ? "\n\n" + err.stack : "";
+  const pre = document.createElement("pre");
+  pre.style.cssText = "max-width:900px;margin:0 auto;background:#161b22;border:1px solid #f85149;border-radius:10px;padding:24px;white-space:pre-wrap;line-height:1.5;";
+  pre.textContent = "[blood-vite] " + msg + stack;
+  el.appendChild(pre);
+  el.addEventListener("click", clearErrorOverlay);
+  document.body.appendChild(el);
+}
+
+function clearErrorOverlay() {
+  if (typeof document === "undefined") return;
+  const existing = document.getElementById(overlayId);
+  if (existing) existing.remove();
+}
+
+const hotModulesMap = new Map();
+const disposeMap = new Map();
+const pruneMap = new Map();
+const dataMap = new Map();
+const customListenersMap = new Map();
+let activeSocket = null;
+
+function notifyListeners(event, data) {
+  const cbs = customListenersMap.get(event);
+  if (cbs) {
+    for (const cb of cbs) cb(data);
+  }
+}
+
+export function createHotContext(ownerPath) {
+  if (!dataMap.has(ownerPath)) {
+    dataMap.set(ownerPath, {});
+  }
+  const mod = hotModulesMap.get(ownerPath);
+  if (mod) mod.callbacks = [];
+
+  const hot = {
+    get data() {
+      return dataMap.get(ownerPath);
+    },
+    accept(deps, callback) {
+      if (typeof deps === "function" || !deps) {
+        const entry = hotModulesMap.get(ownerPath) || { id: ownerPath, callbacks: [] };
+        entry.callbacks.push({ deps: [ownerPath], fn: (mods) => deps && deps(mods[0]) });
+        hotModulesMap.set(ownerPath, entry);
+      } else if (typeof deps === "string") {
+        const entry = hotModulesMap.get(ownerPath) || { id: ownerPath, callbacks: [] };
+        entry.callbacks.push({ deps: [deps], fn: (mods) => callback && callback(mods[0]) });
+        hotModulesMap.set(ownerPath, entry);
+      } else if (Array.isArray(deps)) {
+        const entry = hotModulesMap.get(ownerPath) || { id: ownerPath, callbacks: [] };
+        entry.callbacks.push({ deps, fn: (mods) => callback && callback(mods) });
+        hotModulesMap.set(ownerPath, entry);
+      }
+    },
+    acceptExports(_exportNames, callback) {
+      const entry = hotModulesMap.get(ownerPath) || { id: ownerPath, callbacks: [] };
+      entry.callbacks.push({ deps: [ownerPath], fn: (mods) => callback && callback(mods[0]) });
+      hotModulesMap.set(ownerPath, entry);
+    },
+    dispose(cb) {
+      disposeMap.set(ownerPath, cb);
+    },
+    prune(cb) {
+      pruneMap.set(ownerPath, cb);
+    },
+    decline() {},
+    invalidate(message) {
+      notifyListeners("vite:invalidate", { path: ownerPath, message });
+      location.reload();
+    },
+    on(event, cb) {
+      let set = customListenersMap.get(event);
+      if (!set) {
+        set = new Set();
+        customListenersMap.set(event, set);
+      }
+      set.add(cb);
+    },
+    off(event, cb) {
+      const set = customListenersMap.get(event);
+      if (set) set.delete(cb);
+    },
+    send(event, data) {
+      if (activeSocket && activeSocket.readyState === 1) {
+        activeSocket.send(JSON.stringify({ type: "custom", event, data }));
+      }
+    },
+  };
+  return hot;
+}
+
+if (typeof window !== "undefined" && typeof WebSocket !== "undefined") {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const socketUrl = proto + "://" + location.host + "/";
+  function connect() {
+    const socket = new WebSocket(socketUrl, "vite-hmr");
+    activeSocket = socket;
+    socket.addEventListener("message", async ({ data }) => {
+      try {
+        const payload = JSON.parse(data);
+        if (payload.type === "connected") {
+          clearErrorOverlay();
+          notifyListeners("vite:ws:connect", payload);
+        } else if (payload.type === "full-reload") {
+          notifyListeners("vite:beforeFullReload", payload);
+          location.reload();
+        } else if (payload.type === "update") {
+          clearErrorOverlay();
+          notifyListeners("vite:beforeUpdate", payload);
+          for (const u of payload.updates || []) {
+            if (u.type === "js-update") {
+              const dispose = disposeMap.get(u.acceptedPath);
+              if (dispose) await dispose(dataMap.get(u.acceptedPath));
+              const sep = u.path.includes("?") ? "&" : "?";
+              const mod = await import(u.path + sep + "t=" + u.timestamp);
+              const entry = hotModulesMap.get(u.acceptedPath);
+              if (entry) {
+                for (const cb of entry.callbacks) cb.fn([mod]);
+              }
+            } else if (u.type === "css-update") {
+              const sep = u.path.includes("?") ? "&" : "?";
+              await import(u.path + sep + "t=" + u.timestamp);
+            }
+          }
+          notifyListeners("vite:afterUpdate", payload);
+        } else if (payload.type === "prune") {
+          notifyListeners("vite:beforePrune", payload);
+          for (const p of payload.paths || []) {
+            const fn = pruneMap.get(p);
+            if (fn) fn();
+          }
+        } else if (payload.type === "error") {
+          notifyListeners("vite:error", payload);
+          showErrorOverlay(payload.err);
+        } else if (payload.type === "custom") {
+          notifyListeners(payload.event, payload.data);
+        }
+      } catch (err) {
+        console.error("[blood-vite] hmr error:", err);
+      }
+    });
+    socket.addEventListener("close", () => {
+      notifyListeners("vite:ws:disconnect", {});
+      setTimeout(connect, 1000);
+    });
+  }
+  connect();
+}
+"""
+}

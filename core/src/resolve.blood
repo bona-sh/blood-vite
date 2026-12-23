@@ -1,0 +1,201 @@
+// Pure URL & package.json module specifier resolution (no filesystem I/O).
+
+pub struct BareSpec {
+    pub pkg: str
+    pub subpath: str
+}
+
+pub fn is_external_url(spec: str) -> bool {
+    spec.starts_with("http://") || spec.starts_with("https://")
+        || spec.starts_with("//") || spec.starts_with("data:")
+        || spec.starts_with("node:") || spec.starts_with("/@")
+}
+
+pub fn is_bare_specifier(spec: str) -> bool {
+    if spec.is_empty() {
+        return false
+    }
+    if spec.starts_with("/") || spec.starts_with("./") || spec.starts_with("../") || spec == "." || spec == ".." {
+        return false
+    }
+    !is_external_url(spec)
+}
+
+pub fn parse_bare_specifier(spec: str) -> BareSpec {
+    if spec.starts_with("@") {
+        let first_slash = spec.find("/") catch { NotFound { .. } => spec.len() }
+        if first_slash >= spec.len() {
+            return BareSpec { pkg: spec.clone(), subpath: "" }
+        }
+        let second_slash = spec.find_from("/", first_slash + 1) catch { NotFound { .. } => spec.len() }
+        if second_slash >= spec.len() {
+            return BareSpec { pkg: spec.clone(), subpath: "" }
+        }
+        return BareSpec {
+            pkg: spec[0..second_slash].clone()
+            subpath: spec[second_slash + 1..spec.len()].clone()
+        }
+    }
+    let slash = spec.find("/") catch { NotFound { .. } => spec.len() }
+    if slash >= spec.len() {
+        return BareSpec { pkg: spec.clone(), subpath: "" }
+    }
+    BareSpec {
+        pkg: spec[0..slash].clone()
+        subpath: spec[slash + 1..spec.len()].clone()
+    }
+}
+
+pub fn normalize_url_path(path: str) -> str {
+    // Fast path: already normalized absolute path without `..`, `//`, or `/.`
+    if path.starts_with("/") && !path.contains("/.") && !path.contains("//") {
+        return path.clone()
+    }
+    let parts = path.split("/")
+    let stack: Vec<str> = []
+    for p in parts {
+        if p.is_empty() || p == "." {
+            continue
+        }
+        if p == ".." {
+            if !stack.is_empty() {
+                let popped: Result<str, NotFound> = try stack.pop()
+                match popped {
+                    .Ok(_) => ()
+                    .Err(_) => ()
+                }
+            }
+        } else {
+            stack.push(p.clone())
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(path.len() + 2)
+    out.push_byte('/')
+    for i in 0..stack.len() {
+        if i > 0 {
+            out.push_byte('/')
+        }
+        out.push_str(stack[i])
+    }
+    out.to_str() catch { Malformed { .. } => "/" }
+}
+
+pub fn url_dirname(url: str) -> str {
+    let n = url.len()
+    if n == 0 {
+        return "/"
+    }
+    let last_slash: u64 = 0
+    for i in 0..n {
+        if url.byte(i) == '/' {
+            last_slash = i
+        }
+    }
+    if last_slash == 0 {
+        return "/"
+    }
+    url[0..last_slash].clone()
+}
+
+pub fn resolve_relative_url(importer_url: str, spec: str) -> str {
+    if spec.starts_with("/") {
+        return normalize_url_path(spec)
+    }
+    let dir = url_dirname(importer_url)
+    let joined = std.bytes.Bytes.with_capacity(dir.len() + spec.len() + 2)
+    joined.push_str(dir)
+    if !dir.ends_with("/") {
+        joined.push_byte('/')
+    }
+    joined.push_str(spec)
+    let raw = joined.to_str() catch { Malformed { .. } => "/" }
+    normalize_url_path(raw)
+}
+
+pub fn candidate_urls(base_url: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(base_url.clone())
+    // If it already has a known file extension, still try exact first, then fallbacks.
+    out.push("$base_url.ts")
+    out.push("$base_url.tsx")
+    out.push("$base_url.mts")
+    out.push("$base_url.js")
+    out.push("$base_url.jsx")
+    out.push("$base_url.mjs")
+    out.push("$base_url/index.ts")
+    out.push("$base_url/index.tsx")
+    out.push("$base_url/index.js")
+    out.push("$base_url/index.mjs")
+    out
+}
+
+priv fn cursor_to_entry_string(c: std.json.Cursor) -> Option<str> {
+    // Try direct string first
+    let direct_res: Result<str, std.json.Bad> = try c.as_str()
+    if direct_res is .Ok(direct) && !direct.is_empty() {
+        return .Some(direct)
+    }
+    // Try conditional export object: browser -> import -> module -> default
+    let keys = ["browser", "import", "module", "default"]
+    for k in keys {
+        let sub = try { c.field(k)? } catch { std.json.Bad { .. } => continue }
+        let res = cursor_to_entry_string(sub)
+        if res is .Some(v) {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+pub fn resolve_pkg_entry(pkg_json: str, subpath: str) -> str {
+    let bytes = std.bytes.of_str(pkg_json)
+    let root = std.json.Cursor.new(bytes)
+    let export_key = if subpath.is_empty() { "." } else { "./$subpath" }
+
+    // 1. Check "exports"
+    let exp_opt: Option<std.json.Cursor> = try { .Some(root.field("exports")?) } catch { std.json.Bad { .. } => .None }
+    if exp_opt is .Some(exp) {
+        if subpath.is_empty() {
+            // exports could be a direct string or conditional object or map with "."
+            let dot_opt: Option<std.json.Cursor> = try { .Some(exp.field(".")?) } catch { std.json.Bad { .. } => .None }
+            if dot_opt is .Some(dot_val) {
+                if cursor_to_entry_string(dot_val) is .Some(s) {
+                    return strip_leading_dot_slash(s)
+                }
+            } else {
+                if cursor_to_entry_string(exp) is .Some(s) {
+                    return strip_leading_dot_slash(s)
+                }
+            }
+        } else {
+            let sub_opt: Option<std.json.Cursor> = try { .Some(exp.field(export_key)?) } catch { std.json.Bad { .. } => .None }
+            if sub_opt is .Some(sub_val) {
+                if cursor_to_entry_string(sub_val) is .Some(s) {
+                    return strip_leading_dot_slash(s)
+                }
+            }
+        }
+    }
+
+    if !subpath.is_empty() {
+        return subpath.clone()
+    }
+
+    // 2. Fallback to "module" then "main"
+    let mod_res: Result<str, std.json.Bad> = try { root.field("module")?.as_str()? }
+    if mod_res is .Ok(mod_field) && !mod_field.is_empty() {
+        return strip_leading_dot_slash(mod_field)
+    }
+    let main_res: Result<str, std.json.Bad> = try { root.field("main")?.as_str()? }
+    if main_res is .Ok(main_field) && !main_field.is_empty() {
+        return strip_leading_dot_slash(main_field)
+    }
+    "index.js"
+}
+
+priv fn strip_leading_dot_slash(s: str) -> str {
+    if s.starts_with("./") {
+        return s[2..s.len()].clone()
+    }
+    s.clone()
+}

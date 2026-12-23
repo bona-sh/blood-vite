@@ -1,0 +1,71 @@
+// HTML transform: injects Vite HMR client script into <head>.
+
+pub fn transform_index_html(html: str) -> str {
+    let client_tag = "<script type=\"module\" src=\"/@vite/client\"></script>\n"
+    if html.contains("/@vite/client") {
+        return html.clone()
+    }
+    // Insert immediately after <head> (or <head ...>)
+    let head_pos = html.find("<head") catch { NotFound { .. } => html.len() }
+    if head_pos < html.len() {
+        let close_pos = html.find_from(">", head_pos) catch { NotFound { .. } => html.len() }
+        if close_pos < html.len() {
+            let split = close_pos + 1
+            let out = std.bytes.Bytes.with_capacity(html.len() + client_tag.len() + 4)
+            out.push_str(html[0..split])
+            out.push_str("\n    ")
+            out.push_str(client_tag)
+            out.push_str(html[split..html.len()])
+            return out.to_str() catch { Malformed { .. } => html.clone() }
+        }
+    }
+    // Fallback: prepend to document
+    let out = std.bytes.Bytes.with_capacity(html.len() + client_tag.len())
+    out.push_str(client_tag)
+    out.push_str(html)
+    out.to_str() catch { Malformed { .. } => html.clone() }
+}
+
+// Scans <script ... src="..."> and <link ... href="..."> attributes in index.html
+// to seed non-blocking background pre-warming with local module/CSS entry URLs.
+@overflow(wrap)
+pub fn scan_html_entries(html: [u8]) -> Vec<str> {
+    let entries: Vec<str> = []
+    let n = html.len()
+    let i: u64 = 0
+    while i + 5 < n {
+        // Look for `src="` or `href="`
+        let attr_len: u64 = if html[i] == 's' && html[i + 1] == 'r' && html[i + 2] == 'c' && html[i + 3] == '=' && (html[i + 4] == '"' || html[i + 4] == '\'') {
+            5
+        } else if i + 6 < n && html[i] == 'h' && html[i + 1] == 'r' && html[i + 2] == 'e' && html[i + 3] == 'f' && html[i + 4] == '=' && (html[i + 5] == '"' || html[i + 5] == '\'') {
+            6
+        } else {
+            0
+        }
+        if attr_len > 0 {
+            let q = html[i + attr_len - 1]
+            let start = i + attr_len
+            let end = start
+            while end < n && html[end] != q && html[end] != '\n' {
+                end += 1
+            }
+            if end > start {
+                let raw = slice_to_str_lossy(html[start..end])
+                if !is_external_url(raw) && (is_js_like(raw) || is_css(raw)) {
+                    let norm = if raw.starts_with("/") {
+                        normalize_url_path(raw)
+                    } else {
+                        resolve_relative_url("/index.html", raw)
+                    }
+                    if !entries.contains(norm) {
+                        entries.push(move norm)
+                    }
+                }
+            }
+            i = end + 1
+            continue
+        }
+        i += 1
+    }
+    entries
+}

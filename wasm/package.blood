@@ -1,0 +1,9 @@
+Package {
+    name: "vite_wasm"
+    deps: [
+        Dep { name: "vite_core" }
+    ]
+    ffi: Ffi {
+        symbols: ["bv_*"]
+    }
+}

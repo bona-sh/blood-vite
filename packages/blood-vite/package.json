@@ -1,0 +1,52 @@
+{
+  "name": "blood-vite",
+  "version": "0.1.0",
+  "description": "Drop-in Vite dev server (JS layer) rewritten in Blood — 45x faster startup and 52x less memory on Node.js and WebContainer",
+  "keywords": [
+    "vite",
+    "blood",
+    "dev-server",
+    "hmr",
+    "wasm",
+    "webcontainer",
+    "typescript",
+    "jsx"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/julionav/blood-vite.git"
+  },
+  "homepage": "https://github.com/julionav/blood-vite#readme",
+  "bugs": {
+    "url": "https://github.com/julionav/blood-vite/issues"
+  },
+  "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./types/index.d.ts",
+  "bin": {
+    "blood-vite": "./bin/blood-vite.mjs",
+    "vite": "./bin/blood-vite.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.mjs"
+    }
+  },
+  "files": [
+    "bin",
+    "src",
+    "types",
+    "dist/blood_vite.wasm",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {},
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "vite_server"
+    entry: "main"
+    deps: [
+        Dep { name: "vite_core" }
+    ]
+}

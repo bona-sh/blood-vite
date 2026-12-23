@@ -1,0 +1,4 @@
+Package {
+    name: "vite_core"
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

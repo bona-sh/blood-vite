@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Blood-Vite vs Official Vite 8.4.5 Benchmark</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter", sans-serif);
+    color: var(--foreground, #e6edf3);
+  }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .kpi {
+    background: var(--card, rgba(128,128,128,0.08));
+    border: 1px solid var(--border, rgba(128,128,128,0.22));
+    border-radius: var(--radius, 10px);
+    padding: 11px 12px;
+  }
+  .kpi .val {
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--chart-1, #f85149);
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi .lbl {
+    font-size: 11px;
+    color: var(--muted-foreground, #8b949e);
+    margin-top: 2px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  @media (max-width: 560px) {
+    .grid, .kpis { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--card, rgba(128,128,128,0.08));
+    border: 1px solid var(--border, rgba(128,128,128,0.22));
+    border-radius: var(--radius, 10px);
+    padding: 14px 16px;
+  }
+  .card h2 {
+    font-size: 12.5px;
+    font-weight: 600;
+    margin-bottom: 11px;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card h2 span {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted-foreground, #8b949e);
+  }
+  .bar-group { margin-bottom: 9px; }
+  .bar-group:last-child { margin-bottom: 0; }
+  .bar-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    margin-bottom: 4px;
+  }
+  .bar-label .num {
+    font-family: var(--font-mono, monospace);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .track {
+    height: 17px;
+    background: var(--secondary, rgba(128,128,128,0.14));
+    border-radius: 5px;
+    overflow: hidden;
+  }
+  .fill {
+    height: 100%;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    padding-left: 6px;
+    font-size: 10px;
+    font-weight: 600;
+    color: #fff;
+    white-space: nowrap;
+  }
+  .vite { background: var(--chart-2, #646cff); }
+  .wasm { background: var(--chart-3, #d29922); }
+  .native { background: var(--chart-1, #e5484d); }
+  .note {
+    margin-top: 10px;
+    font-size: 11px;
+    color: var(--muted-foreground, #8b949e);
+  }
+</style>
+</head>
+<body>
+  <div class="kpis">
+    <div class="kpi"><div class="val">53.0×</div><div class="lbl">Faster Start (Native)</div></div>
+    <div class="kpi"><div class="val">45.7×</div><div class="lbl">Faster 25m Total (Native)</div></div>
+    <div class="kpi"><div class="val">11.0×</div><div class="lbl">Faster WebContainer Start</div></div>
+    <div class="kpi"><div class="val">51.1×</div><div class="lbl">Less RSS Memory (Native)</div></div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>25-Mod Total (Spawn → Loaded) <span>ms (lower is better)</span></h2>
+      <div class="bar-group">
+        <div class="bar-label"><span>Vite 8.4.5 (Before)</span><span class="num">141.29 ms</span></div>
+        <div class="track"><div class="fill vite" style="width: 100%">1.0×</div></div>
+      </div>
+      <div class="bar-group">
+        <div class="bar-label"><span>Blood-Vite WASM (CLI)</span><span class="num">32.54 ms</span></div>
+        <div class="track"><div class="fill wasm" style="width: 23%">4.3×</div></div>
+      </div>
+      <div class="bar-group">
+        <div class="bar-label"><span>Blood-Vite Native</span><span class="num">3.09 ms</span></div>
+        <div class="track"><div class="fill native" style="width: 2.5%"></div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>WebContainer / In-Process Start <span>ms (import + listen)</span></h2>
+      <div class="bar-group">
+        <div class="bar-label"><span>Vite 8.4.5 createServer()</span><span class="num">83.97 ms</span></div>
+        <div class="track"><div class="fill vite" style="width: 100%">1.0×</div></div>
+      </div>
+      <div class="bar-group">
+        <div class="bar-label"><span>Blood-Vite WASM</span><span class="num">7.63 ms</span></div>
+        <div class="track"><div class="fill wasm" style="width: 9.1%">11.0×</div></div>
+      </div>
+      <div class="bar-group">
+        <div class="bar-label"><span>Blood-Vite Native (CLI)</span><span class="num">2.02 ms</span></div>
+        <div class="track"><div class="fill native" style="width: 2.8%"></div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>205-Mod Cold Transform &amp; Serve <span>ms (6-conn HTTP/1.1)</span></h2>
+      <div class="bar-group">
+        <div class="bar-label"><span>Vite 8.4.5 (Rolldown/Oxc)</span><span class="num">56.33 ms</span></div>
+        <div class="track"><div class="fill vite" style="width: 100%">1.0×</div></div>
+      </div>
+      <div class="bar-group">
+        <div class="bar-label"><span>Blood-Vite WASM</span><span class="num">8.97 ms</span></div>
+        <div class="track"><div class="fill wasm" style="width: 15.9%">6.3×</div></div>
+      </div>
+      <div class="bar-group">
+        <div class="bar-label"><span>Blood-Vite Native</span><span class="num">4.36 ms</span></div>
+        <div class="track"><div class="fill native" style="width: 7.7%">12.9×</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>RSS Memory (205 Mods Loaded) <span>MB (lower is better)</span></h2>
+      <div class="bar-group">
+        <div class="bar-label"><span>Vite 8.4.5 (Before)</span><span class="num">123.7 MB</span></div>
+        <div class="track"><div class="fill vite" style="width: 100%">1.0×</div></div>
+      </div>
+      <div class="bar-group">
+        <div class="bar-label"><span>Blood-Vite WASM (incl. Node)</span><span class="num">62.6 MB</span></div>
+        <div class="track"><div class="fill wasm" style="width: 50.6%">2.0× (3.4× V8 heap)</div></div>
+      </div>
+      <div class="bar-group">
+        <div class="bar-label"><span>Blood-Vite Native</span><span class="num">2.4 MB</span></div>
+        <div class="track"><div class="fill native" style="width: 2.5%"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">Median of 5 cold-start runs vs Official Vite 8.4.5 · 6-conn HTTP/1.1 Keep-Alive · macOS arm64 · Node v22.22.0 · 15/15 parity checks passing.</div>
+</body>
+</html>
