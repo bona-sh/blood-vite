@@ -17,7 +17,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/julionav/blood-vite.git"
+    "url": "git+https://github.com/julionav/blood-vite.git"
   },
   "homepage": "https://github.com/julionav/blood-vite#readme",
   "bugs": {
@@ -27,8 +27,8 @@
   "main": "./src/index.mjs",
   "types": "./types/index.d.ts",
   "bin": {
-    "blood-vite": "./bin/blood-vite.mjs",
-    "vite": "./bin/blood-vite.mjs"
+    "blood-vite": "bin/blood-vite.mjs",
+    "vite": "bin/blood-vite.mjs"
   },
   "exports": {
     ".": {
