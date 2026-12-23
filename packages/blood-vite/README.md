@@ -1,6 +1,6 @@
 # blood-vite
 
-Drop-in replacement for the **Vite dev server** (the JavaScript layer), rewritten in [Blood](https://github.com/anomalyco/blood) — zero npm dependencies, Vite 8 security parity, and three execution targets: **Native (Node/CLI)**, **WebContainer** (90 KB `.wasm`), and **Unkernel** (Linux on WebAssembly).
+Drop-in replacement for the **Vite dev server** (the JavaScript layer), rewritten in [Blood](https://github.com/anomalyco/blood) — zero npm dependencies, Vite 8 security parity, and four execution targets: **Native (Node/CLI)**, **WebContainer** (90 KB `.wasm`), **Cloudflare Workers** (`40.8 KB` gzipped `workerd` bundle), and **Unkernel** (Linux on WebAssembly).
 
 ## Benchmarks (Vite 8.4.5 = `1.0×` baseline)
 
@@ -30,6 +30,13 @@ Drop-in replacement for the **Vite dev server** (the JavaScript layer), rewritte
 | **Blood-Vite Native (`bg-warm`)** | **707 KB** | **3.20 ms (`888.1×`)** | **9.17 ms (`205.3×`)** | **12.37 ms (`382.0×`)** | **57.98 ms (`41.3×`)** | **38.50 ms (`9.4×`)** | **2.2 MB (`55.0×`)** |
 | **Blood-Vite Native `--lazy`** | **707 KB** | **2.77 ms (`1,026.6×`)** | **11.85 ms (`158.9×`)** | **14.62 ms (`323.4×`)** | **46.81 ms (`51.2×`)** | **42.55 ms (`8.5×`)** | **2.1 MB (`55.5×`)** |
 
+### Cloudflare Workers (`workerd 2025-11-09`)
+
+| Server | Bundle | Cold Start | 25m Cold | 25m Total | 205m Cold | 205m Warm | Peak RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Vite 8.4.5** *(Node baseline — N/A in Workers)* | — | 111.86 ms (`1.0×`) | 36.22 ms (`1.0×`) | 148.08 ms (`1.0×`) | 68.21 ms (`1.0×`) | 12.24 ms (`1.0×`) | 123.5 MB (`1.0×`) |
+| **Blood-Vite Worker (`workerd`)** | **40.8 KB gz** | **15.83 ms (`7.1×`)** | **4.93 ms (`7.3×`)** | **20.76 ms (`7.1×`)** | **11.75 ms (`5.8×`)** | **13.96 ms (`0.9×`)** | **53.1 MB (`2.3×`)** |
+
 ## Install
 
 ```sh
@@ -56,6 +63,15 @@ import { createServer, defineConfig } from "blood-vite";
 const server = await createServer({ root: process.cwd() });
 await server.listen();
 server.printUrls();
+```
+
+```ts
+// Cloudflare Workers / Durable Objects live preview adapter (zero node:* imports)
+import wasm from "blood-vite/wasm";
+import { createWorkerDevServer } from "blood-vite/worker";
+
+const devServer = createWorkerDevServer({ wasm, files: vfsMap, cdnUrl: "https://esm.sh/" });
+export default { fetch: (req: Request) => devServer.fetch(req) };
 ```
 
 ## Features & Vite 8 Security Parity

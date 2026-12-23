@@ -1,7 +1,7 @@
 {
   "name": "blood-vite",
   "version": "0.1.0",
-  "description": "Drop-in Vite dev server (JS layer) rewritten in Blood — 55x faster cold start & 43x less RAM on Native, 10-37x in WebContainer, 888-1027x in Unkernel",
+  "description": "Drop-in Vite dev server (JS layer) rewritten in Blood — 55x faster cold start on Native, 10-37x in WebContainer, 7x in Cloudflare Workers (41 KB gz), 888-1027x in Unkernel",
   "keywords": [
     "vite",
     "blood",
@@ -9,6 +9,8 @@
     "hmr",
     "wasm",
     "webcontainer",
+    "cloudflare-workers",
+    "unkernel",
     "typescript",
     "jsx"
   ],
@@ -32,7 +34,12 @@
     ".": {
       "types": "./types/index.d.ts",
       "import": "./src/index.mjs"
-    }
+    },
+    "./worker": {
+      "types": "./types/worker.d.ts",
+      "import": "./src/worker.mjs"
+    },
+    "./wasm": "./dist/blood_vite.wasm"
   },
   "files": [
     "bin",

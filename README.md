@@ -1,11 +1,12 @@
 # blood-vite
 
-A drop-in rewrite of the **Vite dev server JS layer** in [Blood](https://github.com/anomalyco/blood) — built for **ultra-fast cold starts**, **minimal memory usage**, **Vite 8 security parity**, and three execution targets: **Native (Node/CLI)** (731 KB macOS / 707 KB Linux binary), **WebContainer** (90 KB zero-dependency `.wasm`), and **Unkernel** (Linux 7.3.8 on WebAssembly).
+A drop-in rewrite of the **Vite dev server JS layer** in [Blood](https://github.com/anomalyco/blood) — built for **ultra-fast cold starts**, **minimal memory usage**, **Vite 8 security parity**, and four execution targets: **Native (Node/CLI)** (731 KB macOS / 707 KB Linux binary), **WebContainer** (90 KB zero-dependency `.wasm`), **Cloudflare Workers** (`40.8 KB` gzipped `workerd` bundle), and **Unkernel** (Linux 7.3.8 on WebAssembly).
 
 - **Native (macOS arm64):** **55.4× faster cold start** (`2.0 ms`), **46.2× faster cold page load**, and **43.2× less RSS memory** (`2.9 MB`) than **Vite 8.4.5**
 - **WebContainer (`@webcontainer/api` in Chrome):** **10.1× faster CLI start**, **37.0× faster 25-module cold load**, **21.2× faster 205-module cold load**, and **13.9× faster in-process `createServer()`** (`45.7×` faster `create + listen`) than **Vite 8.4.5** — with **0 npm dependencies**
+- **Cloudflare Workers (`workerd`):** Runs natively inside a V8 Worker isolate (**40.8 KB gzipped** bundle, `<1 ms` WASM init, **0 npm deps**) — **7.1× faster cold start** (`15.8 ms`), **7.3× faster 25-module cold load** (`4.9 ms`), **5.8× faster 205-module cold load** (`11.8 ms`, ~57 µs/module), and **2.3× less RSS** (`53.1 MB`) than **Vite 8.4.5** (which cannot run in Workers)
 - **Unkernel (Linux 7.3.8 on WebAssembly):** **888×–1,027× faster cold start** (`2.8–3.2 ms`), **382× faster cold page load**, and **55× less RSS** (`2.1 MB`) than **Vite 8.4.5**
-- **Formally verified & security-hardened to Vite 8 parity:** `blood check` + `blood lint` (**0 findings**) + `20/20` Blood `pkg/verify` proofs, **31/31** raw-socket Vite CVE regression tests (`fs.strict`/`fs.allow`/`fs.deny`, localhost-only CORS, `allowedHosts` DNS-rebinding defense, WebSocket HMR `?token=` CSWSH protection, request-smuggling defense, origin-locked `server.proxy`, strict JSON validation), **15/15** differential parity vs **Vite 8.4.5**, and **12/12** `npm pack` + `npm install` E2E checks
+- **Formally verified & security-hardened to Vite 8 parity:** `blood check` + `blood lint` (**0 findings**) + `20/20` Blood `pkg/verify` proofs, **31/31** raw-socket Vite CVE regression tests, **15/15** differential parity vs **Vite 8.4.5**, **6/6** Cloudflare `workerd` integration & security tests, and **12/12** `npm pack` + `npm install` E2E checks
 
 ---
 
@@ -63,7 +64,33 @@ All tables use **official Vite 8.4.5** as the **`1.0×` baseline** on the same `
 
 ---
 
-### 4. Real 2,540-File Production React/TSX Monorepo (102 real `.ts`/`.tsx` modules, macOS arm64, median of 3 runs)
+### 4. Cloudflare Workers — Real `workerd` Isolate (`workerd 2025-11-09`, median of 5 cold starts)
+
+`blood-vite/worker` wraps the **90 KB** `blood_vite.wasm` core (`40.8 KB` gzipped total with JS adapter, **0 `node:*` imports**) for zero-VM edge live previews (e.g., AI app builders / Durable Object VFS + Hibernatable WebSockets + `esm.sh` bare specifier rewriting). Official Vite cannot run in Workers, so **Vite 8.4.5 (Node.js)** is shown as the `1.0×` reference baseline:
+
+| Server | Bundle Size | Cold Start | 25m Cold | 25m Total | 205m Cold | 205m Warm | RSS Loaded |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Vite 8.4.5** *(Node baseline — cannot run in Workers)* | — | 111.86 ms (`1.0×`) | 36.22 ms (`1.0×`) | 148.08 ms (`1.0×`) | 68.21 ms (`1.0×`) | 12.24 ms (`1.0×`) | 123.5 MB (`1.0×`) |
+| **Blood-Vite Worker (`workerd`)** | **40.8 KB gz** *(119 KB raw)* | **15.83 ms (`7.1×`)** | **4.93 ms (`7.3×`)** | **20.76 ms (`7.1×`)** | **11.75 ms (`5.8×`)** | **13.96 ms (`0.9×`)** | **53.1 MB (`2.3×`)** |
+
+> In-isolate `WebAssembly.Instance` init is `<1 ms`, and end-to-end 205-module cold serving averages **~57 µs/module** (`11.75 ms` for 205 TypeScript/CSS/JSON modules transformed live inside `workerd`).
+
+```js
+import wasm from "blood-vite/wasm";
+import { createWorkerDevServer } from "blood-vite/worker";
+
+const devServer = createWorkerDevServer({
+  wasm,
+  files: vfsMapOrAdapter, // Map<string, string | Uint8Array> or async { read, exists } (Durable Object / R2 / KV)
+  cdnUrl: "https://esm.sh/",
+});
+
+export default { fetch: (req) => devServer.fetch(req) };
+```
+
+---
+
+### 5. Real 2,540-File Production React/TSX Monorepo (102 real `.ts`/`.tsx` modules, macOS arm64, median of 3 runs)
 
 | Server | Scope | Cold Start | 102m Cold | Total | 102m Warm | RSS Loaded |
 |---|---|---:|---:|---:|---:|---:|
