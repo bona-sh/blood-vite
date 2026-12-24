@@ -73,8 +73,8 @@ export function installAsVite(wanted = dependencies()) {
   return fs.realpathSync(vite);
 }
 
-/** A copy of the Vite checkout whose packages/vite holds nothing but the packed blood-vite. */
-export function checkoutWithOurs(checkout) {
+/** A copy of the Vite checkout whose packages/vite holds nothing but the packed blood-vite, `withNative` also the native program. */
+export function checkoutWithOurs(checkout, withNative = false) {
   const dir = path.join(cache, "under-test");
   const vite = path.join(dir, "packages/vite");
   const from = `${fs.realpathSync(checkout)} ${execFileSync("git", ["rev-parse", "HEAD"], { cwd: checkout, encoding: "utf8" })}`;
@@ -84,6 +84,13 @@ export function checkoutWithOurs(checkout) {
     fs.writeFileSync(stamp, from);
   }
   const tarball = pack();
+  // The program goes where npm puts it when the package is not at the top.
+  const native = path.join(vite, "node_modules", NATIVE_PACKAGE);
+  fs.rmSync(native, { recursive: true, force: true });
+  if (withNative) {
+    fs.mkdirSync(native);
+    execFileSync("tar", ["-xzf", packNative(), "-C", native, "--strip-components", "1"]);
+  }
   for (const name of fs.readdirSync(vite)) if (name !== "node_modules") fs.rmSync(path.join(vite, name), { recursive: true, force: true });
   fs.rmSync(path.join(vite, "node_modules/.vite"), { recursive: true, force: true });
   execFileSync("tar", ["-xzf", tarball, "-C", vite, "--strip-components", "1"]);

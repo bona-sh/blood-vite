@@ -17,6 +17,8 @@ case $host/$target in
     export "CARGO_TARGET_$(echo "$name" | tr a-z A-Z)_LINKER=$PWD/zig/no-linker.sh"
     rustup target add "$target" ;;
 esac
+# The messages of a panic name files. Not with the home folder of who built it.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=crates --remap-path-prefix=$PWD=native/rust"
 cargo build --profile "$profile" --locked --target "$target"
 case $target in
   *-apple-darwin) to=blood/lib/macos ;;

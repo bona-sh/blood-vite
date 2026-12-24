@@ -8,6 +8,7 @@
 //   node test/transform/run.mjs jsx/ corpus/zod      only cases whose id contains one of these
 //   node test/transform/run.mjs --show jsx/fragment  print both served modules
 //   node test/transform/run.mjs --failures           one line per failing case
+//   node test/transform/run.mjs --native             the native program, see below
 //   BLOOD_VITE_DIR=/some/node_modules/vite node ...  test another copy of blood-vite
 //
 // blood-vite is tested the way a project gets it: packed and installed as `vite`. A run counts
@@ -21,6 +22,12 @@
 //
 // --control runs a second real Vite (must pass everything, by both checks where both apply),
 // a server that answers nothing (must pass nothing) and one that serves files untouched.
+//
+// Without --native it is the Node engine that is tested. With it the command `vite` runs in the folder
+// of the cases, one case at a time, and what comes back is compared with Vite as above. Only cases
+// without a config or with one that the native program reads take part. It gives the project to Node at
+// the first file that it does not know, so after such a case it is started again, and the case counts
+// for Node. native.json holds which cases are which; a case that changes sides fails the run.
 //
 // Case files are fixtures/*.cases: `=== name.ext flags` starts a case, `--- path` adds a file
 // next to it. Flags: ast, exact, fn, names (CSS module
@@ -43,7 +50,8 @@ if (!vm.SourceTextModule) {
 // The parent above holds the other end; when it is killed, stop too.
 process.once("disconnect", () => process.exit(130));
 process.channel?.unref();
-const { assertOurs, bloodEvidence, installAsVite } = await import("../package.mjs");
+const { assertOurs, bloodEvidence, installAsVite, nativeProgram } = await import("../package.mjs");
+const { startCommand } = await import("../native.mjs");
 const { checkoutDir, VITE_TAG } = await import("../conformance/setup.mjs");
 const { diffTrees, evaluate, isJs, normalizeCss, toTree } = await import("./compare.mjs");
 
@@ -51,12 +59,13 @@ const VITE_VERSION = VITE_TAG.slice(1);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
 const baselineFile = path.join(here, "baseline.json");
+const nativeFile = path.join(here, "native.json");
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith("--")));
 const filters = args.filter((a) => !a.startsWith("--"));
-const unknown = [...flags].filter((f) => !["--update", "--control", "--show", "--failures"].includes(f));
+const unknown = [...flags].filter((f) => !["--update", "--control", "--show", "--failures", "--native"].includes(f));
 if (unknown.length) {
-  console.error(`unknown flag: ${unknown.join(" ")}\nflags: --update --control --show --failures`);
+  console.error(`unknown flag: ${unknown.join(" ")}\nflags: --update --control --show --failures --native`);
   process.exit(2);
 }
 const inScope = (id) => !filters.length || filters.some((f) => id.includes(f));
@@ -155,6 +164,19 @@ async function loadCorpus() {
   return cases;
 }
 
+// Vite looks here for what to bundle, so that no case starts that again.
+function pageWithDependencies(cases, files) {
+  const have = new Set(files.map(([f]) => f));
+  const names = new Set(["react", "react/jsx-dev-runtime"]);
+  for (const [, source] of cases.flatMap((c) => c.files)) {
+    for (const [, spec] of source.matchAll(/(?:from|import|import\()\s*['"]([@\w][^'"\n]*)['"]/g)) {
+      const file = `/node_modules/${spec}`;
+      if (["", ".js", "/index.js", "/package.json"].some((e) => have.has(file + e))) names.add(spec);
+    }
+  }
+  return [["/index.html", '<script type="module" src="/dependencies.js"></script>'], ["/dependencies.js", [...names].map((n) => `import(${JSON.stringify(n)})\n`).join("")]];
+}
+
 /** Empty packages for everything the corpus imports but the project does not have. */
 function corpusStubs(cases) {
   const have = new Set(cases.flatMap((c) => c.files.map(([f]) => f)));
@@ -201,15 +223,18 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process
 class ServerLost extends Error {}
 
 class Target {
-  constructor(name, label, cases) {
+  constructor(name, label, cases, discover = false) {
     this.name = name;
+    this.discover = discover;
     this.roots = {};
     this.lost = 0;
     const shared = parseFiles(fs.readFileSync(path.join(here, "fixtures/shared.files"), "utf8"), "--- ").map((f) => [`/${f.head}`, `${f.lines.join("\n").replace(/\n+$/, "")}\n`]);
     for (const config of new Set(cases.map((c) => c.config))) {
       const root = (this.roots[config] = path.join(tmpRoot, label, config));
       const mine = cases.filter((c) => c.config === config);
-      for (const [f, text] of [...shared, ...corpusStubs(mine.filter((c) => c.corpus)), ...mine.flatMap((c) => c.files)]) {
+      const files = [...shared, ...corpusStubs(mine.filter((c) => c.corpus)), ...mine.flatMap((c) => c.files)];
+      if (discover) files.push(...pageWithDependencies(mine, files));
+      for (const [f, text] of files) {
         fs.mkdirSync(path.dirname(root + f), { recursive: true });
         fs.writeFileSync(root + f, text);
       }
@@ -220,7 +245,7 @@ class Target {
     const child = fork(path.join(here, "serve.mjs"), {
       stdio: ["ignore", "ignore", "pipe", "ipc"],
       execArgv: ["--no-warnings"],
-      env: { ...process.env, NODE_ENV: undefined, BLOOD_EVIDENCE: evidence[this.name]?.file, TRANSFORM_SERVE: JSON.stringify({ target: this.name, entry: ENTRIES[this.name], roots: this.roots }) },
+      env: { ...process.env, NODE_ENV: undefined, BLOOD_EVIDENCE: evidence[this.name]?.file, TRANSFORM_SERVE: JSON.stringify({ target: this.name, entry: ENTRIES[this.name], roots: this.roots, discover: this.discover }) },
     });
     children.add(child);
     this.child = child;
@@ -316,7 +341,7 @@ class Target {
     const before = c.config === "define" ? /import\s*["']([^"']*env[^"']*)["']/.exec((await this.fetch(c.config, "/@vite/client")).text)?.[1] : undefined;
     return evaluate({
       before,
-      origin: this.origins[c.config], url, code, env: this.env(c.config), lightningcss, cssSource: c.names ? "" : c.cssSource,
+      origin: this.env(c.config).origin, url, code, env: this.env(c.config), lightningcss, cssSource: c.names ? "" : c.cssSource,
       load: async (p) => {
         const r = await this.fetch(c.config, p);
         if (r.status !== 200) throw new Error(`import of ${p}: HTTP ${r.status}`);
@@ -324,6 +349,67 @@ class Target {
         return r.text;
       },
     });
+  }
+}
+
+// Configs that the native program can read, as files.
+const NATIVE_CONFIGS = {
+  default: null,
+  define: `export default { define: { __VERSION__: JSON.stringify("1.2.3"), __FLAG__: true, __OBJ__: { a: 5 } } }\n`,
+};
+
+/** The command `vite`, in one folder for each config. */
+class Command extends Target {
+  constructor(cases) {
+    super("command", "native", cases, true);
+    this.running = {};
+    this.wrong = [];
+    this.starts = 0;
+    for (const [config, root] of Object.entries(this.roots)) if (NATIVE_CONFIGS[config]) fs.writeFileSync(path.join(root, "vite.config.js"), NATIVE_CONFIGS[config]);
+  }
+
+  async start(config) {
+    this.starts++;
+    return (this.running[config] = await startCommand(path.join(bloodDir, "../.bin/vite"), this.roots[config], { native: path.join(bloodDir, "bin/blood-vite") }));
+  }
+
+  async guarded(config, work) {
+    const server = this.running[config] ?? (await this.start(config));
+    let timer;
+    try {
+      return await Promise.race([work(server.origin), new Promise((_, no) => { timer = setTimeout(() => no(new Error("no answer in 10 s")), 10_000); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  fetch(config, url, accept = "*/*") {
+    return this.guarded(config, async (origin) => {
+      const res = await fetch(origin + url, { headers: { accept, "sec-fetch-dest": accept === "*/*" ? "script" : "style", connection: "close" }, redirect: "manual" });
+      return { status: res.status, mime: res.headers.get("content-type") || "", text: new TextDecoder("utf-8", { ignoreBOM: true }).decode(await res.arrayBuffer()) };
+    });
+  }
+
+  env(config) {
+    return { root: this.roots[config], origin: this.running[config]?.origin };
+  }
+
+  async stop(config) {
+    const server = this.running[config];
+    if (!server) return;
+    const { wrong } = server.who();
+    if (wrong) this.wrong.push(wrong);
+    await server.stop();
+    delete this.running[config];
+  }
+
+  /** Who served what came since the last call: "native", or why it was Node. */
+  async servedBy(config) {
+    if (!this.running[config]) return "native"; // the case needed no answer
+    const given = this.running[config].events().find((e) => e.event === "fallback");
+    if (!given) return "native";
+    await this.stop(config);
+    return given.reason;
   }
 }
 
@@ -435,11 +521,12 @@ if (!cases.length) {
   console.error(`no case matches ${filters.join(" ")}`);
   process.exit(2);
 }
+const pct = (n, of) => `${n} of ${of} (${((100 * n) / of).toFixed(1)}%)`;
+const seconds = () => `${((Date.now() - t0) / 1000).toFixed(1)} s`;
+if (flags.has("--native")) process.exit(await nativeRun());
 const vite = new Target("vite", "vite", cases);
 await vite.start();
 if (Object.keys(vite.errors).length) throw new Error(`real Vite does not start: ${JSON.stringify(vite.errors)}`);
-const pct = (n, of) => `${n} of ${of} (${((100 * n) / of).toFixed(1)}%)`;
-const seconds = () => `${((Date.now() - t0) / 1000).toFixed(1)} s`;
 
 if (flags.has("--show")) {
   const blood = new Target("blood", "blood-under-test", cases);
@@ -508,3 +595,50 @@ if (flags.has("--update")) {
   }
 }
 process.exit(0);
+
+async function nativeRun() {
+  const mine = cases.filter((c) => c.config in NATIVE_CONFIGS && !c.via);
+  if (!mine.length) throw new Error("none of these cases can be for the native program");
+  if (!nativeProgram()) return 2;
+  const vite = new Target("vite", "vite", mine, true);
+  await vite.start();
+  const ours = new Command(mine);
+  // The first answer waits for the dependencies, in both.
+  for (const config of Object.keys(ours.roots)) for (const t of [vite, ours]) await t.fetch(config, "/dependencies.js");
+  const known = fs.existsSync(nativeFile) ? JSON.parse(fs.readFileSync(nativeFile, "utf8")) : {};
+  const now = {};
+  const why = {};
+  for (const c of mine) {
+    let r;
+    try {
+      r = await judge(c, vite, ours, false);
+    } catch (e) {
+      if (e instanceof BrokenCase) { console.error(`${c.id}: real Vite: ${e.message}`); return 2; }
+      r = { pass: false, why: line(e) };
+    }
+    const by = await ours.servedBy(c.config);
+    now[c.id] = `${by === "native" ? "native" : `Node: ${by}`}${r.pass ? "" : ", fails"}`;
+    if (!r.pass) why[c.id] = r.why;
+  }
+  for (const config of Object.keys(ours.roots)) await ours.stop(config);
+  const ids = Object.keys(now);
+  const count = (list) => `${list.filter((id) => !why[id]).length} of ${list.length} mean the same as in Vite`;
+  const native = ids.filter((id) => now[id].startsWith("native"));
+  const node = ids.filter((id) => !native.includes(id));
+  console.log(`The native program served ${native.length} cases: ${count(native)}`);
+  console.log(`It gave ${node.length} to Node: ${count(node)}`);
+  const reasons = {};
+  for (const id of node) (reasons[now[id].replace(/^Node: |, fails$/g, "")] ??= []).push(id);
+  for (const [reason, list] of Object.entries(reasons).sort(([, a], [, b]) => b.length - a.length)) console.log(`  ${String(list.length).padStart(4)} ${reason}`);
+  for (const id of ids) if (why[id]) console.log(`  fails, served by ${native.includes(id) ? "the native program" : "Node"}: ${id}: ${why[id].slice(0, 300)}`);
+  console.log(`Not asked: ${cases.length - mine.length} cases with a config for Node, or by a function of the server. The program was started ${ours.starts} times. ${seconds()}`);
+  if (ours.wrong.length) { console.error(`This run proves nothing:\n  ${[...new Set(ours.wrong)].join("\n  ")}`); return 2; }
+  if (flags.has("--update")) {
+    fs.writeFileSync(nativeFile, JSON.stringify(Object.fromEntries(Object.entries({ ...(filters.length && known), ...now }).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1) + "\n");
+    console.log("native.json updated");
+    return 0;
+  }
+  const other = ids.filter((id) => now[id] !== known[id] && !(known[id] === `${now[id]}, fails`));
+  if (other.length) console.log(`\n${other.length} OTHER THAN RECORDED:\n  ${other.slice(0, 40).map((id) => `${id}: ${now[id]}, in native.json ${known[id]}`).join("\n  ")}`);
+  return other.length ? 1 : 0;
+}

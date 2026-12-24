@@ -6,7 +6,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { serialize } from "./compare.mjs";
 
-const { target, entry, roots } = JSON.parse(process.env.TRANSFORM_SERVE);
+// `discover`: as for a user, the dependencies are found and bundled.
+const { target, entry, roots, discover } = JSON.parse(process.env.TRANSFORM_SERVE);
 
 const CONFIGS = {
   default: () => ({}),
@@ -54,7 +55,7 @@ async function start(config, root) {
     logLevel: "silent",
     clearScreen: false,
     server: { host: "127.0.0.1", port: 0, watch: null },
-    optimizeDeps: { noDiscovery: true, include: [] },
+    ...(!discover && { optimizeDeps: { noDiscovery: true, include: [] } }),
     ...CONFIGS[config](root),
   });
   await server.listen();

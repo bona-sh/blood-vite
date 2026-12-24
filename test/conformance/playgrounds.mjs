@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readLines } from "../native.mjs";
 import { bloodEvidence } from "../package.mjs";
 
 export const here = path.dirname(fileURLToPath(import.meta.url));
@@ -122,7 +123,7 @@ export async function runPlaygrounds(project, checkout, target, filters) {
   cleanUps.delete(kill);
   if (!inTime) stop(`${target.package} was still running after ${LIMIT / 60_000} minutes`);
   if (!fs.existsSync(report)) stop(`no report from ${target.package}:\n${fs.readFileSync(path.join(tmp, "vitest.log"), "utf8").slice(-4000)}`);
-  const events = fs.readFileSync(evidence, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const events = readLines(evidence);
   const strangers = new Set(events.map((e) => e.package).filter((p) => p !== target.package));
   if (strangers.size) stop(`${[...strangers].join(", ")} did the work instead of ${target.package}`);
   const { testResults } = JSON.parse(fs.readFileSync(report, "utf8"));
@@ -130,7 +131,7 @@ export async function runPlaygrounds(project, checkout, target, filters) {
     /** what ran, `file` relative to the playgrounds */
     specs: testResults.map(({ name, message, assertionResults }) => ({ file: path.relative(path.join(checkout, "playground"), name), message, tests: assertionResults })),
     /** `event` was "createServer", "build" or "cli", `spec` like `file` above or empty in a process that a spec has started */
-    events: events.map((e) => ({ ...e, spec: e.spec && path.relative(path.join(checkout, "playground"), e.spec) })),
+    events: events.map((e) => ({ ...e, spec: e.spec && path.relative(path.join(checkout, "playground"), e.spec), ...(e.log && { log: readLines(e.log) }) })),
     usedBlood: blood.read(),
   };
   fs.closeSync(log);

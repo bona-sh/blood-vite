@@ -1,0 +1,79 @@
+// createServer() for the specs that starts what a user starts: the command, in the folder of the
+// project, with its config file. The native program then decides by itself who serves. Used by
+// run.mjs --native in the place of the function of the package.
+//
+// What the suite adds to a config (polling, fs.strict "extended", no output) does not reach the
+// native program: it runs with what the project has. When it says that the project is for Node, the
+// spec gets the createServer() of the package as in a run without --native, because most of these
+// specs look into the server object.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { differences, startCommand, valuesOf } from "../native.mjs";
+import { command, environment, note, program, sleep } from "./native-command.mjs";
+
+const viteDir = fs.realpathSync(process.env.CONFORMANCE_VITE_DIR);
+// The query gets past hooks.mjs, which would hand out the module that calls this one.
+const load = () => import(`${pathToFileURL(path.join(viteDir, "dist/node/index.js")).href}?own`);
+
+/** The config file that vitestSetupUtils.ts has loaded, as an argument. */
+function configOf(root) {
+  const variant = path.basename(path.dirname(globalThis.__vitest_worker__.filepath));
+  const file = path.join(root, `vite.config-${variant}.js`);
+  return variant !== "__tests__" && fs.existsSync(file) ? ["--config", file] : [];
+}
+
+export async function createServer(inline = {}) {
+  const vite = await load();
+  // The suite's own start has this logger and no file. Anything else is a spec that is a Node program.
+  if (!inline.customLogger || inline.configFile !== false || !inline.root || inline.server?.middlewareMode) {
+    note({ event: "side", side: "program" });
+    return vite.createServer(inline);
+  }
+  const { root, customLogger: logger } = inline;
+  const args = configOf(root);
+  const said = JSON.parse(execFileSync(command, args, { cwd: root, env: { ...environment(), BLOOD_VITE_ENGINE: "print" }, encoding: "utf8" }));
+  if (said.engine !== "native") {
+    note({ event: "side", side: "fallback", reason: said.reason });
+    return vite.createServer(inline);
+  }
+  const wrong = differences(said.config, await valuesOf(vite, { root, ...(args.length && { configFile: args[1] }) }));
+
+  let started;
+  const start = async () => {
+    started = await startCommand(command, root, {
+      args, env: environment(), native: program,
+      onOutput(text, stream) {
+        // A message has many lines, and each begins with the time.
+        for (const message of text.replace(/\n$/, "").split(/\n(?=\d+:\d\d:\d\d [AP]M \[)/)) logger[stream === "stdout" ? "info" : "error"](message.replace(/^\d+:\d\d:\d\d [AP]M \[\w+\] /, ""));
+      },
+    });
+    const { port, config } = started.events().find((e) => e.event === "listen");
+    server.resolvedUrls = { local: [started.url], network: [] };
+    const page = await (await fetch(new URL("@vite/client", started.url))).text();
+    server.config = { base: config.base, root, logger, server: { port }, webSocketToken: page.match(/wsToken = "([\w-]+)"/)?.[1] };
+  };
+  const close = async () => {
+    if (!started) return;
+    const { port, stop } = started;
+    note({ event: "side", side: "native", differences: wrong, events: started.events().map(({ config, ...e }) => e), wrong: started.who().wrong });
+    started = undefined;
+    await stop();
+    // The next spec may get the same port.
+    for (let i = 0; i < 100 && await answers(port); i++) await sleep(20);
+  };
+  const server = { async listen() { await start(); return proxy; }, close };
+  const proxy = new Proxy(server, {
+    get(target, key) {
+      if (key in target || typeof key !== "string" || key === "then") return target[key];
+      throw new Error(`a server in another process has no \`${key}\``);
+    },
+  });
+  return proxy;
+}
+
+const answers = (port) => new Promise((ok) => {
+  const socket = net.connect({ port, host: "localhost" }).once("connect", () => { socket.destroy(); ok(true); }).once("error", () => ok(false));
+});

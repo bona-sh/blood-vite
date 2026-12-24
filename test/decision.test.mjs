@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { installed } from "../native/fixtures/harness.mjs";
+import { differences, valuesOf } from "./native.mjs";
 import { installAsVite, nativeProgram } from "./package.mjs";
 
 const args = process.argv.slice(2);
@@ -210,8 +211,6 @@ function decide(root, { args = [], env = {} } = {}) {
   return JSON.parse(out);
 }
 
-const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1)));
-
 /** The same values from Vite. */
 async function resolve(root, { more = {}, env = {} } = {}) {
   const before = { ...process.env };
@@ -220,43 +219,11 @@ async function resolve(root, { more = {}, env = {} } = {}) {
   replace({ ...cleanEnv, ...env });
   process.chdir(root);
   try {
-    const quiet = { info() {}, warn() {}, warnOnce() {}, error() {}, clearScreen() {}, hasErrorLogged: () => false };
-    const c = await vite.resolveConfig({ customLogger: quiet, ...more }, "serve");
-    // As createServer() does it
-    const host = c.server.host;
-    const input = c.build.rolldownOptions.input;
-    return {
-      root: c.root, base: c.base, mode: c.mode, nodeEnv: process.env.NODE_ENV, configFile: c.configFile ?? "", publicDir: c.publicDir, cacheDir: c.cacheDir,
-      outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"),
-      strictPort: !!c.server.strictPort, cors: c.server.cors !== false, allHosts: c.server.allowedHosts === true, overlay: c.server.hmr?.overlay !== false, fsStrict: c.server.fs.strict !== false,
-      forwardConsole: !!(c.server.forwardConsole?.enabled ?? c.server.forwardConsole), clearScreen: c.clearScreen !== false,
-      port: c.server.port, inlineLimit: c.build.assetsInlineLimit, host: host === undefined ? null : host, logLevel: c.logLevel ?? "info",
-      envPrefix: [c.envPrefix ?? "VITE_"].flat(), allowedHosts: c.server.allowedHosts === true ? [] : c.server.allowedHosts, fsAllow: c.server.fs.allow,
-      input: input ? (typeof input === "string" ? [input] : Object.values(input)).map((f) => path.resolve(c.root, f)) : [],
-      env: sorted(Object.fromEntries(Object.entries(c.env).map(([k, v]) => [k, JSON.stringify(v)]))),
-      define: sorted(Object.fromEntries(Object.entries(c.define ?? {}).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v) ?? "undefined"]))),
-      headers: c.server.headers ?? {}, alias: c.resolve.alias.filter((a) => typeof a.find === "string").map((a) => [a.find, a.replacement]),
-    };
+    return await valuesOf(vite, more);
   } finally {
     process.chdir(cwd);
     replace(before);
   }
-}
-
-/** Every value that is not the same, as text. */
-function differences(ours, theirs) {
-  const { force, ...mine } = ours;
-  mine.react = !!mine.react;
-  mine.env = sorted(mine.env);
-  mine.define = sorted(mine.define);
-  // Vite adds the name in `host` more than once.
-  for (const one of [mine, theirs]) one.allowedHosts = one.allHosts ? [] : [...new Set(one.allowedHosts)];
-  const out = [];
-  for (const key of new Set([...Object.keys(mine), ...Object.keys(theirs)])) {
-    const [a, b] = [mine, theirs].map((o) => JSON.stringify(o[key]));
-    if (a !== b) out.push(`${key}: ${a}, in Vite ${b}`);
-  }
-  return out;
 }
 
 let failures = 0;

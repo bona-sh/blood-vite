@@ -11,21 +11,21 @@ const TIMEOUT = 5000;
 const START_TIMEOUT = 20000;
 const NOT_RUN = "did not run, no server";
 const BUILD = "vite build works";
-// How each target introduces itself when it builds. The native server does not build: it gives that to
-// the Vite that is installed.
-const BANNER = { vite: `vite v${VITE_VERSION} `, native: `vite v${VITE_VERSION} `, blood: `blood-vite v${VERSION} ` };
+// How each target introduces itself when it builds. The native program does not build, it gives that to Node.
+const BANNER = { vite: `vite v${VITE_VERSION} `, blood: `blood-vite v${VERSION} ` };
 
 // component: the file that holds the "Explore Vite" link. hmr: whether Vite hot-updates it
 // or reloads the page (vanilla and Lit accept no updates). keepsState: whether the counter
 // survives that update; the Svelte and Solid plugins remount the component by design.
+// engine: who serves it, "native" for the program in Blood, else the reason for Node that it has to give.
 export const TEMPLATES = {
-  "vanilla-ts": { component: "src/main.ts", css: "src/style.css", hmr: false },
-  "react-ts": { component: "src/App.tsx", css: "src/index.css", hmr: true, keepsState: true },
-  "vue-ts": { component: "src/components/HelloWorld.vue", css: "src/style.css", hmr: true, keepsState: true },
-  "svelte-ts": { component: "src/App.svelte", css: "src/app.css", hmr: true },
-  "preact-ts": { component: "src/app.tsx", css: "src/index.css", hmr: true, keepsState: true },
-  "solid-ts": { component: "src/App.tsx", css: "src/index.css", hmr: true },
-  "lit-ts": { component: "src/my-element.ts", css: "src/index.css", hmr: false },
+  "vanilla-ts": { engine: "native", component: "src/main.ts", css: "src/style.css", hmr: false },
+  "react-ts": { engine: "native", component: "src/App.tsx", css: "src/index.css", hmr: true, keepsState: true },
+  "vue-ts": { engine: /@vitejs\/plugin-vue/, component: "src/components/HelloWorld.vue", css: "src/style.css", hmr: true, keepsState: true },
+  "svelte-ts": { engine: /svelte/, component: "src/App.svelte", css: "src/app.css", hmr: true },
+  "preact-ts": { engine: /preact/, component: "src/app.tsx", css: "src/index.css", hmr: true, keepsState: true },
+  "solid-ts": { engine: /solid/, component: "src/App.tsx", css: "src/index.css", hmr: true },
+  "lit-ts": { engine: "native", component: "src/my-element.ts", css: "src/index.css", hmr: false },
 };
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -109,7 +109,7 @@ async function startServer(project, evidence, logFile, engineLog, processes) {
   const port = String(await freePort());
   const child = start(path.join(project, "node_modules/.bin/vite"), ["--port", port, "--strictPort"], {
     cwd: project,
-    env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: undefined, BLOOD_EVIDENCE: evidence, ...(engineLog && { BLOOD_VITE_ENGINE: "native", BLOOD_VITE_ENGINE_LOG: engineLog }) },
+    env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: undefined, BLOOD_EVIDENCE: evidence, BLOOD_VITE_ENGINE_LOG: engineLog },
   });
   const unwatch = processes && watchGroup(child.pid, processes);
   const server = { child, output: "", stop: () => (unwatch?.(), kill(child)) };

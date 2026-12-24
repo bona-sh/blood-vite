@@ -7,7 +7,17 @@
 //   node test/conformance/run.mjs --update           record newly passing tests
 //   node test/conformance/run.mjs --vite             run real Vite instead: every counted test must pass
 //   node test/conformance/run.mjs --control          rebuild the list of tests that count
+//   node test/conformance/run.mjs --native           start every project with the command `vite`
+//   node test/conformance/run.mjs --native --update  record who served which spec
 //   node test/conformance/run.mjs css hmr            only these playgrounds
+//
+// Without a flag it is the Node engine that is tested, by createServer() as the suite calls it. With
+// --native the specs get what a user gets who types `vite`: the native program decides from the
+// project who serves it (native-server.mjs). Every server is then asked who it was, in three ways:
+// what the native program wrote down, which program the process is, and who has the port. The result
+// is counted apart for the specs that the native program served to the end, for those that it gave to
+// Node while they ran, and for those that Node had from the start. native.json says who has to serve
+// which spec and why, and which tests are known to fail; any other outcome fails the run.
 //
 // A test counts only when real Vite passes it, the target really started a dev server in
 // that spec file, and a server that answers nothing fails it (see null-server.mjs). A run
@@ -22,11 +32,12 @@ import { setup, VITE_TAG } from "./setup.mjs";
 
 const countedFile = path.join(here, "counted.json");
 const baselineFile = path.join(here, "baseline.json");
+const nativeFile = path.join(here, "native.json");
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith("--")));
 const filters = args.filter((a) => !a.startsWith("--"));
-const unknown = [...flags].filter((f) => !["--update", "--vite", "--control"].includes(f));
-if (unknown.length || flags.size > 1) stop(`unknown or conflicting flags: ${[...flags].join(" ")}\nflags: --update --vite --control (one at a time)`);
+const unknown = [...flags].filter((f) => !["--update", "--vite", "--control", "--native"].includes(f));
+if (unknown.length || flags.size > (flags.has("--native") && flags.has("--update") ? 2 : 1)) stop(`unknown or conflicting flags: ${[...flags].join(" ")}\nflags: --update --vite --control --native (one at a time, or --native --update)`);
 const checkout = setup();
 checkFilters(checkout, filters);
 
@@ -34,6 +45,7 @@ const TARGETS = {
   vite: { checkout: () => checkout, package: "vite" },
   null: { checkout: () => checkout, package: "vite", server: path.join(here, "null-server.mjs"), bin: path.join(here, "null-bin.mjs"), timeout: 2500, workers: 28 },
   blood: { checkout: () => checkoutWithOurs(checkout), package: PACKAGE },
+  native: { checkout: () => checkoutWithOurs(checkout, true), package: PACKAGE, server: path.join(here, "native-server.mjs"), bin: path.join(here, "native-bin.mjs") },
 };
 
 // Rolldown does the bundling and the HMR of full-bundle mode, no module that is in Blood runs.
@@ -47,7 +59,7 @@ async function runTarget(name) {
   const starts = events.filter((e) => e.event === "createServer" && e.spec);
   const served = new Set(starts.map((e) => e.spec));
   const commandRan = events.some((e) => e.event === "cli");
-  if (name !== "blood" && usedBlood.size) stop(`Blood ran in ${usedBlood.size} processes of ${name}, which has none`);
+  if (target.package !== PACKAGE && usedBlood.size) stop(`Blood ran in ${usedBlood.size} processes of ${name}, which has none`);
   const passed = new Set();
   const failed = [];
   const failures = {};
@@ -64,7 +76,7 @@ async function runTarget(name) {
       if (a.status === "failed") failed.push(id);
     }
   }
-  return { passed, failed, failures, starts, usedBlood };
+  return { passed, failed, failures, starts, usedBlood, events };
 }
 
 await takeTurn();
@@ -101,6 +113,10 @@ if (flags.has("--vite")) {
   if (lost.length) stop(`real Vite fails counted tests, so results on this machine prove nothing:\n  ${lost.slice(0, 40).join("\n  ")}\n${JSON.stringify(failures, null, 1)}`);
   process.exit(0);
 }
+if (flags.has("--native")) {
+  process.exitCode = await native(await timed("native"));
+  process.exit();
+}
 const { passed, failures, starts, usedBlood } = await timed("blood");
 const now = counted.filter((id) => passed.has(id));
 const nowSet = new Set(now);
@@ -132,4 +148,86 @@ if (flags.has("--update")) {
     console.log(`\n${lost.length} REGRESSED:\n  ${lost.slice(0, 40).join("\n  ")}`);
     process.exit(1);
   }
+}
+
+/** Who served each spec, and what came of it. Answers the exit status. */
+async function native({ passed, failures, starts, usedBlood, events }) {
+  const served = {}; // spec: { side, reason }
+  const wrong = [];
+  const suspect = [];
+  const RANK = ["native", "mixed", "fallback", "program"];
+  const add = (spec, side, reason) => {
+    const row = (served[spec] ??= { side });
+    if (RANK.indexOf(side) > RANK.indexOf(row.side)) row.side = side;
+    if (reason) row.reason ??= reason;
+  };
+  const judge = (spec, log) => {
+    const given = log.find((e) => e.event === "fallback");
+    const listened = log.some((e) => e.event === "listen" && e.engine === "native");
+    if (listened || given) add(spec, !given ? "native" : listened ? "mixed" : "fallback", given?.reason);
+  };
+  for (const e of events) {
+    if (e.event === "side" && e.side === "native") {
+      judge(e.spec, e.events);
+      if (e.differences.length) wrong.push(`${e.spec}: ${e.differences.join("; ")}`);
+      if (e.wrong) suspect.push(`${e.spec}: ${e.wrong}`);
+    } else if (e.event === "side") add(e.spec, e.side, e.reason);
+    else if (e.event === "cli" && e.log) {
+      const spec = counted.find((id) => id.startsWith(`${path.basename(e.cwd)}/`))?.split(" > ")[0];
+      if (spec) judge(spec, e.log);
+      if (e.log.some((l) => l.pid !== e.pid)) suspect.push(`${spec}: the command was not the program that wrote ${JSON.stringify(e.log)}`);
+    }
+  }
+  for (const pid of new Set(starts.filter((e) => served[e.spec]?.side === "fallback").map((e) => e.pid))) {
+    const specs = starts.filter((e) => e.pid === pid && served[e.spec]?.side === "fallback").map((e) => e.spec);
+    if (!usedBlood.get(pid)?.includes("scan") && !specs.every((s) => NO_BLOOD.test(s))) suspect.push(`served by Node without Blood: ${specs.join(" ")}`);
+  }
+  const known = fs.existsSync(nativeFile) ? JSON.parse(fs.readFileSync(nativeFile, "utf8")) : {};
+  const nodePasses = new Set(JSON.parse(fs.readFileSync(baselineFile, "utf8")));
+  const now = {};
+  for (const id of counted) {
+    const spec = id.split(" > ")[0];
+    const row = (now[spec] ??= { ...(served[spec] ?? { side: "nobody" }), counted: 0, failed: [] });
+    row.counted++;
+    if (!passed.has(id)) row.failed.push(id.slice(spec.length + 3));
+  }
+  const changes = [];
+  const sum = (rows, key) => rows.reduce((n, r) => n + (key === "failed" ? r.failed.length : r.counted), 0);
+  const line = (title, side) => {
+    const rows = Object.entries(now).filter(([, r]) => r.side === side);
+    const all = rows.map(([, r]) => r);
+    if (!rows.length) return;
+    console.log(`\n${title}: ${sum(all, "counted") - sum(all, "failed")} of ${sum(all, "counted")} counted tests pass, in ${rows.length} specs`);
+    for (const [spec, r] of rows) if (side !== "fallback" || r.failed.length) console.log(`  ${`${r.counted - r.failed.length}/${r.counted}`.padEnd(7)} ${spec}${r.reason ? `   ${r.reason}` : ""}${r.failed.map((f) => `\n            fails${nodePasses.has(`${spec} > ${f}`) ? ", and passes on the Node engine" : ""}: ${f}`).join("")}`);
+    if (side === "fallback") {
+      const reasons = {};
+      for (const r of all) reasons[(r.reason ?? "").replace(/ in \S+$/, "")] = (reasons[(r.reason ?? "").replace(/ in \S+$/, "")] || 0) + 1;
+      console.log(`  because of ${Object.entries(reasons).sort(([, a], [, b]) => b - a).map(([r, n]) => `${r} (${n})`).join(", ")}`);
+    }
+  };
+  line("The native program served", "native");
+  line("The native program gave to Node while it ran", "mixed");
+  line("Node served from the start", "fallback");
+  line("Specs that are Node programs with a server inside", "program");
+  line("No server was seen", "nobody");
+  const all = Object.values(now);
+  console.log(`\n${sum(all, "counted") - sum(all, "failed")} of ${sum(all, "counted")} counted tests pass when \`vite\` is the command.`);
+  if (wrong.length) console.log(`\nTHE CONFIG WAS READ OTHER THAN BY VITE:\n  ${wrong.join("\n  ")}`);
+  if (suspect.length) stop(`\nThis run proves nothing:\n  ${suspect.join("\n  ")}`);
+  if (flags.has("--update")) {
+    for (const r of all) if (!r.failed.length) delete r.failed;
+    fs.writeFileSync(nativeFile, JSON.stringify(Object.fromEntries(Object.entries({ ...(filters.length && known), ...now }).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1) + "\n");
+    console.log("native.json updated");
+    return wrong.length ? 1 : 0;
+  }
+  for (const [spec, r] of Object.entries(now)) {
+    const k = known[spec];
+    if (!k) changes.push(`${spec} is not in native.json`);
+    else {
+      if (k.side !== r.side || k.reason !== r.reason) changes.push(`${spec}: ${r.side} ${r.reason ?? ""}, in native.json ${k.side} ${k.reason ?? ""}`);
+      for (const f of r.failed) if (!k.failed?.includes(f)) changes.push(`${spec} fails: ${f} (${failures[spec]?.slice(0, 160) ?? ""})`);
+    }
+  }
+  if (changes.length) console.log(`\n${changes.length} OTHER THAN RECORDED:\n  ${changes.join("\n  ")}`);
+  return wrong.length || changes.length ? 1 : 0;
 }
