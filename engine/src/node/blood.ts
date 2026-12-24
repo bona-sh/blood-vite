@@ -11,7 +11,9 @@ interface Engine {
   blood_alloc(size: number, align: number): number
   blood_free(ptr: number, size: number): void
   vb_scan(...args: number[]): number
-  vb_edits(...args: number[]): number
+  vb_edits_start(...args: number[]): number
+  vb_edit(...args: number[]): number
+  vb_edits_pieces(...args: number[]): number
   vb_propagate(...args: number[]): number
 }
 
@@ -58,6 +60,18 @@ function view(engine: Engine) {
 
 const align = (n: number) => Math.ceil(n / 16) * 16
 
+function enter<T>(name: string, run: (engine: Engine) => T): T {
+  try {
+    const answer = run((engine ??= load()))
+    if (evidenceFile) recordEvidence(evidenceFile, name)
+    return answer
+  } catch (e) {
+    // After a trap its memory cannot be trusted, so the next call starts afresh.
+    engine = undefined
+    throw new Error(`Blood engine failed (${name}): ${e.message}`, { cause: e })
+  }
+}
+
 /**
  * One call into Blood. `run` gets the address of `inputSize` bytes to fill and, after them, of
  * room for `outWords` words. It answers how many words Blood wrote, or minus how many it needs.
@@ -68,32 +82,28 @@ function call(
   outWords: number,
   run: (engine: Engine, input: number, out: number, outWords: number) => number,
 ): Uint32Array {
-  try {
-    engine ??= load()
+  return enter(name, (engine) => {
     for (;;) {
       const input = reserve(engine, align(inputSize) + outWords * 4)
       const out = input + align(inputSize)
       const written = run(engine, input, out, outWords)
       if (written >= 0) {
         view(engine)
-        if (process.env.BLOOD_EVIDENCE) recordEvidence(name)
         return words.slice(out >> 2, (out >> 2) + written)
       }
       outWords = -written
     }
-  } catch (e) {
-    // After a trap its memory cannot be trusted, so the next call starts afresh.
-    engine = undefined
-    throw new Error(`Blood engine failed (${name}): ${e.message}`, { cause: e })
-  }
+  })
 }
 
+// Reading process.env takes longer than most calls.
+const evidenceFile = process.env.BLOOD_EVIDENCE
 const recorded = new Set<string>()
 /** Lets a test prove that Blood did the work: one line per process and kind of call. */
-function recordEvidence(name: string) {
+function recordEvidence(file: string, name: string) {
   if (recorded.has(name)) return
   recorded.add(name)
-  fs.appendFileSync(process.env.BLOOD_EVIDENCE!, `${process.pid} ${name}\n`)
+  fs.appendFileSync(file, `${process.pid} ${name}\n`)
 }
 
 // #region import analysis
@@ -116,14 +126,17 @@ export const enum ImportFlag {
   plainTemplate = 1,
   viteIgnore = 2,
   isString = 4,
+  /** of `import.meta`: what is given to its `hot.accept()` is not valid */
+  invalidAccept = 8,
 }
 
 export interface ImportScan {
   /** ModuleFlag bits */
   flags: number
-  /** offset of the first invalid argument of `import.meta.hot.accept()`, or -1 */
-  errorAt: number
-  /** three words per import: ImportFlag bits, then the range inside a plain template literal */
+  /**
+   * three words per import: ImportFlag bits, then the range inside a plain template literal or
+   * the offset of what is not valid
+   */
   imports: Uint32Array
   /** four words each: import index, 1 for acceptExports, start, end */
   accepted: Uint32Array
@@ -144,7 +157,7 @@ export function scanImports(
   const result = call(
     'scan',
     sourceSize + n * 16,
-    2 + 3 * n + 64,
+    1 + 3 * n + 64,
     (engine, input, out, outWords) => {
       // An unpaired surrogate becomes U+FFFD. That is one UTF-16 unit too, and nothing Blood
       // looks for, so the offsets it answers stay right.
@@ -169,9 +182,8 @@ export function scanImports(
   )
   return {
     flags: result[0],
-    errorAt: result[1] - 1,
-    imports: result.subarray(2, 2 + 3 * n),
-    accepted: result.subarray(2 + 3 * n),
+    imports: result.subarray(1, 1 + 3 * n),
+    accepted: result.subarray(1 + 3 * n),
   }
 }
 
@@ -186,6 +198,35 @@ const enum EditKind {
 }
 
 const isText = 0xffffffff
+const lineEndRE = /\r\n?|[\n\u2028\u2029]/g
+
+/** Memory in which Blood keeps what the edits of one text come down to. */
+interface Block {
+  engine: Engine
+  at: number
+  words: number
+}
+
+function newBlock(engine: Engine, words: number): Block {
+  const at = engine.blood_alloc(words * 4, 16) >>> 0
+  if (!at) throw new Error(`out of memory, ${words * 4} bytes were needed`)
+  return { engine, at, words }
+}
+
+function growBlock(block: Block, words: number) {
+  const { engine, at, words: before } = block
+  Object.assign(block, newBlock(engine, Math.max(words, 2 * before)))
+  view(engine)
+  bytes.copyWithin(block.at, at, at + before * 4)
+  engine.blood_free(at, before * 4)
+}
+
+function freeBlock({ engine: owner, at, words }: Block) {
+  if (owner === engine) owner.blood_free(at, words * 4)
+}
+
+/** For edits that nobody asks the text of, because the transform failed. */
+const abandoned = new FinalizationRegistry<Block>(freeBlock)
 
 /** The part of MagicString that import analysis uses. */
 export class TextEdits {
@@ -195,6 +236,7 @@ export class TextEdits {
     end: number
     text: string
   }[] = []
+  private block: Block | undefined
 
   original: string
 
@@ -203,15 +245,15 @@ export class TextEdits {
   }
 
   prepend(text: string): void {
-    this.edits.push({ kind: EditKind.prepend, start: 0, end: 0, text })
+    this.add(EditKind.prepend, 0, 0, text)
   }
 
   append(text: string): void {
-    this.edits.push({ kind: EditKind.append, start: 0, end: 0, text })
+    this.add(EditKind.append, 0, 0, text)
   }
 
   appendLeft(at: number, text: string): void {
-    this.edits.push({ kind: EditKind.insert, start: at, end: at, text })
+    this.add(EditKind.insert, at, at, text)
   }
 
   /** Always `contentOnly`: text inserted before `start` stays. */
@@ -224,41 +266,85 @@ export class TextEdits {
     if (!(start >= 0 && start < end && end <= this.original.length)) {
       throw new Error(`cannot overwrite the range ${start} to ${end}`)
     }
-    const kind = text ? EditKind.replace : EditKind.clear
-    this.edits.push({ kind, start, end, text })
+    this.add(text ? EditKind.replace : EditKind.clear, start, end, text)
   }
 
   remove(start: number, end: number): void {
-    if (start === end) return
-    this.edits.push({ kind: EditKind.remove, start, end, text: '' })
+    if (start !== end) this.add(EditKind.remove, start, end, '')
+  }
+
+  private add(kind: EditKind, start: number, end: number, text: string) {
+    const refused = enter('edits', (engine) => {
+      const block = this.open(engine)
+      return this.tell(block, this.edits.push({ kind, start, end, text }) - 1)
+    })
+    // `import(import('./a.js'))` gets here, in Vite too.
+    if (refused) throw this.refusal(refused)
+  }
+
+  /** The block with all edits so far in it. */
+  private open(engine: Engine): Block {
+    if (this.block?.engine !== engine) {
+      this.close()
+      const block = (this.block = newBlock(engine, 256))
+      abandoned.register(this, block, this)
+      engine.vb_edits_start(block.at, block.words, this.original.length)
+      this.edits.forEach((_, i) => this.tell(block, i))
+    }
+    return this.block!
+  }
+
+  private close() {
+    if (!this.block) return
+    abandoned.unregister(this)
+    freeBlock(this.block)
+    this.block = undefined
+  }
+
+  /** Tells Blood about one edit. Answers where it needs a cut that cannot be made, if it does. */
+  private tell(block: Block, i: number): Uint32Array | undefined {
+    const { engine } = block
+    const { kind, start, end } = this.edits[i]
+    for (;;) {
+      const out = reserve(engine, 12)
+      // prettier-ignore
+      const result = engine.vb_edit(block.at, block.words, kind, start, end, i, out, 3)
+      if (result === 0) return
+      view(engine)
+      if (result > 0) return words.slice(out >> 2, (out >> 2) + result)
+      growBlock(block, -result)
+    }
+  }
+
+  /** The error of MagicString. */
+  private refusal([at, start, end]: Uint32Array): Error {
+    const { original } = this
+    let line = 0
+    let lineStart = 0
+    for (const { 0: ending, index } of original.matchAll(lineEndRE)) {
+      if (index + ending.length > at) break
+      line++
+      lineStart = index + ending.length
+    }
+    return new Error(
+      `[MagicString] cannot split a chunk that has already been edited (${line}:${at - lineStart} – "${original.slice(start, end)}")`,
+    )
   }
 
   toString(): string {
     const { original, edits } = this
-    const n = edits.length
     const result = call(
       'edits',
-      n * 12,
-      1 + 2 * (3 * n + 1),
-      (engine, input, out, outWords) => {
-        let w = input >> 2
-        for (const e of edits) {
-          words[w++] = e.kind
-          words[w++] = e.start
-          words[w++] = e.end
-        }
-        return engine.vb_edits(input, n * 3, original.length, out, outWords)
+      0,
+      2 * (3 * edits.length + 1),
+      (engine, _, out, outWords) => {
+        const block = this.open(engine)
+        return engine.vb_edits_pieces(block.at, block.words, out, outWords)
       },
     )
-    if (result[0]) {
-      // The words of MagicString. `import(import('./a.js'))` gets here, in Vite too.
-      const before = original.slice(0, result[0] - 1).split('\n')
-      throw new Error(
-        `[MagicString] cannot split a chunk that has already been edited (${before.length - 1}:${before.at(-1)!.length} – "${original.slice(result[1], result[2])}")`,
-      )
-    }
+    this.close()
     let code = ''
-    for (let i = 1; i < result.length; i += 2) {
+    for (let i = 0; i < result.length; i += 2) {
       const [a, b] = [result[i], result[i + 1]]
       code += a === isText ? edits[b].text : original.slice(a, b)
     }

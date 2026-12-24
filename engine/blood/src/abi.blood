@@ -10,17 +10,16 @@ priv fn too_small(n: u64) -> i32 {
     0 - n.to_i64().to_i32()
 }
 
-/// out: module flags, error position + 1, three words per import, then four per accepted literal.
+/// out: module flags, three words per import, then four per accepted literal.
 @export("vb_scan")
 pub fn vb_scan(src: [u8], ascii: u32, recs: [u32], mut out: [u32]) -> i32 {
     let s = scan(src, ascii != 0, recs)
-    let need = 2 + s.imports.len() + s.accepted.len()
+    let need = 1 + s.imports.len() + s.accepted.len()
     if need > out.len() {
         return too_small(need)
     }
     out[0] = s.flags
-    out[1] = if s.error_at is .Some(e) { e + 1 } else { 0 }
-    let at: u64 = 2
+    let at: u64 = 1
     for w in s.imports {
         out[at] = w
         at += 1
@@ -32,24 +31,44 @@ pub fn vb_scan(src: [u8], ascii: u32, recs: [u32], mut out: [u32]) -> i32 {
     written(need)
 }
 
-/// out: 0 and two words per piece of the edited text, see `plan`. When an edit is refused, the
-/// position it needed a cut at + 1, and the range of the chunk that is there.
-@export("vb_edits")
-pub fn vb_edits(edits: [u32], len: u32, mut out: [u32]) -> i32 {
-    let p = plan(edits, len)
-    let need = if p.refused.is_some() { 3 } else { 1 + 2 * p.pieces.len() }
+/// Makes `state` ready for the edits of a source of `len` units, see edits.blood.
+@export("vb_edits_start")
+pub fn vb_edits_start(mut state: [u32], len: u32) -> i32 {
+    if state.len() < FIRST_SIZE {
+        return too_small(FIRST_SIZE)
+    }
+    start(mut state, len)
+    0
+}
+
+/// Answers 0, or 3 when the edit is refused. Then out holds the position it needed a cut at and
+/// the range of the chunk that is there. When `state` is too small nothing was done.
+@export("vb_edit")
+pub fn vb_edit(mut state: [u32], kind: u32, start: u32, end: u32, id: u32, mut out: [u32]) -> i32 {
+    let need = size_needed(state)
+    if need > state.len() {
+        return too_small(need)
+    }
+    if edit(mut state, kind, start, end, id) is .Refused { at, start: from, end: to } {
+        out[0] = at
+        out[1] = from
+        out[2] = to
+        return 3
+    }
+    0
+}
+
+/// out: two words per piece of the edited text.
+@export("vb_edits_pieces")
+pub fn vb_edits_pieces(state: [u32], mut out: [u32]) -> i32 {
+    let all = pieces(state)
+    let need = 2 * all.len()
     if need > out.len() {
         return too_small(need)
     }
-    out[0] = 0
-    if p.refused is .Some(r) {
-        out[0] = r.at + 1
-        out[1] = r.start
-        out[2] = r.end
-    }
-    for i in 0..p.pieces.len() {
-        out[2 * i + 1] = p.pieces[i].a
-        out[2 * i + 2] = p.pieces[i].b
+    for i in 0..all.len() {
+        out[2 * i] = all[i].a
+        out[2 * i + 1] = all[i].b
     }
     written(need)
 }

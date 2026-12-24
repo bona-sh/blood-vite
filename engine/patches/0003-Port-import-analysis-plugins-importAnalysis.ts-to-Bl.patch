@@ -7,7 +7,7 @@ What it reads out of the source is in engine/blood/src/imports.blood, applying i
 edits.blood. Resolving each import still goes through the JavaScript plugin container.
 
 diff --git a/packages/vite/src/node/plugins/importAnalysis.ts b/packages/vite/src/node/plugins/importAnalysis.ts
-index 8b0d3a2..f53852b 100644
+index 8b0d3a2..0849435 100644
 --- a/packages/vite/src/node/plugins/importAnalysis.ts
 +++ b/packages/vite/src/node/plugins/importAnalysis.ts
 @@ -6,7 +6,6 @@ import type {
@@ -55,7 +55,7 @@ index 8b0d3a2..f53852b 100644
  interface UrlPosition {
    url: string
    start: number
-@@ -286,13 +280,17 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+@@ -286,13 +280,16 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
          return source
        }
  
@@ -63,7 +63,6 @@ index 8b0d3a2..f53852b 100644
 -      let isSelfAccepting = false
 -      let hasEnv = false
 +      const scan = scanImports(source, imports)
-+      if (scan.errorAt >= 0) throwInvalidAccept(scan.errorAt)
 +      const hasHMR = !!(scan.flags & ModuleFlag.hmr)
 +      let isSelfAccepting = !!(scan.flags & ModuleFlag.selfAccepting)
 +      const hasEnv = !!(scan.flags & ModuleFlag.env)
@@ -79,7 +78,7 @@ index 8b0d3a2..f53852b 100644
        const importedBindings = enablePartialAccept
          ? new Map<string, Set<string>>()
          : null
-@@ -483,11 +481,14 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+@@ -483,11 +480,14 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
        const orderedImportedUrls: Array<string | undefined> = Array.from({
          length: imports.length,
        })
@@ -99,12 +98,15 @@ index 8b0d3a2..f53852b 100644
  
        let _isNodeModeResult = config.legacy?.inconsistentCjsInterop
          ? false
-@@ -525,49 +526,16 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+@@ -525,49 +525,20 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
  
            const rawUrl = source.slice(start, end)
  
 -          // check import.meta usage
--          if (importSpecifier.type === 'import-meta') {
++          const [flags, plainStart, plainEnd] = scan.imports.subarray(index * 3)
++
++          // import.meta usage is in `scan`
+           if (importSpecifier.type === 'import-meta') {
 -            const prop = source.slice(end, end + 4)
 -            if (prop === '.hot') {
 -              hasHMR = true
@@ -137,12 +139,11 @@ index 8b0d3a2..f53852b 100644
 -            } else if (prop === '.env') {
 -              hasEnv = true
 -            }
--            return
++            if (flags & ImportFlag.invalidAccept) throwInvalidAccept(plainStart)
+             return
 -          } else if (templateLiteralRE.test(rawUrl)) {
-+          // import.meta usage is in `scan`
-+          if (importSpecifier.type === 'import-meta') return
++          }
 +
-+          const [flags, plainStart, plainEnd] = scan.imports.subarray(index * 3)
 +          if (flags & ImportFlag.plainTemplate) {
              // If the import has backticks but isn't transformed as a glob import
              // (as there's nothing to glob), check if it's simply a plain string.
@@ -155,7 +156,7 @@ index 8b0d3a2..f53852b 100644
            }
  
            const isDynamicImport = importSpecifier.type === 'dynamic'
-@@ -722,15 +690,8 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+@@ -722,15 +693,8 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
              }
            } else if (!importer.startsWith(withTrailingSlash(clientDir))) {
              if (!isInNodeModules(importer)) {
@@ -172,7 +173,7 @@ index 8b0d3a2..f53852b 100644
                  this.warn(
                    `\n` +
                      colors.cyan(importerModule.file) +
-@@ -751,7 +712,7 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+@@ -751,7 +715,7 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
  
              if (!ssr) {
                if (
@@ -181,7 +182,7 @@ index 8b0d3a2..f53852b 100644
                  isExplicitImportRequired(rawUrl.slice(1, -1))
                ) {
                  needQueryInjectHelper = true
-@@ -775,8 +736,6 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+@@ -775,8 +739,6 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
        const staticImportedUrls = new Set(
          _orderedImportedUrls.map((url) => removeTimestampQuery(url)),
        )
@@ -190,7 +191,7 @@ index 8b0d3a2..f53852b 100644
  
        // While we always expect to work with ESM, a classic worker is the only
        // case where it's not ESM and we need to avoid injecting ESM-specific code
-@@ -795,7 +754,7 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+@@ -795,7 +757,7 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
                ? `[self-accepts]`
                : isPartiallySelfAccepting
                  ? `[accepts-exports]`
@@ -199,7 +200,7 @@ index 8b0d3a2..f53852b 100644
                    ? `[accepts-deps]`
                    : `[detected api usage]`
            } ${prettifyUrl(importer, root)}`,
-@@ -908,7 +867,7 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+@@ -908,7 +870,7 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
        )
  
        if (s) {
@@ -208,7 +209,7 @@ index 8b0d3a2..f53852b 100644
        } else {
          return source
        }
-@@ -916,15 +875,6 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+@@ -916,15 +878,6 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
    }
  }
  
@@ -224,7 +225,7 @@ index 8b0d3a2..f53852b 100644
  export function createParseErrorInfo(
    importer: string,
    source: string,
-@@ -970,7 +920,7 @@ const interopHelper = (m: any, n: boolean) =>
+@@ -970,7 +923,7 @@ const interopHelper = (m: any, n: boolean) =>
  const interopHelperStr = interopHelper.toString().replaceAll('\n', '')
  
  export function interopNamedImports(

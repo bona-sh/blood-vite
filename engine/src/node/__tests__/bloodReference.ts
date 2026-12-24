@@ -327,6 +327,7 @@ export function analyzeImports(source: string, imports: readonly any[]) {
     acceptedExports: new Set<string>(),
     imports: [] as (
       | undefined
+      | { invalidAt: number }
       | { plain?: string; isString: boolean; ignore: boolean }
     )[],
   }
@@ -334,12 +335,14 @@ export function analyzeImports(source: string, imports: readonly any[]) {
     const { start, end } = i
     const rawUrl = source.slice(start, end)
     if (i.type === 'import-meta') {
-      found.imports.push(undefined)
+      const index = found.imports.push(undefined) - 1
       const prop = source.slice(end, end + 4)
       if (prop === '.hot') {
         found.hasHMR = true
         const endHot = end + 4 + (source[end + 4] === '?' ? 1 : 0)
-        if (source.slice(endHot, endHot + 7) === '.accept') {
+        if (source.slice(endHot, endHot + 7) !== '.accept') continue
+        // In Vite an error here fails the callback for this import, the others go on.
+        try {
           if (source.slice(endHot, endHot + 14) === '.acceptExports') {
             const from = source.indexOf('(', endHot + 14) + 1
             lexAcceptedHmrExports(source, from, found.acceptedExports)
@@ -352,6 +355,8 @@ export function analyzeImports(source: string, imports: readonly any[]) {
             }
             found.acceptedUrls.push(...urls)
           }
+        } catch (e) {
+          found.imports[index] = { invalidAt: e.pos }
         }
       } else if (prop === '.env') {
         found.hasEnv = true

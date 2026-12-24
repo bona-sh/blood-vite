@@ -17,57 +17,72 @@ pub const F_PARTIAL: u32 = 8
 pub const I_PLAIN_TEMPLATE: u32 = 1
 pub const I_VITE_IGNORE: u32 = 2
 pub const I_IS_STRING: u32 = 4
+/// The argument of `import.meta.hot.accept()` is not valid.
+pub const I_BAD_ACCEPT: u32 = 8
 
-/// Maps ascending UTF-16 offsets to byte offsets. For ASCII text both are the same.
-@derive(Copy)
+/// Turns UTF-16 offsets into byte offsets and back, in any order.
 pub struct Offsets {
-    pub ascii: bool
-    pub units: u64
-    pub bytes: u64
+    /// How many units come before every STEP bytes. Empty for ASCII text, where both are the same.
+    units: Vec<u64>
 }
 
-pub fn Offsets.new(ascii: bool) -> Offsets {
-    Offsets { ascii, units: 0, bytes: 0 }
+const STEP: u64 = 256
+
+/// How many units the character has that this byte starts. 0 inside of one.
+fn units_at(b: u8) -> u64 {
+    if b >= 0xf0 {
+        2
+    } else if b < 0x80 || b >= 0xc0 {
+        1
+    } else {
+        0
+    }
 }
 
-pub fn Offsets.to_byte(mut o: Offsets, src: [u8], unit: u64) -> u64 {
-    if o.ascii {
-        return std.num.min(unit, src.len())
-    }
-    if unit < o.units {
-        o.units = 0
-        o.bytes = 0
-    }
-    while o.units < unit && o.bytes < src.len() {
-        let b = src[o.bytes]
-        if b < 0x80 {
-            o.bytes += 1
-            o.units += 1
-        } else if b < 0xe0 {
-            o.bytes += 2
-            o.units += 1
-        } else if b < 0xf0 {
-            o.bytes += 3
-            o.units += 1
-        } else {
-            o.bytes += 4
-            o.units += 2
-        }
-    }
-    o.bytes
-}
-
-/// UTF-16 length of `src[from..to]`.
-pub fn units_between(src: [u8], ascii: bool, from: u64, to: u64) -> u64 {
+pub fn Offsets.new(src: [u8], ascii: bool) -> Offsets {
+    let units: Vec<u64> = []
     if ascii {
-        return to - from
+        return Offsets { units }
     }
     let n: u64 = 0
-    for i in from..to {
-        let b = src[i]
-        if b < 0x80 || b >= 0xc0 {
-            n += if b >= 0xf0 { 2 } else { 1 }
+    for i in 0..src.len() {
+        if i % STEP == 0 {
+            units.push(n)
         }
+        n += units_at(src[i])
+    }
+    units.push(n)
+    Offsets { units }
+}
+
+pub fn Offsets.to_byte(o: Offsets, src: [u8], unit: u64) -> u64 {
+    if o.units.len() == 0 {
+        return std.num.min(unit, src.len())
+    }
+    // The last step that does not begin behind `unit`.
+    let lo: u64 = 0
+    let hi = o.units.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if o.units[mid] <= unit { lo = mid } else { hi = mid }
+    }
+    let n = o.units[lo]
+    let i = lo * STEP
+    while i < src.len() && (n < unit || units_at(src[i]) == 0) {
+        n += units_at(src[i])
+        i += 1
+    }
+    std.num.min(i, src.len())
+}
+
+/// `byte` is where a character starts, or the end.
+pub fn Offsets.to_unit(o: Offsets, src: [u8], byte: u64) -> u64 {
+    if o.units.len() == 0 {
+        return byte
+    }
+    let n = o.units[byte / STEP]
+    for i in byte / STEP * STEP..byte {
+        n += units_at(src[i])
     }
     n
 }
@@ -263,27 +278,26 @@ fn after_paren(src: [u8], from: u64) -> u64 {
 
 pub struct Scan {
     pub flags: u32
-    /// One word per import, then two for the range of a plain template literal.
+    /// Per import its flags, then the range of a plain template literal, or where what is not
+    /// valid is.
     pub imports: Vec<u32>
     /// import index, 1 for acceptExports, start, end
     pub accepted: Vec<u32>
-    pub error_at: Option<u32>
 }
 
 pub fn scan(src: [u8], ascii: bool, recs: [u32]) -> Scan {
-    let out = Scan { flags: 0, imports: [], accepted: [], error_at: .None }
-    let at = Offsets.new(ascii)
+    let out = Scan { flags: 0, imports: [], accepted: [] }
+    let at = Offsets.new(src, ascii)
     let count = recs.len() / REC
     let ranges: Vec<(u64, u64)> = []
     for k in 0..count {
         let r = k * REC
         let kind = recs[r]
-        // Ascending offsets keep the cursor in `at` moving forward.
         let args = if kind == TYPE_DYNAMIC { at.to_byte(src, recs[r + 3].to_u64()) } else { 0 }
-        let start_u = recs[r + 1].to_u64()
-        let start = at.to_byte(src, start_u)
+        let start = at.to_byte(src, recs[r + 1].to_u64())
         let end = at.to_byte(src, recs[r + 2].to_u64())
         if kind == TYPE_META {
+            let found = out.imports.len()
             out.imports.push(0)
             out.imports.push(0)
             out.imports.push(0)
@@ -306,9 +320,8 @@ pub fn scan(src: [u8], ascii: bool, recs: [u32]) -> Scan {
             let from = after_paren(src, hot + (if is_exports { 14 } else { 7 }))
             let a = lex_accepted(src, from, mut ranges)
             if a.error_at is .Some(e) {
-                if out.error_at.is_none() {
-                    out.error_at = .Some(units_between(src, ascii, 0, e).to_u32())
-                }
+                out.imports[found] = I_BAD_ACCEPT
+                out.imports[found + 1] = at.to_unit(src, e).to_u32()
             }
             if is_exports {
                 out.flags = out.flags | F_PARTIAL
@@ -316,11 +329,10 @@ pub fn scan(src: [u8], ascii: bool, recs: [u32]) -> Scan {
                 out.flags = out.flags | F_SELF
             }
             for (s, e) in ranges {
-                let su = units_between(src, ascii, 0, s)
                 out.accepted.push(k.to_u32())
                 out.accepted.push(if is_exports { 1 } else { 0 })
-                out.accepted.push(su.to_u32())
-                out.accepted.push((su + units_between(src, ascii, s, e)).to_u32())
+                out.accepted.push(at.to_unit(src, s).to_u32())
+                out.accepted.push(at.to_unit(src, e).to_u32())
             }
             continue
         }
@@ -329,9 +341,8 @@ pub fn scan(src: [u8], ascii: bool, recs: [u32]) -> Scan {
         let t1: u32 = 0
         if plain_template(src, start, end) is .Some((a, b)) {
             f = f | I_PLAIN_TEMPLATE
-            let au = start_u + units_between(src, ascii, start, a)
-            t0 = au.to_u32()
-            t1 = (au + units_between(src, ascii, a, b)).to_u32()
+            t0 = at.to_unit(src, a).to_u32()
+            t1 = at.to_unit(src, b).to_u32()
         }
         if is_string_url(src, start, end) {
             f = f | I_IS_STRING

@@ -1,6 +1,10 @@
 // The part of MagicString that import analysis uses, with the same model: the source is cut into
 // chunks, and an edit changes whole chunks. Only positions cross the boundary: the caller joins
 // the pieces itself, so text that is not valid Unicode survives untouched.
+//
+// Edits come one at a time, so that a refused one fails where it is made. What is known so far
+// is in a block of words the caller owns, `s` below: a header, then records that link to each
+// other by their place in it. Place 0 is the header, so 0 means none.
 
 pub const E_PREPEND: u32 = 0
 pub const E_REPLACE: u32 = 1
@@ -9,8 +13,6 @@ pub const E_APPEND: u32 = 3
 pub const E_REMOVE: u32 = 4
 /// A replace whose text is empty: the only kind of replaced chunk that can be cut later.
 pub const E_CLEAR: u32 = 5
-/// Words per edit: kind, start, end.
-pub const EDIT: u64 = 3
 /// `Piece.a` of a piece that is the text of edit number `b`.
 pub const P_TEXT: u32 = 0xffffffff
 
@@ -21,166 +23,235 @@ pub struct Piece {
     pub b: u32
 }
 
-/// What the edited text is made of, unless an edit would cut replaced text in two.
-pub struct Plan {
-    pub pieces: Vec<Piece>
-    pub refused: Option<Refused>
-}
-
-/// The edit that needed a cut at `at`, inside a chunk that is replaced already.
 @derive(Copy)
-pub struct Refused {
-    pub at: u32
-    pub start: u32
-    pub end: u32
+pub enum Edited {
+    Done
+    /// It needed a cut at `at`, inside a chunk that is replaced already.
+    Refused { at: u32, start: u32, end: u32 }
 }
 
-/// `Chunk.text` when it still is the source, and when it is gone.
+// Header: first free word, the tree of chunks, then the first and last text in front of and
+// behind everything.
+const USED: u64 = 0
+const ROOT: u64 = 1
+const FRONT: u64 = 2
+const BACK: u64 = 4
+const HEADER: u64 = 6
+
+// A chunk. They cover the source without gaps. The first one stays at HEADER.
+const START: u64 = 0
+const END: u64 = 1
+/// SOURCE, EMPTY or the edit that replaced it
+const TEXT: u64 = 2
+/// first and last text inserted right behind it
+const BEHIND: u64 = 3
+const NEXT: u64 = 5
+/// The chunks are a tree too, ordered by START, with the highest `rank` on top.
+const LEFT: u64 = 6
+const RIGHT: u64 = 7
+const CHUNK: u64 = 8
+
+// A text in a list: the edit it is of, then the next one.
+const TEXT_NEXT: u64 = 1
+const LISTED: u64 = 2
+
 const SOURCE: u32 = 0xffffffff
 const EMPTY: u32 = 0xfffffffe
-const NONE: u32 = 0xffffffff
 
-@derive(Copy)
-struct Chunk {
-    start: u32
-    end: u32
-    /// SOURCE, EMPTY or the edit that replaced it
-    text: u32
-    /// the inserts right behind it: first and last of a list linked by `Chunks.next`
-    first: u32
-    last: u32
-}
+/// The most words one edit takes: two cuts.
+const MOST: u64 = 2 * CHUNK
+/// Words the block needs to have for `start`, and for the edit after it.
+pub const FIRST_SIZE: u64 = HEADER + CHUNK + MOST
 
-struct Chunks {
-    list: Vec<Chunk>
-    next: Vec<u32>
-}
-
-pub fn plan(edits: [u32], len: u32) -> Plan {
-    let n = edits.len() / EDIT
-    let c = Chunks { list: Vec.with_capacity(2 * n + 1), next: Vec.with_capacity(n) }
-    for _ in 0..n {
-        c.next.push(NONE)
+pub fn start(mut s: [u32], len: u32) {
+    for i in 0..HEADER {
+        s[i] = 0
     }
+    s[USED] = HEADER.to_u32()
     if len > 0 {
-        c.list.push(Chunk { start: 0, end: len, text: SOURCE, first: NONE, last: NONE })
+        s[ROOT] = add_chunk(mut s, 0, len, SOURCE).to_u32()
     }
-    for i in 0..n {
-        let kind = edits[i * EDIT]
-        if kind == E_PREPEND || kind == E_APPEND {
-            continue
-        }
-        let start = edits[i * EDIT + 1]
-        let end = edits[i * EDIT + 2]
-        if cut(mut c, start) is .Some(r) {
-            return Plan { pieces: [], refused: .Some(r) }
-        }
-        if kind == E_INSERT {
-            insert(mut c, start, i.to_u32())
-            continue
-        }
-        if cut(mut c, end) is .Some(r) {
-            return Plan { pieces: [], refused: .Some(r) }
-        }
-        replace(mut c, kind, start, end, i.to_u32())
-    }
-    Plan { pieces: pieces(edits, c), refused: .None }
 }
 
-/// Index of the first chunk that ends behind `at`.
-fn chunk_at(c: Chunks, at: u32) -> u64 {
-    let lo: u64 = 0
-    let hi = c.list.len()
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        if c.list[mid].end > at { hi = mid } else { lo = mid + 1 }
+/// How many words `s` must have for the next edit.
+pub fn size_needed(s: [u32]) -> u64 {
+    s[USED].to_u64() + MOST
+}
+
+/// Edit number `id`.
+pub fn edit(mut s: [u32], kind: u32, start: u32, end: u32, id: u32) -> Edited {
+    if kind == E_PREPEND {
+        let text = add_text(mut s, id)
+        s[text + TEXT_NEXT] = s[FRONT]
+        s[FRONT] = text.to_u32()
+        if s[FRONT + 1] == 0 {
+            s[FRONT + 1] = text.to_u32()
+        }
+        return .Done
     }
-    lo
+    if kind == E_APPEND {
+        push_text(mut s, BACK, id)
+        return .Done
+    }
+    let first = cut(mut s, start)
+    if first is .Refused { .. } {
+        return first
+    }
+    if kind == E_INSERT {
+        let list = if start == 0 { FRONT } else { chunk_at(s, start - 1) + BEHIND }
+        push_text(mut s, list, id)
+        return .Done
+    }
+    let second = cut(mut s, end)
+    if second is .Refused { .. } {
+        return second
+    }
+    replace(mut s, kind, start, end, id)
+    .Done
+}
+
+fn add_chunk(mut s: [u32], start: u32, end: u32, text: u32) -> u64 {
+    let c = s[USED].to_u64()
+    s[USED] = (c + CHUNK).to_u32()
+    for i in c..c + CHUNK {
+        s[i] = 0
+    }
+    s[c + START] = start
+    s[c + END] = end
+    s[c + TEXT] = text
+    c
+}
+
+fn add_text(mut s: [u32], id: u32) -> u64 {
+    let t = s[USED].to_u64()
+    s[USED] = (t + LISTED).to_u32()
+    s[t] = id
+    s[t + TEXT_NEXT] = 0
+    t
+}
+
+/// `list` is the place of the first and last text of a list.
+fn push_text(mut s: [u32], list: u64, id: u32) {
+    let text = add_text(mut s, id).to_u32()
+    let last = s[list + 1].to_u64()
+    if last == 0 {
+        s[list] = text
+    } else {
+        s[last + TEXT_NEXT] = text
+    }
+    s[list + 1] = text
+}
+
+/// The chunk that `at` is in. There has to be one.
+fn chunk_at(s: [u32], at: u32) -> u64 {
+    let found: u64 = 0
+    let c = s[ROOT].to_u64()
+    while c != 0 {
+        if s[c + START] <= at {
+            found = c
+            c = s[c + RIGHT].to_u64()
+        } else {
+            c = s[c + LEFT].to_u64()
+        }
+    }
+    found
 }
 
 /// Makes a chunk start at `at`.
-fn cut(mut c: Chunks, at: u32) -> Option<Refused> {
-    let i = chunk_at(c, at)
-    if i == c.list.len() || c.list[i].start == at {
-        return .None
+fn cut(mut s: [u32], at: u32) -> Edited {
+    let c = chunk_at(s, at)
+    // Without a source there are no chunks. Behind its end there is nothing to cut.
+    if c == 0 || s[c + START] == at || s[c + END] <= at {
+        return .Done
     }
-    let old = c.list[i]
-    if old.text != SOURCE && old.text != EMPTY {
-        return .Some(Refused { at, start: old.start, end: old.end })
+    let text = s[c + TEXT]
+    if text != SOURCE && text != EMPTY {
+        return .Refused { at, start: s[c + START], end: s[c + END] }
     }
-    c.list[i] = Chunk { start: old.start, end: at, text: old.text, first: NONE, last: NONE }
-    c.list.push(Chunk { start: at, end: old.end, text: old.text, first: old.first, last: old.last })
-    // Edits come mostly in the order of the source, so it is near its place already.
-    for back in i + 2..c.list.len() {
-        let k = c.list.len() + i + 1 - back
-        c.list.swap(k, k - 1)
+    let right = add_chunk(mut s, at, s[c + END], text)
+    s[c + END] = at
+    for field in [BEHIND, BEHIND + 1, NEXT] {
+        s[right + field] = s[c + field]
+        s[c + field] = 0
     }
-    .None
+    s[c + NEXT] = right.to_u32()
+    add_to_tree(mut s, right)
+    .Done
 }
 
-/// Adds the text of edit `i` behind what is there at `at`.
-fn insert(mut c: Chunks, at: u32, i: u32) {
-    // At 0 there is no chunk before it: `pieces` puts those first.
-    if at == 0 {
-        return
-    }
-    let k = chunk_at(c, at - 1)
-    let chunk = c.list[k]
-    if chunk.last == NONE {
-        chunk.first = i
-    } else {
-        c.next[chunk.last.to_u64()] = i
-    }
-    chunk.last = i
-    c.list[k] = chunk
+/// As good as random, so that the tree is shallow whatever the order of the edits.
+@overflow(wrap)
+fn rank(c: u64) -> u32 {
+    let x = c.to_u32() * 0x9e3779b1
+    x = (x ^ (x >> 15)) * 0x85ebca77
+    x ^ (x >> 13)
 }
 
-fn replace(mut c: Chunks, kind: u32, start: u32, end: u32, i: u32) {
-    let k = chunk_at(c, start)
-    while k < c.list.len() && c.list[k].start < end {
-        let chunk = c.list[k]
-        chunk.text = if kind == E_REPLACE && chunk.start == start { i } else { EMPTY }
+fn add_to_tree(mut s: [u32], c: u64) {
+    let at = s[c + START]
+    let own = rank(c)
+    // `link` is the place of the link that is followed or set.
+    let link = ROOT
+    while s[link] != 0 && rank(s[link].to_u64()) >= own {
+        let above = s[link].to_u64()
+        link = above + (if at < s[above + START] { LEFT } else { RIGHT })
+    }
+    let below = s[link].to_u64()
+    s[link] = c.to_u32()
+    // What was there goes below it, parted in two.
+    let left = c + LEFT
+    let right = c + RIGHT
+    while below != 0 {
+        if s[below + START] < at {
+            s[left] = below.to_u32()
+            left = below + RIGHT
+            below = s[left].to_u64()
+        } else {
+            s[right] = below.to_u32()
+            right = below + LEFT
+            below = s[right].to_u64()
+        }
+    }
+    s[left] = 0
+    s[right] = 0
+}
+
+fn replace(mut s: [u32], kind: u32, start: u32, end: u32, id: u32) {
+    let c = chunk_at(s, start)
+    while c != 0 && s[c + START] < end {
+        s[c + TEXT] = if kind == E_REPLACE && s[c + START] == start { id } else { EMPTY }
         // Only a remove takes the inserts inside it away.
-        if kind == E_REMOVE && chunk.end < end {
-            chunk.first = NONE
-            chunk.last = NONE
+        if kind == E_REMOVE && s[c + END] < end {
+            s[c + BEHIND] = 0
+            s[c + BEHIND + 1] = 0
         }
-        c.list[k] = chunk
-        k += 1
+        c = s[c + NEXT].to_u64()
     }
 }
 
-fn pieces(edits: [u32], c: Chunks) -> Vec<Piece> {
-    let n = edits.len() / EDIT
-    let out: Vec<Piece> = Vec.with_capacity(n + c.list.len())
-    // The newest prepend comes first.
-    for back in 0..n {
-        let i = n - 1 - back
-        if edits[i * EDIT] == E_PREPEND {
-            out.push(Piece { a: P_TEXT, b: i.to_u32() })
+/// What the edited text is made of.
+pub fn pieces(s: [u32]) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    push_pieces(mut out, s, s[FRONT])
+    let c = if s[ROOT] == 0 { 0 } else { HEADER }
+    while c != 0 {
+        let text = s[c + TEXT]
+        if text == SOURCE {
+            out.push(Piece { a: s[c + START], b: s[c + END] })
+        } else if text != EMPTY {
+            out.push(Piece { a: P_TEXT, b: text })
         }
+        push_pieces(mut out, s, s[c + BEHIND])
+        c = s[c + NEXT].to_u64()
     }
-    for i in 0..n {
-        if edits[i * EDIT] == E_INSERT && edits[i * EDIT + 1] == 0 {
-            out.push(Piece { a: P_TEXT, b: i.to_u32() })
-        }
-    }
-    for chunk in c.list {
-        if chunk.text == SOURCE {
-            out.push(Piece { a: chunk.start, b: chunk.end })
-        } else if chunk.text != EMPTY {
-            out.push(Piece { a: P_TEXT, b: chunk.text })
-        }
-        let i = chunk.first
-        while i != NONE {
-            out.push(Piece { a: P_TEXT, b: i })
-            i = c.next[i.to_u64()]
-        }
-    }
-    for i in 0..n {
-        if edits[i * EDIT] == E_APPEND {
-            out.push(Piece { a: P_TEXT, b: i.to_u32() })
-        }
-    }
+    push_pieces(mut out, s, s[BACK])
     out
+}
+
+fn push_pieces(mut out: Vec<Piece>, s: [u32], first: u32) {
+    let t = first.to_u64()
+    while t != 0 {
+        out.push(Piece { a: P_TEXT, b: s[t] })
+        t = s[t + TEXT_NEXT].to_u64()
+    }
 }

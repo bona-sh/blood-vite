@@ -180,14 +180,26 @@ describe('import analysis', () => {
       }
       parsed++
       const got = scanImports(source, imports)
-      let want
-      try {
-        want = analyzeImports(source, imports)
-      } catch (e) {
-        expect([source, got.errorAt]).toStrictEqual([source, e.pos])
-        seen.errors++
-        continue
-      }
+      const want = analyzeImports(source, imports)
+      want.imports.forEach((w, j) => {
+        const [flags, from, to] = got.imports.subarray(j * 3)
+        const invalidAt = flags & ImportFlag.invalidAccept ? from : undefined
+        if (!w || 'invalidAt' in w) {
+          expect([source, j, invalidAt]).toStrictEqual([source, j, w?.invalidAt])
+          if (w) seen.errors++
+          return
+        }
+        expect([
+          source,
+          flags & ImportFlag.plainTemplate ? source.slice(from, to) : undefined,
+          !!(flags & ImportFlag.isString),
+          !!(flags & ImportFlag.viteIgnore),
+        ]).toStrictEqual([source, w.plain, w.isString, w.ignore])
+        if (w.plain !== undefined) seen.plain++
+        if (w.ignore) seen.ignored++
+      })
+      // The transform fails, so nothing else is used.
+      if (want.imports.some((w) => w && 'invalidAt' in w)) continue
       const accepted = { urls: [] as any[], exports: new Set<string>() }
       for (let j = 0; j < got.accepted.length; j += 4) {
         const [, isExport, start, end] = got.accepted.subarray(j, j + 4)
@@ -195,10 +207,9 @@ describe('import analysis', () => {
         if (isExport) accepted.exports.add(url)
         else accepted.urls.push({ url, start, end })
       }
-      expect([source, accepted, got.errorAt]).toStrictEqual([
+      expect([source, accepted]).toStrictEqual([
         source,
         { urls: want.acceptedUrls, exports: want.acceptedExports },
-        -1,
       ])
       expect([source, got.flags]).toStrictEqual([
         source,
@@ -209,18 +220,6 @@ describe('import analysis', () => {
             ? ModuleFlag.partiallySelfAccepting
             : 0),
       ])
-      want.imports.forEach((w, j) => {
-        if (!w) return
-        const [flags, from, to] = got.imports.subarray(j * 3)
-        expect([
-          source,
-          flags & ImportFlag.plainTemplate ? source.slice(from, to) : undefined,
-          !!(flags & ImportFlag.isString),
-          !!(flags & ImportFlag.viteIgnore),
-        ]).toStrictEqual([source, w.plain, w.isString, w.ignore])
-        if (w.plain !== undefined) seen.plain++
-        if (w.ignore) seen.ignored++
-      })
       seen.urls += want.acceptedUrls.length
       seen.exports += want.acceptedExports.size
     }
@@ -229,10 +228,11 @@ describe('import analysis', () => {
   })
 
   test('edits like MagicString, unpaired surrogates and refusals included', () => {
+    const lines = ['c\n', '\r', '\r\n', '\u2028', '\u2029']
     const seen = { edited: 0, refused: 0 }
     for (let i = 0; i < 40000; i++) {
       const original = times(4 + below(12), () =>
-        pick(['ab', 'c\n', 'é', '😀', ...loneSurrogates]),
+        pick(['ab', pick(lines), 'é', '😀', ...loneSurrogates]),
       ).join('')
       const newText = () =>
         pick(['', 'X', 'é"', ...loneSurrogates]) + below(100)
@@ -251,21 +251,59 @@ describe('import analysis', () => {
           }),
         ])
       })
-      const result = (s: MagicString | TextEdits) => {
-        try {
-          for (const edit of edits) edit(s)
-          return s.toString()
-        } catch (e) {
-          return e.message as string
-        }
-      }
+      // What each edit throws, then the text. An edit that is refused does not stop the next.
+      const result = (s: MagicString | TextEdits) => [
+        ...edits.map((edit) => {
+          try {
+            edit(s)
+          } catch (e) {
+            return e.message as string
+          }
+        }),
+        s.toString(),
+      ]
       const want = result(new MagicString(original))
-      expect(result(new TextEdits(original))).toBe(want)
-      if (want.startsWith('[MagicString]')) seen.refused++
+      const s = new TextEdits(original)
+      expect(result(s)).toStrictEqual(want)
+      if (!(i % 100)) expect(s.toString()).toBe(want.at(-1))
+      if (want.filter(Boolean).length > 1) seen.refused++
       else if (edits.length) seen.edited++
     }
     expect(seen.edited).toBeGreaterThan(10000)
     expect(seen.refused).toBeGreaterThan(1000)
+  })
+
+  // Each took from seconds to minutes when its time grew with the square of the size.
+  test('many edits in any order take little time', { timeout: 5000 }, () => {
+    const n = 200_000
+    const s = new TextEdits('ab'.repeat(n))
+    // 131071 has no factor in common with n, so every place comes once
+    for (let i = 0; i < n; i++) {
+      const at = 2 * ((i * 131_071) % n)
+      s.overwrite(at, at + 1, 'x')
+    }
+    expect(s.toString()).toBe('xb'.repeat(n))
+  })
+
+  test('many accepted deps in a long module take little time', () => {
+    const text = `// ${'é'.repeat(400_000)}\n`
+    const accept = `import.meta.hot.accept(['./a', './b'], cb);\n`
+    const source = text + accept.repeat(20_000)
+    const imports = parseWithEsModuleLexer(source)[0]
+    const start = performance.now()
+    const { accepted } = scanImports(source, imports)
+    expect(performance.now() - start).toBeLessThan(1500)
+    expect(accepted.length).toBe(4 * 40_000)
+    expect(source.slice(accepted.at(-2), accepted.at(-1))).toBe(`'./b'`)
+  })
+
+  test('nested dynamic imports in a long module take little time', () => {
+    const nested = `import(/* é */ './a.js' + import('./b.js'));\n`
+    const source = `// ${'é'.repeat(400_000)}\n${nested.repeat(20_000)}`
+    const imports = parseWithEsModuleLexer(source)[0]
+    const start = performance.now()
+    scanImports(source, imports)
+    expect(performance.now() - start).toBeLessThan(1500)
   })
 })
 

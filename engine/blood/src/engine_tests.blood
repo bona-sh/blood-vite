@@ -4,12 +4,24 @@ fn bytes(s: str) -> Vec<u8> {
     std.bytes.of_str(s)
 }
 
-/// "a-b" for a range of the source, "#i" for the text of edit i.
+/// Edits as kind, start, end. "a-b" for a range of the source, "#i" for the text of edit i.
 fn planned(edits: [u32], len: u32) -> str {
-    let made = plan(edits, len)
-    let out = if made.refused is .Some(r) { "refused at ${r.at} in ${r.start}-${r.end}" } else { "" }
-    for p in made.pieces {
-        if out.len() > 0 {
+    let s: Vec<u32> = []
+    for _ in 0..FIRST_SIZE + 6 * edits.len() {
+        s.push(7)
+    }
+    let state = s.items.slice_mut(0, s.len())
+    start(mut state, len)
+    let out = ""
+    for i in 0..edits.len() / 3 {
+        assert size_needed(state) <= state.len()
+        let e = i * 3
+        if edit(mut state, edits[e], edits[e + 1], edits[e + 2], i.to_u32()) is .Refused { at, start, end } {
+            out.push("#$i refused at $at in $start-$end; ")
+        }
+    }
+    for p in pieces(state) {
+        if out.len() > 0 && !out.ends_with(" ") {
             out.push(" ")
         }
         out.push(if p.a == P_TEXT { "#${p.b}" } else { "${p.a}-${p.b}" })
@@ -21,18 +33,20 @@ test "edits: prepends, inserts, covered replaces and appends" {
     let edits: Vec<u32> = [
         E_REPLACE, 1, 2,
         E_PREPEND, 0, 0,
+        E_INSERT, 0, 0,
         E_PREPEND, 0, 0,
         E_REPLACE, 1, 4,
         E_INSERT, 1, 1,
         E_APPEND, 0, 0,
         E_INSERT, 1, 1,
+        E_APPEND, 0, 0,
     ]
-    assert planned(edits.view_of(), 6) == "#2 #1 0-1 #4 #6 #3 4-6 #5"
+    assert planned(edits.view_of(), 6) == "#3 #1 #2 0-1 #5 #7 #4 4-6 #6 #8"
 }
 
 test "edits: replaced text cannot be cut, removed text can" {
-    let nested: Vec<u32> = [E_REPLACE, 7, 24, E_REPLACE, 14, 23]
-    assert planned(nested.view_of(), 26) == "refused at 14 in 7-24"
+    let nested: Vec<u32> = [E_REPLACE, 7, 24, E_REPLACE, 14, 23, E_REPLACE, 2, 8, E_REPLACE, 24, 25]
+    assert planned(nested.view_of(), 26) == "#1 refused at 14 in 7-24; #2 refused at 8 in 7-24; 0-2 2-7 #0 #3 25-26"
     let behind: Vec<u32> = [E_REPLACE, 7, 24, E_INSERT, 24, 24, E_INSERT, 7, 7]
     assert planned(behind.view_of(), 26) == "0-7 #2 #0 #1 24-26"
     let removed: Vec<u32> = [E_INSERT, 3, 3, E_REMOVE, 1, 5, E_REPLACE, 2, 4, E_CLEAR, 0, 1]
@@ -43,8 +57,54 @@ test "edits: nothing to do, and a replace of everything" {
     let none: Vec<u32> = []
     assert planned(none.view_of(), 3) == "0-3"
     assert planned(none.view_of(), 0) == ""
-    let all: Vec<u32> = [E_REPLACE, 0, 3]
-    assert planned(all.view_of(), 3) == "#0"
+    let all: Vec<u32> = [E_REPLACE, 0, 3, E_INSERT, 3, 3]
+    assert planned(all.view_of(), 3) == "#0 #1"
+}
+
+fn tree_depth(s: [u32]) -> u64 {
+    let deepest: u64 = 0
+    let nodes: Vec<u32> = [s[ROOT]]
+    let depths: Vec<u64> = [1]
+    let i: u64 = 0
+    while i < nodes.len() {
+        let c = nodes[i].to_u64()
+        if c != 0 {
+            deepest = std.num.max(deepest, depths[i])
+            nodes.push(s[c + LEFT])
+            nodes.push(s[c + RIGHT])
+            depths.push(depths[i] + 1)
+            depths.push(depths[i] + 1)
+        }
+        i += 1
+    }
+    deepest
+}
+
+/// Replaces unit 2k of `2 * n` for every k, in an order that jumps by `stride`. Answers the
+/// deepest place in the tree.
+fn depth_after(n: u64, stride: u64) -> u64 {
+    let s: Vec<u32> = []
+    for _ in 0..FIRST_SIZE + 16 * n {
+        s.push(0)
+    }
+    let state = s.items.slice_mut(0, s.len())
+    start(mut state, (2 * n).to_u32())
+    for i in 0..n {
+        let at = (2 * (i * stride % n)).to_u32()
+        assert edit(mut state, E_REPLACE, at, at + 1, i.to_u32()) is .Done
+    }
+    let all = pieces(state)
+    assert all.len() == 2 * n
+    for i in 0..n {
+        assert all[2 * i].a == P_TEXT && all[2 * i + 1].a.to_u64() == 2 * i + 1
+    }
+    tree_depth(state)
+}
+
+test "edits: many of them, in any order, stay quick" {
+    for stride in [1u64, 19_999, 7_919, 10_001] {
+        assert depth_after(20_000, stride) < 60
+    }
 }
 
 test "accept lexer" {
@@ -67,6 +127,32 @@ test "scan counts in UTF-16 units" {
     let s = scan(src.view_of(), false, recs.view_of())
     assert s.imports[0] == I_PLAIN_TEMPLATE | I_IS_STRING | I_VITE_IGNORE
     assert s.imports[1] == 33 && s.imports[2] == 36
+}
+
+test "offsets go both ways, in any order" {
+    let text = "ab"
+    for _ in 0..300 {
+        text.push("é😀x")
+    }
+    let src = bytes(text)
+    let o = Offsets.new(src.view_of(), false)
+    // 7 bytes and 4 units each
+    for k in [299u64, 0, 150, 73, 74, 298] {
+        assert o.to_byte(src.view_of(), 2 + 4 * k) == 2 + 7 * k
+        assert o.to_unit(src.view_of(), 2 + 7 * k) == 2 + 4 * k
+        assert o.to_byte(src.view_of(), 2 + 4 * k + 1) == 2 + 7 * k + 2
+        assert o.to_byte(src.view_of(), 2 + 4 * k + 3) == 2 + 7 * k + 6
+    }
+    assert o.to_byte(src.view_of(), 1202) == src.len() && o.to_unit(src.view_of(), src.len()) == 1202
+    assert o.to_byte(src.view_of(), 9999) == src.len()
+}
+
+test "an accept that is not valid is found where it is" {
+    let src = bytes("é;import.meta.hot.accept([a]);import.meta.hot.accept()")
+    let recs: Vec<u32> = [TYPE_META, 2, 13, 0, TYPE_META, 30, 41, 0]
+    let s = scan(src.view_of(), false, recs.view_of())
+    assert s.imports == [I_BAD_ACCEPT, 26, 0, 0, 0, 0]
+    assert s.flags == F_HMR | F_SELF
 }
 
 test "propagation finds boundaries, dead ends and loops" {
