@@ -50,7 +50,7 @@ const PATHS = ["/", "/src/main.tsx", "/src/App.tsx", "/@react-refresh", ...Objec
 const plain = (root, text) => text
   .replace(/base64,([\w+/=]+)/, (_, map) => Buffer.from(map, "base64"))
   // In Vite these come in the order in which the files were read.
-  .replace(/^(?:const \w+ = __vite__cjsImport\w+\["\w+"\];)+/m, (all) => all.split(";").sort().join(";"))
+  .replace(/(?:const \w+ = __vite__cjsImport\w+\["\w+"\]; ?)+/g, (all) => all.split(";").map((s) => s.trim()).sort().join(";"))
   .replaceAll(root, "<root>").replace(/([?&])([vt])=[\w-]+/g, "$1$2=0");
 
 async function answers(dir) {

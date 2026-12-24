@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Checks scripts/engine.mjs and scripts/release.mjs in a copy of this repository: that no edit
 // in the working copy gets lost, and that a commit whose built files are not what its source
-// builds to cannot be released. Takes a minute, it builds the package four times.
+// builds to cannot be released. Takes a minute or two, it builds the package
+// six times.
 //
 //   node test/scripts.test.mjs
 import assert from "node:assert/strict";
@@ -105,20 +106,53 @@ check("edits are not thrown away for another release of Vite, only by discard", 
   assert.doesNotMatch(works(script("engine")), /kept/);
 });
 
+// The native programs of all systems, as CI hands them over. These only have the first bytes of one.
+const natives = path.join(tmp, "natives");
+const heads = { "darwin-arm64": "cffaedfe0c000001000000000200000000000000", "linux-arm64": "7f454c460201010000000000000000000300b700", "linux-x64": "7f454c4602010100000000000000000003003e00" };
+const makeNatives = (program = (system) => Buffer.from(`${heads[system]}00`, "hex")) => {
+  for (const system of Object.keys(heads)) {
+    const dir = `packages/blood-vite-${system}`;
+    const top = path.join(tmp, "made", dir);
+    fs.mkdirSync(path.join(top, "bin"), { recursive: true });
+    fs.writeFileSync(path.join(top, "bin/blood-vite"), program(system));
+    for (const name of ["NOTICE.md", "LICENSES.txt"]) fs.writeFileSync(path.join(top, name), "x\n");
+    fs.mkdirSync(path.join(natives, `native-${system}`), { recursive: true });
+    works(run("tar", "-cf", path.join(natives, `native-${system}/native-${system}.tar`), "-C", path.join(tmp, "made"), dir));
+  }
+};
+makeNatives();
+
 const wasm = "packages/blood-vite/blood/engine.wasm";
 check("release: a commit with what its source builds to passes", () => {
-  works(script("release", "stage"));
+  works(script("release", "stage", natives));
   git("commit", "--quiet", "-m", "release");
-  works(script("release", "check"));
+  works(script("release", "check", natives));
   assert.equal(git("status", "--short"), "");
 });
 
 check("release: an engine from other Blood source does not", () => {
   edit("engine/blood/src/hmr.blood", "N_SELF_ACCEPTING: u32 = 2", "N_SELF_ACCEPTING: u32 = 8");
   git("commit", "--quiet", "-am", "newer source, old engine");
-  const output = fails(script("release", "check"));
+  const output = fails(script("release", "check", natives));
   assert.ok(output.includes(`M\t${wasm}\n`), output);
   assert.ok(!output.includes("dist/node"), output);
+});
+
+check("release: nor does a native program that is not what CI has built", () => {
+  git("reset", "--quiet", "--hard", "HEAD~1");
+  works(script("release", "check", natives));
+  makeNatives((system) => Buffer.from(`${heads[system]}${system === "linux-x64" ? "01" : "00"}`, "hex"));
+  const output = fails(script("release", "check", natives));
+  assert.ok(output.includes("M\tpackages/blood-vite-linux-x64/bin/blood-vite\n"), output);
+  assert.ok(!output.includes("linux-arm64"), output);
+  makeNatives((system) => Buffer.from(`${heads["linux-x64"]}00`, "hex"));
+  assert.match(fails(script("release", "stage", natives)), /the program for blood-vite-darwin-arm64 is for linux-x64/);
+});
+
+check("release: and the commit after it holds nothing that is built", () => {
+  git("reset", "--quiet", "--hard");
+  works(script("release", "unstage"));
+  assert.equal(git("ls-files", "packages/*/bin/*", "packages/blood-vite/dist"), "");
 });
 
 console.log(failures ? `\n${failures} FAILED` : "\nThe scripts keep every edit and refuse a wrong release.");

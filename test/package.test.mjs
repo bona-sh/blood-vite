@@ -47,7 +47,9 @@ const children = new Set();
 function run(command, args, { cwd, until, more } = {}) {
   const child = spawn(command, args, { cwd, env: { ...env, ...more }, stdio: ["ignore", "pipe", "pipe"], detached: true });
   children.add(child);
-  child.stop = () => { try { process.kill(-child.pid, "SIGKILL"); } catch {} children.delete(child); };
+  const ended = new Promise((ok) => child.once("exit", ok));
+  // The next server of the project finds the lock of this one while it is not quite gone.
+  child.stop = () => { try { process.kill(-child.pid, "SIGKILL"); } catch {} children.delete(child); return ended; };
   return new Promise((ok, fail) => {
     let output = "";
     const timer = setTimeout(() => { child.stop(); fail(new Error(`${args.join(" ")} took over 60 s:\n${output}`)); }, 60_000);
@@ -117,7 +119,7 @@ async function serve(dir, { config, command = path.join(dir, "node_modules/.bin/
       const others = execFileSync("ps", ["-axo", "pgid=,comm="], { encoding: "utf8" }).split("\n").map((l) => l.trim().split(/\s+/)).filter(([g]) => Number(g) === child.pid).map(([, c]) => path.basename(c));
       return { engine: last?.event === "listen" ? last.engine : "node", reason: last?.reason, process: comm(pid), others, page, main, output };
     } finally {
-      child.stop();
+      await child.stop();
     }
   } finally {
     if (before) fs.writeFileSync(file, before);
@@ -191,7 +193,8 @@ if (hasNative) {
     assert.equal(second.process, "node");
     assert.doesNotMatch(second.output, /\[blood-vite\]/);
   });
-  await check("a package that cannot be written to: the script starts the native program each time", async () => {
+  if (process.getuid?.() === 0) console.log("  not asked: a package that cannot be written to, because root can write to everything");
+  else await check("a package that cannot be written to: the script starts the native program each time", async () => {
     const dir = await fresh("npm-read-only");
     const folders = ["bin", "blood"].map((name) => path.join(dir, "node_modules/vite", name));
     for (const folder of folders) fs.chmodSync(folder, 0o555);
@@ -337,7 +340,7 @@ await check("npx blood-vite serves a folder where nothing is installed", async (
     assert.ok(output.includes(`BLOOD-VITE v${banner}`), output);
     assert.match(await (await fetch(url)).text(), /@vite\/client[^]*hello/);
   } finally {
-    child.stop();
+    await child.stop();
   }
 });
 
@@ -355,7 +358,7 @@ await check("dev, optimize, build and preview", async () => {
     assert.match(main, /jsxDEV/);
     assert.ok([...evidence.read().values()].flat().includes("scan"), "served without Blood");
   } finally {
-    dev.child.stop();
+    await dev.child.stop();
   }
 
   const build = await run(bin("vite"), ["build"], { cwd: app });
@@ -366,7 +369,7 @@ await check("dev, optimize, build and preview", async () => {
     const script = /src="\/(assets\/[^"]+\.js)"/.exec(await (await fetch(preview.url)).text())[1];
     assert.equal(await (await fetch(preview.url + script)).text(), fs.readFileSync(path.join(app, "dist", script), "utf8"));
   } finally {
-    preview.child.stop();
+    await preview.child.stop();
   }
 });
 
@@ -531,7 +534,7 @@ await check("a missing or broken engine is a clear error, never JavaScript inste
       const res = await fetch(`${server.url}main.tsx`);
       return [res.status, await res.text()];
     } finally {
-      server.child.stop();
+      await server.child.stop();
     }
   };
   try {
