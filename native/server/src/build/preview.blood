@@ -1,0 +1,304 @@
+/// Native `vite preview`: static HTTP server for `outDir` (`dist/`).
+namespace build
+
+pub enum PreviewEnd {
+    Exit(u8)
+    Interrupted
+    Fallback { why: str }
+}
+
+priv const LARGE_FILE: u64 = 1048576
+
+priv fn put_header(mut a: http.Answer, name: str, value: str) {
+    let wanted = text.lower(name)
+    for i in 0..a.headers.len() {
+        if text.lower(a.headers[i].name) == wanted {
+            a.headers[i].value = value.clone()
+            return
+        }
+    }
+    a.with(name, value)
+}
+
+priv fn is_local_origin(origin: str) -> bool {
+    let rest = if origin.starts_with("http://") { origin[7..].clone() } else if origin.starts_with("https://") { origin[8..].clone() } else { return false }
+    let end = if rest.starts_with("[::1]") { 5 } else { text.find(rest, ":") ?? rest.len() }
+    let host = rest[0..end]
+    if host != "[::1]" && host != "127.0.0.1" && host != "localhost" && !(host.ends_with(".localhost") && host.len() > 10) { return false }
+    if end == rest.len() { return true }
+    if rest.byte(end) != ':' || end + 1 == rest.len() { return false }
+    for i in end + 1..rest.len() { if !text.is_digit(rest.byte(i)) { return false } }
+    true
+}
+
+priv fn cors_headers(c: PreviewConfig, r: http.Request) -> Vec<http.Header> {
+    let out: Vec<http.Header> = []
+    if !c.cors { return out }
+    let origin = r.value("origin").to_owned()
+    if c.cors_any {
+        out.push(http.Header { name: "Access-Control-Allow-Origin", value: "*" })
+    } else {
+        out.push(http.Header { name: "Vary", value: "Origin" })
+        if !origin.is_empty() && is_local_origin(origin) {
+            out.push(http.Header { name: "Access-Control-Allow-Origin", value: origin })
+        }
+    }
+    out
+}
+
+priv fn parse_int(s: str) -> u64 {
+    let t = text.trim(s)
+    let n: u64 = 0
+    for i in 0..t.len() {
+        if !text.is_digit(t.byte(i)) || n > 1000000000000000 { break }
+        n = n * 10 + (t.byte(i) - '0').to_u64()
+    }
+    n
+}
+
+priv fn apply_config_headers(mut a: http.Answer, c: PreviewConfig) {
+    for i in 0..c.headers.names.len() {
+        put_header(mut a, c.headers.names[i], c.headers.values[i])
+    }
+}
+
+priv fn serve_file(c: PreviewConfig, r: http.Request, cors: Vec<http.Header>, full: str, s: std.sys.Stat) -> http.Answer needs { std.sys.Fs } {
+    let ms = (s.modified.ns + 500000) / 1000000
+    let etag = "W/\"${s.len}-$ms\""
+    if r.is("if-none-match", etag) {
+        let a = http.Answer { status: 304, headers: cors.clone(), length: .Own }
+        apply_config_headers(mut a, c)
+        return a
+    }
+    let a = http.Answer { status: 200, headers: cors.clone(), length: .Own }
+    let packed = if full.ends_with(".gz") { "gzip" } else if full.ends_with(".br") { "br" } else { "" }
+    let mime_path = if packed.is_empty() { full.clone() } else { full[0..full.len() - 3].clone() }
+    let kind = mime.of(mime_path) ?? "application/octet-stream"
+    if kind == "text/html" { kind = "text/html;charset=utf-8" }
+    let from: u64 = 0
+    let to = s.len
+    let range: str = r.value("range").to_owned()
+    let has_range = false
+    if !range.is_empty() && range.starts_with("bytes=") {
+        let part = range[6..].clone()
+        let dash = text.find(part, "-") ?? part.len()
+        let start_str = text.trim(part[0..dash]).to_owned()
+        let end_str = if dash < part.len() { text.trim(part[dash + 1..]).to_owned() } else { "" }
+        if start_str.is_empty() && !end_str.is_empty() {
+            // Suffix range: `bytes=-N`
+            let suffix = parse_int(end_str)
+            if suffix == 0 || s.len == 0 {
+                a.status = 416
+                a.length = .Added
+                put_header(mut a, "Content-Range", "bytes */${s.len}")
+                apply_config_headers(mut a, c)
+                return a
+            }
+            from = if suffix >= s.len { 0 } else { s.len - suffix }
+            to = s.len
+            has_range = true
+        } else {
+            from = parse_int(start_str)
+            if from >= s.len {
+                a.status = 416
+                a.length = .Added
+                put_header(mut a, "Content-Range", "bytes */${s.len}")
+                apply_config_headers(mut a, c)
+                return a
+            }
+            let last = if end_str.is_empty() { s.len - 1 } else { parse_int(end_str) }
+            to = if last >= s.len { s.len } else { last + 1 }
+            if to <= from { to = s.len }
+            has_range = true
+        }
+        a.status = 206
+    }
+    let body: Vec<u8> = []
+    if r.method != "HEAD" {
+        if to - from > LARGE_FILE {
+            a.part = .Some(http.Part { path: full.clone(), from, len: to - from })
+        } else if has_range {
+            let chunk = try {
+                let fd = std.sys.Fs.open(full, .Read)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.read_exact_at(fd, from, to - from)?
+            }
+            let .Ok(bytes) = move chunk else { return not_found(c, cors) }
+            body = move bytes
+        } else {
+            let .Ok(bytes) = try std.sys.Fs.read(full) else { return not_found(c, cors) }
+            body = move bytes
+            to = body.len()
+        }
+    }
+    put_header(mut a, "Content-Length", "${to - from}")
+    put_header(mut a, "Content-Type", kind)
+    put_header(mut a, "Last-Modified", http.date_of(ms / 1000))
+    if !packed.is_empty() { put_header(mut a, "Content-Encoding", packed) }
+    put_header(mut a, "ETag", etag)
+    put_header(mut a, "Cache-Control", "no-cache")
+    if has_range {
+        put_header(mut a, "Content-Range", "bytes $from-${to - 1}/${s.len}")
+        put_header(mut a, "Accept-Ranges", "bytes")
+    }
+    apply_config_headers(mut a, c)
+    a.body = move body
+    a
+}
+
+priv fn not_found(c: PreviewConfig, cors: Vec<http.Header>) -> http.Answer {
+    let a = http.Answer { status: 404, headers: cors.clone(), body: std.bytes.of_str("Not Found\n") }
+    put_header(mut a, "Content-Type", "text/plain; charset=utf-8")
+    apply_config_headers(mut a, c)
+    a
+}
+
+priv fn accepts_html(r: http.Request) -> bool {
+    let accept = r.value("accept").to_owned()
+    if accept.is_empty() { return true }
+    accept.contains("text/html") || accept.contains("*/*")
+}
+
+/// Handles a single HTTP request for `vite preview`.
+pub fn handle_preview_request(c: PreviewConfig, r: http.Request) -> http.Answer needs { std.sys.Fs } {
+    let cors = cors_headers(c, r)
+    if r.method == "OPTIONS" && c.cors {
+        let a = http.Answer { status: 204, headers: cors.clone(), length: .Own }
+        put_header(mut a, "Access-Control-Allow-Methods", "GET,HEAD,PUT,PATCH,POST,DELETE")
+        let req_headers = r.value("access-control-request-headers").to_owned()
+        if !req_headers.is_empty() { put_header(mut a, "Access-Control-Allow-Headers", req_headers) }
+        put_header(mut a, "Content-Length", "0")
+        apply_config_headers(mut a, c)
+        return a
+    }
+    if r.method != "GET" && r.method != "HEAD" { return not_found(c, cors) }
+    let q_at = url.clean_len(r.target)
+    let raw_path = r.target[0..q_at].clone()
+    let query = r.target[q_at..].clone()
+    let decoded = url.decode(raw_path) catch { url.Bad { .. } => {
+        let a = http.Answer { status: 400, headers: cors.clone(), body: std.bytes.of_str("Bad Request\n") }
+        put_header(mut a, "Content-Type", "text/plain; charset=utf-8")
+        return a
+    } }
+    if decoded.contains("\0") { return not_found(c, cors) }
+    // Base path handling
+    let rel: str = decoded.clone()
+    if c.base != "/" {
+        let no_slash: view str = c.base[0..c.base.len() - 1]
+        if decoded == no_slash {
+            let a = http.Answer { status: 302, headers: cors.clone(), length: .Added }
+            put_header(mut a, "Location", "${c.base}$query")
+            apply_config_headers(mut a, c)
+            return a
+        }
+        if !decoded.starts_with(c.base) {
+            let msg = "The server is configured with a public base URL of ${c.base} - did you mean to visit ${c.base} instead?\n"
+            let a = http.Answer { status: 404, headers: cors.clone(), body: std.bytes.of_str(msg) }
+            put_header(mut a, "Content-Type", "text/plain; charset=utf-8")
+            apply_config_headers(mut a, c)
+            return a
+        }
+        rel = decoded[c.base.len() - 1..].clone()
+    }
+    let inside = if c.out_dir.ends_with("/") { c.out_dir.clone() } else { "${c.out_dir}/" }
+    let bare = if rel.ends_with("/") && rel.len() > 1 { rel[0..rel.len() - 1].clone() } else if rel == "/" { "" } else { rel.clone() }
+    let candidates: Vec<str> = []
+    if !bare.is_empty() {
+        candidates.push(bare.clone())
+        candidates.push("$bare.html")
+        candidates.push("$bare/index.html")
+    } else {
+        candidates.push("/index.html")
+    }
+    for cand in candidates {
+        let full = url.normalize("$inside/$cand")
+        if !full.starts_with(inside) { continue }
+        let s = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full))).ok() ?? { continue }
+        if s.kind == .File { return serve_file(c, r, cors, full, s) }
+    }
+    // SPA fallback to `outDir/index.html` when path has no file extension
+    let base_seg = url.base_name(bare)
+    if accepts_html(r) && !base_seg.contains(".") {
+        let fallback = url.normalize("${inside}index.html")
+        if fallback.starts_with(inside) {
+            if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(fallback))).ok() is .Some(s) && s.kind == .File {
+                return serve_file(c, r, cors, fallback, s)
+            }
+        }
+    }
+    not_found(c, cors)
+}
+
+/// Synchronous in-loop `http.Desk` for static preview responses.
+priv layer PreviewDesk(c: PreviewConfig): http.Desk needs { std.sys.Fs } {
+    let replies_buf: std.sync.Mutex<Vec<http.Reply>> = std.sync.Mutex.new([])
+
+    fn ask(move a: http.Ask) {
+        if a is .Request { conn, request } {
+            let ans = handle_preview_request(c, request)
+            replies_buf.with { mut list => list.push(http.Reply { conn, what: .Answer(ans.clone()) }) }
+        }
+    }
+    fn replies() -> Vec<http.Reply> {
+        replies_buf.with { mut list => std.mem.take(mut list) }
+    }
+    fn sockets(n: u64) { let _ = n }
+}
+
+priv fn preview_listen_config(c: PreviewConfig) -> conf.Config {
+    conf.Config {
+        root: c.root.clone(), base: c.base.clone(), raw_base: c.raw_base.clone(), mode: "production", node_env: "production"
+        config_file: "", public_dir: "", cache_dir: "", workspace: c.root.clone(), env: conf.Vars {}, env_prefixes: [], define: conf.Vars {}
+        host: c.host.clone(), port: c.port, strict_port: c.strict_port, cors: c.cors, cors_any: c.cors_any
+        all_hosts: false, allowed_hosts: [], headers: c.headers.clone(), proxy: [], overlay: false, aliases: []
+        fs_strict: true, fs_allow: [], inline_limit: 4096, package: "", token: "", forward_console: false
+        log_level: c.log_level, clear_screen: c.clear_screen, lock: false, cli_mode: .None, sources: [], seen: ""
+        out_dir: c.out_dir.clone(), react: "", tailwind: "", force: false, input: [], optimize_include: [], optimize_exclude: []
+        product: c.product.clone(), version: c.version.clone()
+    }
+}
+
+priv fn write_engine_log(line: str) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(path) = std.sys.Env.var("BLOOD_VITE_ENGINE_LOG") else { return }
+    let _ = try {
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str("$line\n"))?
+    }
+}
+
+/// Runs `vite preview` natively.
+pub fn run_preview(cli: conf.PreviewCli, cwd: str) -> PreviewEnd needs { tools.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } {
+    let c = load_preview(cli, cwd) catch { Fallback { why } => return .Fallback { why } }
+    let t = term.Term.new(c.log_level, c.clear_screen)
+    let listen_cfg = preview_listen_config(c)
+    let l = server.listen(listen_cfg, t) catch {
+        server.NoPort { message } => {
+            t.error(t.red("error when starting preview server:\n  Error: ${message.replace("\n", "\n  ")}"))
+            return .Exit(1)
+        }
+    }
+    let signals = std.sys.Signals.open([.Int, .Term]) catch {
+        e => {
+            for raw in l.raws { let _ = try std.sys.Net.close(std.os.from_raw(raw)) }
+            t.error(t.red("error when starting preview server:\n  Error: $e"))
+            return .Exit(1)
+        }
+    }
+    write_engine_log("{\"event\":\"preview\",\"engine\":\"native\",\"pid\":${std.sys.Process.pid()},\"port\":${l.port}}")
+    server.print_urls(l, listen_cfg, t)
+    let ran = try {
+        let poller = std.sys.Poll.open()?
+        provide { PreviewDesk(c) } {
+            let lp = http.Loop.new()
+            lp.run(mut poller, l.raws.view_of(), signals)?
+        }
+    }
+    for raw in l.raws { let _ = try std.sys.Net.close(std.os.from_raw(raw)) }
+    let _ = try std.sys.Signals.close(move signals)
+    match move ran {
+        .Ok(.Signal(s)) => if s == .Int { .Interrupted } else { .Exit(143) }
+        .Ok(.Stopped(_)) => .Exit(0)
+        .Err(e) => { t.error(t.red("$e")); .Exit(1) }
+    }
+}

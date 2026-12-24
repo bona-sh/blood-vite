@@ -1,0 +1,257 @@
+namespace build
+
+test "preview and build CLI parsing" {
+    let p = conf.read_command(["preview", "app", "--port", "4200", "--strict-port", "--host", "0.0.0.0", "--base=/sub/", "--outDir", "build-out", "--cors"])?
+    let .Preview(pc) = p else { assert false; return }
+    assert pc.root == "app" && pc.port == .Some(4200) && pc.strict_port == .Some(true) && pc.host == conf.Host.Name("0.0.0.0")
+    assert pc.base == .Some("/sub/") && pc.out_dir == .Some("build-out") && pc.cors == .Some(true)
+
+    let b = conf.read_command(["build", "app", "--outDir=out", "--assets-dir", "static", "--base", "/b/", "-m", "staging", "--minify=false", "--sourcemap=hidden", "--no-empty-out-dir"])?
+    let .Build(bc) = b else { assert false; return }
+    assert bc.root == "app" && bc.out_dir == .Some("out") && bc.assets_dir == .Some("static") && bc.base == .Some("/b/")
+    assert bc.mode == .Some("staging") && bc.minify == .Some(false) && bc.sourcemap == .Some("hidden") && bc.empty_out_dir == .Some(false)
+
+    // Unsupported flags decline quietly
+    for line in [
+        "preview --open"
+        "preview --https"
+        "build --watch"
+        "build -w"
+        "build --ssr src/entry-server.ts"
+        "build --minify terser"
+        "build --manifest"
+    ] {
+        assert (try conf.read_command(line.split(" "))) is .Err(d) && d.quiet
+    }
+}
+
+test "preview config defaults and fallbacks" {
+    provide { std.sys.Host, tools.Native } {
+        let dir = std.r#test.TempDir.with_prefix("bv-prev-cfg")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let pcli = conf.read_preview_cli(["preview"])?
+        let cfg = load_preview(pcli, root)?
+        assert cfg.port == 4173 && cfg.base == "/" && cfg.out_dir.ends_with("/dist")
+
+        std.sys.write_text("$root/vite.config.ts", "export default { base: '/app', build: { outDir: 'out' }, preview: { port: 4567, strictPort: true, headers: { 'X-Custom': 'ok' } } }\n")?
+        let cfg2 = load_preview(conf.read_preview_cli(["preview"])?, root)?
+        assert cfg2.port == 4567 && cfg2.strict_port && cfg2.base == "/app/" && cfg2.out_dir.ends_with("/out")
+        assert cfg2.headers.find("X-Custom") == .Some("ok")
+
+        // Proxy falls back cleanly
+        std.sys.write_text("$root/vite.config.ts", "export default { preview: { proxy: { '/api': 'http://localhost:3000' } } }\n")?
+        assert (try load_preview(conf.read_preview_cli(["preview"])?, root)).is_err()
+
+        // Dynamic function config falls back cleanly
+        std.sys.write_text("$root/vite.config.ts", "export default ({ command }) => ({ base: command === 'build' ? '/x/' : '/' })\n")?
+        assert (try load_preview(conf.read_preview_cli(["preview"])?, root)).is_err()
+    }
+}
+
+priv fn req(method: str, target: str, headers: Vec<http.Header> = []) -> http.Request {
+    http.Request { method: method.clone(), target: target.clone(), headers: headers.clone(), keep_alive: true, upgrade: false }
+}
+
+priv fn header_val(a: http.Answer, name: str) -> Option<str> {
+    let low = text.lower(name)
+    for h in a.headers { if text.lower(h.name) == low { return .Some(h.value.clone()) } }
+    .None
+}
+
+test "preview HTTP serving: ETag, 304, Range, CORS, headers, base, SPA fallback, traversal" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bv-prev-http")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let dist = "$root/dist"
+        std.sys.Fs.make_dir_all("$dist/assets")?
+        std.sys.write_text("$root/secret.txt", "top-secret")?
+        std.sys.write_text("$dist/index.html", "<!doctype html><h1>Hello Preview</h1>")?
+        std.sys.write_text("$dist/assets/app.js", "console.log('0123456789');")?
+
+        let headers = conf.Vars {}
+        headers.set("X-Frame-Options", "DENY")
+        let cfg = PreviewConfig {
+            root: root.clone(), out_dir: dist.clone(), base: "/", raw_base: "/", host: .Default, port: 4173
+            strict_port: false, cors: true, cors_any: false, headers, log_level: .Silent, clear_screen: false
+            product: "blood-vite", version: "8.4.501"
+        }
+
+        // Index + ETag + 304
+        let res = handle_preview_request(cfg, req("GET", "/"))
+        assert res.status == 200
+        assert header_val(res, "Content-Type") == .Some("text/html;charset=utf-8")
+        assert header_val(res, "X-Frame-Options") == .Some("DENY")
+        assert std.text.from_utf8_lossy(res.body.view_of()).contains("Hello Preview")
+        let .Some(etag) = header_val(res, "ETag") else { assert false; return }
+        let res304 = handle_preview_request(cfg, req("GET", "/", [http.Header { name: "if-none-match", value: etag }]))
+        assert res304.status == 304 && res304.body.is_empty()
+
+        // Range 206 + 416
+        let r206 = handle_preview_request(cfg, req("GET", "/assets/app.js", [http.Header { name: "range", value: "bytes=0-6" }]))
+        assert r206.status == 206
+        assert std.text.from_utf8_lossy(r206.body.view_of()) == "console"
+        assert header_val(r206, "Accept-Ranges") == .Some("bytes")
+        assert header_val(r206, "Content-Range") == .Some("bytes 0-6/26")
+
+        let r416 = handle_preview_request(cfg, req("GET", "/assets/app.js", [http.Header { name: "range", value: "bytes=999-" }]))
+        assert r416.status == 416
+
+        // CORS + OPTIONS preflight
+        let pre = handle_preview_request(cfg, req("OPTIONS", "/assets/app.js", [
+            http.Header { name: "origin", value: "http://localhost:3000" }
+            http.Header { name: "access-control-request-headers", value: "X-Test" }
+        ]))
+        assert pre.status == 204
+        assert header_val(pre, "Access-Control-Allow-Origin") == .Some("http://localhost:3000")
+        assert header_val(pre, "Access-Control-Allow-Headers") == .Some("X-Test")
+
+        // SPA fallback vs missing asset
+        let spa = handle_preview_request(cfg, req("GET", "/users/42", [http.Header { name: "accept", value: "text/html" }]))
+        assert spa.status == 200 && std.text.from_utf8_lossy(spa.body.view_of()).contains("Hello Preview")
+        let miss = handle_preview_request(cfg, req("GET", "/assets/missing.js"))
+        assert miss.status == 404
+
+        // Path traversal blocked
+        let trav = handle_preview_request(cfg, req("GET", "/../secret.txt"))
+        assert trav.status == 404
+
+        // Non-root base redirect & stripping
+        let cfg_base = cfg.clone()
+        cfg_base.base = "/app/"
+        cfg_base.raw_base = "/app"
+        let redir = handle_preview_request(cfg_base, req("GET", "/app?x=1"))
+        assert redir.status == 302 && header_val(redir, "Location") == .Some("/app/?x=1")
+        let outside = handle_preview_request(cfg_base, req("GET", "/other"))
+        assert outside.status == 404
+        let inside = handle_preview_request(cfg_base, req("GET", "/app/assets/app.js"))
+        assert inside.status == 200 && header_val(inside, "Content-Type") == .Some("text/javascript")
+    }
+}
+
+test "native build bundles TS, CSS, CSS Modules, JSON, assets, public/, env, define, aliases, base" {
+    provide { std.sys.Host, tools.Native, Hooks } {
+        let dir = std.r#test.TempDir.with_prefix("bv-native-build")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$root/src/lib")?
+        std.sys.Fs.make_dir_all("$root/public")?
+
+        std.sys.write_text("$root/package.json", "{\"name\":\"demo\",\"private\":true,\"type\":\"module\"}\n")?
+        std.sys.write_text("$root/.env.production", "VITE_API=https://api.example.com\nSECRET_KEY=hidden\n")?
+        std.sys.write_text("$root/public/favicon.svg", "<svg xmlns='http://www.w3.org/2000/svg'></svg>")?
+        std.sys.write_text("$root/vite.config.ts", """
+import path from "node:path";
+export default {
+  base: "/sub/",
+  define: { __APP_VER__: JSON.stringify("1.2.3") },
+  resolve: { alias: { "@": path.resolve(__dirname, "src") } },
+  build: { outDir: "dist-custom", assetsInlineLimit: 32 }
+};
+""")?
+        std.sys.write_text("$root/index.html", """
+<!doctype html>
+<html>
+  <head>
+    <title>%VITE_API%</title>
+    <link rel="icon" href="/favicon.svg" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
+""")?
+        std.sys.write_text("$root/src/reset.css", "html { box-sizing: border-box; }\n")?
+        std.sys.write_text("$root/src/style.css", "@import './reset.css';\nbody { margin: 0; color: #112233; }\n")?
+        std.sys.write_text("$root/src/btn.module.css", ".primary { background: #ff0000; padding: 8px; }\n")?
+        std.sys.write_text("$root/src/data.json", "{\"greeting\":\"hello\",\"count\":42}\n")?
+        std.sys.write_text("$root/src/small.svg", "<svg/>")?
+        std.sys.write_text("$root/src/big.svg", "<svg xmlns='http://www.w3.org/2000/svg'><rect width='100' height='100' fill='blue'/></svg>")?
+        std.sys.write_text("$root/src/lib/util.ts", "export function double(n: number): number { return n * 2; }\n")?
+        std.sys.write_text("$root/src/main.ts", """
+import "./style.css";
+import styles from "./btn.module.css";
+import data from "./data.json";
+import smallIcon from "./small.svg";
+import bigIcon from "./big.svg";
+import pubIcon from "/favicon.svg";
+import { double } from "@/lib/util";
+
+declare const __APP_VER__: string;
+const out = {
+  env: process.env.NODE_ENV,
+  mode: import.meta.env.MODE,
+  prod: import.meta.env.PROD,
+  api: import.meta.env.VITE_API,
+  ver: __APP_VER__,
+  cls: styles.primary,
+  msg: data.greeting,
+  n: double(data.count),
+  smallIcon,
+  bigIcon,
+  pubIcon,
+};
+console.log(out);
+""")?
+
+        let cli = conf.read_build_cli(["build", "--logLevel", "silent"])?
+        let end = run_build(cli, root, std.sys.Clock.now())
+        assert end is .Ok
+
+        let out_dir = "$root/dist-custom"
+        let html = std.sys.Fs.read_text("$out_dir/index.html")?
+        assert html.contains("<title>https://api.example.com</title>")
+        assert html.contains("href=\"/sub/favicon.svg\"")
+        assert html.contains("<script type=\"module\" crossorigin src=\"/sub/assets/index-")
+        assert html.contains("<link rel=\"stylesheet\" crossorigin href=\"/sub/assets/index-")
+        assert !html.contains("/src/main.ts")
+        assert conf.is_file("$out_dir/favicon.svg")
+
+        // Find emitted JS, CSS, and big.svg asset
+        let assets = std.sys.Fs.list("$out_dir/assets")?
+        let js_code: str = ""
+        let css_code: str = ""
+        let big_svg_found = false
+        for e in assets {
+            if e.name.ends_with(".js") { js_code = std.sys.Fs.read_text("$out_dir/assets/${e.name}")? }
+            if e.name.ends_with(".css") { css_code = std.sys.Fs.read_text("$out_dir/assets/${e.name}")? }
+            if e.name.starts_with("big-") && e.name.ends_with(".svg") { big_svg_found = true }
+        }
+        assert big_svg_found
+        assert js_code.contains("https://api.example.com")
+        assert js_code.contains("1.2.3")
+        assert js_code.contains("hello")
+        assert js_code.contains("data:image/svg+xml;base64,")
+        assert js_code.contains("/sub/assets/big-")
+        assert js_code.contains("/sub/favicon.svg")
+        assert js_code.contains("_primary_")
+        assert !js_code.contains("SECRET_KEY")
+
+        assert css_code.contains("box-sizing:border-box")
+        assert css_code.contains("margin:0")
+        assert css_code.contains("_primary_")
+    }
+}
+
+test "native build falls back cleanly on unsupported features" {
+    provide { std.sys.Host, tools.Native, Hooks } {
+        let dir = std.r#test.TempDir.with_prefix("bv-build-fb")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.write_text("$root/index.html", "<!doctype html><script type=\"module\" src=\"/main.ts\"></script>")?
+
+        // Unsupported SCSS import
+        std.sys.write_text("$root/style.scss", "$$c: red; body { color: $$c; }\n")?
+        std.sys.write_text("$root/main.ts", "import './style.scss'; console.log(1);\n")?
+        let end1 = run_build(conf.read_build_cli(["build", "--logLevel", "silent"])?, root, std.sys.Clock.now())
+        assert end1 is .Fallback { .. }
+
+        // Unsupported build.lib config
+        std.sys.write_text("$root/main.ts", "export const x = 1;\n")?
+        std.sys.write_text("$root/vite.config.ts", "export default { build: { lib: { entry: 'main.ts' } } }\n")?
+        let end2 = run_build(conf.read_build_cli(["build", "--logLevel", "silent"])?, root, std.sys.Clock.now())
+        assert end2 is .Fallback { .. }
+    }
+}
