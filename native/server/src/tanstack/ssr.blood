@@ -1,0 +1,339 @@
+/// Persistent on-demand Node SSR & Server-Function RPC worker for TanStack Start, plus native
+/// client virtual modules and `/@tanstack-start/styles.css` dev stylesheet aggregation.
+///
+/// Blood owns the HTTP port and serves all static assets, CSS, client JS/TS/TSX/HMR,
+/// `/@vite/client`, `/@react-refresh`, and pre-bundled deps natively. Only SSR HTML rendering,
+/// API server routes, and `/_serverFn/*` RPC execution are delegated over stdin/stdout NDJSON to
+/// `tanstack-ssr-worker.mjs` (which binds zero listening TCP ports and exits on stdin EOF).
+namespace tanstack
+
+pub const DEV_CLIENT_ENTRY: str = "virtual:tanstack-start-dev-client-entry"
+pub const DEV_CLIENT_ENTRY_VIRTUAL: str = "\0virtual:tanstack-start-dev-client-entry"
+pub const PLUGIN_ADAPTERS: str = "#tanstack-start-plugin-adapters"
+pub const PLUGIN_ADAPTERS_VIRTUAL: str = "\0tanstack-start-plugin-adapters"
+pub const CLIENT_ENTRY: str = "virtual:tanstack-start-client-entry"
+pub const SERVER_ENTRY: str = "virtual:tanstack-start-server-entry"
+pub const START_ENTRY: str = "#tanstack-start-entry"
+pub const ROUTER_ENTRY: str = "#tanstack-router-entry"
+pub const DEV_STYLES_PATH: str = "/@tanstack-start/styles.css"
+
+pub struct SsrError {
+    message: str
+}
+
+pub struct SsrReply {
+    status: u64
+    headers: Vec<http.Header>
+    body: Vec<u8>
+}
+
+pub shareable service SsrWorker default SsrOff {
+    fn fetch(c: conf.Config, method: str, url: str, headers: Vec<http.Header>, body: Vec<u8>, gen: u64) -> SsrReply fails { SsrError }
+}
+
+priv linear struct SsrSlot {
+    children: Vec<std.sys.IoChild>
+    next_id: u64
+    pending: std.bytes.Bytes
+}
+
+priv fn shutdown_ssr_slot(move s: SsrSlot) needs { std.sys.Process } {
+    let SsrSlot { children, next_id: _, pending: _ } = move s
+    Vec.drain_with(move children) { move child => {
+        let c = move child
+        c.close_stdin()
+        let _ = try c.wait_within(500000000)
+        c.abort()
+    } }
+}
+
+priv fn close_ssr_slot(move slot: std.sync.Shared<std.sync.Mutex<SsrSlot>>) needs { std.sys.Process } {
+    std.sync.Shared.release_mutex_with(move slot) { move s => shutdown_ssr_slot(move s) }
+}
+
+/// Resolves the `node` executable and `tanstack-ssr-worker.mjs` path once before spawning worker threads.
+pub fn resolve_ssr_worker(c: conf.Config) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
+    let node = std.sys.Env.var("BLOOD_VITE_NODE") ?? "node"
+    let script = if std.sys.Env.var("BLOOD_VITE_TANSTACK_SSR_WORKER") is .Some(p) && !p.is_empty() && conf.is_file(p) {
+        p
+    } else if conf.is_file("${c.package}/blood/tanstack-ssr-worker.mjs") {
+        "${c.package}/blood/tanstack-ssr-worker.mjs"
+    } else {
+        ""
+    }
+    (node, script)
+}
+
+pub layer SsrLive(node: str, script: str): SsrWorker needs { std.sys.Process } {
+    let slot: std.sync.Shared<std.sync.Mutex<SsrSlot>> = std.sync.Shared.new_mutex<SsrSlot>(SsrSlot {
+        children: Vec.new_linear<std.sys.IoChild>()
+        next_id: 1
+        pending: std.bytes.Bytes.new()
+    })
+    defer close_ssr_slot(move slot)
+
+    fn fetch(c: conf.Config, method: str, url: str, headers: Vec<http.Header>, body: Vec<u8>, gen: u64) -> SsrReply fails { SsrError } {
+        std.sync.Shared.with_mutex(slot) { mut s => run_ssr_fetch(mut s, node, script, c, method, url, headers, body, gen)? }
+    }
+}
+
+pub layer SsrOff: SsrWorker {
+    fn fetch(_c: conf.Config, _method: str, _url: str, _headers: Vec<http.Header>, _body: Vec<u8>, _gen: u64) -> SsrReply fails { SsrError } {
+        fail SsrError { message: "TanStack Start SSR worker is not available" }
+    }
+}
+
+priv fn spawn_ssr_worker(node: str, script: str, c: conf.Config) -> std.sys.IoChild needs { std.sys.Process } fails { SsrError } {
+    if script.is_empty() {
+        fail SsrError { message: "TanStack Start SSR worker script (blood/tanstack-ssr-worker.mjs) was not found" }
+    }
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = [node.clone(), script.clone()]
+    cmd.cwd = c.root.clone()
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+        detached: false
+    }
+    std.sys.spawn_io(cmd, opts) catch { e =>
+        fail SsrError { message: "Failed to start TanStack Start SSR worker: $e" }
+    }
+}
+
+priv fn encode_ssr_request(id: u64, c: conf.Config, method: str, req_url: str, headers: Vec<http.Header>, body: Vec<u8>, gen: u64) -> str {
+    let body_b64 = if body.is_empty() { "" } else { std.enc.base64_str(body.view_of(), .Standard) }
+    let out = std.bytes.Bytes.with_capacity(body_b64.len() + 512)
+    out.push_str("{\"id\":$id,\"cmd\":\"fetch\",\"gen\":$gen,\"root\":")
+    text.push_quoted(mut out, c.root)
+    out.push_str(",\"tanstackDir\":")
+    text.push_quoted(mut out, c.tanstack_start)
+    out.push_str(",\"packageDir\":")
+    text.push_quoted(mut out, c.package)
+    out.push_str(",\"base\":")
+    text.push_quoted(mut out, c.base)
+    out.push_str(",\"method\":")
+    text.push_quoted(mut out, method)
+    out.push_str(",\"url\":")
+    text.push_quoted(mut out, req_url)
+    out.push_str(",\"headers\":[")
+    for i in 0..headers.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_byte('[')
+        text.push_quoted(mut out, headers[i].name)
+        out.push_byte(',')
+        text.push_quoted(mut out, headers[i].value)
+        out.push_byte(']')
+    }
+    out.push_str("],\"bodyBase64\":")
+    text.push_quoted(mut out, body_b64)
+    out.push_str("}\n")
+    text.of(move out)
+}
+
+priv fn read_ssr_line(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes) -> Option<str> {
+    let timeout_ns: u64 = 60000000000
+    loop {
+        let view = pending.view_of()
+        let nl: Option<u64> = .None
+        for i in 0..view.len() {
+            if view[i] == '\n' { nl = .Some(i); break }
+        }
+        if nl is .Some(at) {
+            let line = std.text.from_utf8_lossy(view[0..at])
+            let rest = std.bytes.Bytes.with_capacity(view.len() - at - 1)
+            if at + 1 < view.len() { rest.push_bytes(view[at + 1..view.len()]) }
+            pending = move rest
+            return .Some(line)
+        }
+        let got = child.read_stdout_within(mut pending, timeout_ns) catch { std.sys.IoError { .. } => return .None }
+        if got == 0 { return .None }
+    }
+}
+
+priv fn parse_ssr_reply(line: str) -> SsrReply fails { SsrError } {
+    let v = std.json.Value.parse(line) catch { _ =>
+        fail SsrError { message: "Invalid JSON from TanStack Start SSR worker" }
+    }
+    let ok = if v.get_view("ok") is .Some(x) { x.as_bool() ?? false } else { false }
+    if !ok {
+        let msg = if v.get_view("message") is .Some(x) { x.as_str() ?? "TanStack Start SSR error" } else { "TanStack Start SSR error" }
+        fail SsrError { message: msg }
+    }
+    let status = if v.get_view("status") is .Some(x) { x.as_u64() ?? 500 } else { 500 }
+    let headers: Vec<http.Header> = []
+    if v.get_view("headers") is .Some(arr) {
+        for i in 0..arr.len() {
+            if arr.at_view(i) is .Some(pair) && pair.len() >= 2 {
+                if pair.at_view(0) is .Some(k) && pair.at_view(1) is .Some(val) {
+                    if k.as_str() is .Some(ks) && val.as_str() is .Some(vs) {
+                        headers.push(http.Header { name: ks, value: vs })
+                    }
+                }
+            }
+        }
+    }
+    let body: Vec<u8> = if v.get_view("bodyBase64") is .Some(x) && x.as_str() is .Some(b64) && !b64.is_empty() {
+        std.enc.base64_decode_vec(std.bytes.of_str(b64).view_of(), .Standard) catch {
+            std.Malformed { .. } => fail SsrError { message: "Invalid base64 response body from TanStack Start SSR worker" }
+        }
+    } else { [] }
+    SsrReply { status, headers, body }
+}
+
+priv fn run_ssr_fetch(mut slot: SsrSlot, node: str, script: str, c: conf.Config, method: str, req_url: str, headers: Vec<http.Header>, body: Vec<u8>, gen: u64) -> SsrReply needs { std.sys.Process } fails { SsrError } {
+    for attempt in 0..2 {
+        let child = if !Vec.is_empty_linear(slot.children) {
+            Vec.pop_linear(mut slot.children) catch { _ => spawn_ssr_worker(node, script, c)? }
+        } else {
+            slot.pending.clear()
+            spawn_ssr_worker(node, script, c)?
+        }
+        let id = slot.next_id
+        slot.next_id += 1
+        let req = encode_ssr_request(id, c, method, req_url, headers, body, gen)
+        let write_ok = (try child.write_all(std.bytes.of_str(req))).is_ok()
+        let line_opt: Option<str> = if write_ok { read_ssr_line(mut child, mut slot.pending) } else { .None }
+        if line_opt is .Some(line) {
+            Vec.push_linear(mut slot.children, move child)
+            return parse_ssr_reply(line)?
+        }
+        child.abort()
+        slot.pending.clear()
+        if attempt == 1 {
+            fail SsrError { message: "TanStack Start SSR worker exited unexpectedly" }
+        }
+    }
+    fail SsrError { message: "TanStack Start SSR worker failed" }
+}
+
+// ---------------------------------------------------------------------------
+// Entry resolution & client virtual modules
+// ---------------------------------------------------------------------------
+
+priv fn find_src_entry(root: str, stem: str) -> Option<str> needs { std.sys.Fs } {
+    for ext in [".tsx", ".ts", ".jsx", ".js", ".mts", ".mjs"] {
+        let p = "$root/src/$stem$ext"
+        if conf.is_file(p) { return .Some(p) }
+    }
+    .None
+}
+
+pub fn client_entry_path(c: conf.Config) -> str needs { std.sys.Fs } {
+    find_src_entry(c.root, "client") ?? "${c.tanstack_start}/dist/plugin/default-entry/client.tsx"
+}
+
+pub fn server_entry_path(c: conf.Config) -> str needs { std.sys.Fs } {
+    find_src_entry(c.root, "server") ?? "${c.tanstack_start}/dist/plugin/default-entry/server.ts"
+}
+
+pub fn start_entry_path(c: conf.Config) -> str needs { std.sys.Fs } {
+    find_src_entry(c.root, "start") ?? "${c.tanstack_start}/dist/plugin/default-entry/start.ts"
+}
+
+pub fn router_entry_path(c: conf.Config) -> str needs { std.sys.Fs } {
+    find_src_entry(c.root, "router") ?? "${c.root}/src/router.tsx"
+}
+
+/// Virtual module code for `virtual:tanstack-start-dev-client-entry`:
+/// installs React Fast Refresh preamble (when `@vitejs/plugin-react` is active) before dynamically
+/// importing the TanStack Start client entry.
+pub fn dev_client_entry_code(c: conf.Config) -> str needs { std.sys.Fs } {
+    let entry = client_entry_path(c)
+    let entry_spec = text.quote(entry)
+    if !c.react.is_empty() {
+        return "import { injectIntoGlobalHook } from \"/@react-refresh\";\ninjectIntoGlobalHook(window);\nwindow.$$RefreshReg$$ = () => {};\nwindow.$$RefreshSig$$ = () => (type) => type;\nwindow.__vite_plugin_react_preamble_installed__ = true;\nawait import($entry_spec);\n"
+    }
+    "await import($entry_spec);\n"
+}
+
+pub fn plugin_adapters_code() -> str {
+    "export const pluginSerializationAdapters = [];\nexport const hasPluginAdapters = false;\n"
+}
+
+// ---------------------------------------------------------------------------
+// Native `/@tanstack-start/styles.css` dev SSR stylesheet collection
+// ---------------------------------------------------------------------------
+
+priv fn parse_routes_query(target: str) -> Vec<str> {
+    let .Some(q) = text.find(target, "?") else { return [] }
+    let query: str = target[q + 1..].clone()
+    for part in query.split("&") {
+        if part.starts_with("routes=") {
+            let raw: str = part[7..].clone()
+            let decoded = url.decode_component(raw) catch { url.Bad { .. } => raw }
+            let out: Vec<str> = []
+            for r in decoded.split(",") {
+                if !r.is_empty() { out.push(r.clone()) }
+            }
+            return out
+        }
+    }
+    []
+}
+
+priv fn collect_css_files_from(site: state.Site, file: str, mut visited: Set<str>, mut css_files: Vec<str>, depth: u64) needs { tools.Native, std.sys.Fs } {
+    if depth > 16 || !visited.insert(file.clone()) { return }
+    if url.in_node_modules(file) { return }
+    let source = (try std.sys.Fs.read_text(file)).ok() ?? { return }
+    let lang = if file.ends_with(".tsx") { tools.Lang.Tsx }
+        else if file.ends_with(".ts") || file.ends_with(".mts") { tools.Lang.Ts }
+        else if file.ends_with(".jsx") { tools.Lang.Jsx }
+        else { tools.Lang.Js }
+    let m = site.transformer.module(file, source, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang }) catch { tools.Failed { .. } => return }
+    for n in 0..m.records.imports_len() {
+        let imp = m.records.import_at(n)
+        if imp.kind == .Meta || imp.type_only || imp.glob || !imp.specifier.is_there() { continue }
+        let spec = m.records.text(imp.specifier).to_owned()
+        if url.is_external(spec) || url.is_data(spec) || spec.is_empty() { continue }
+        if url.has_word(spec, "url") || url.has_word(spec, "inline") || url.has_word(spec, "raw") { continue }
+        let wanted = resolve.alias(site.config, spec) ?? spec.clone()
+        let got = (try site.resolver.resolve(wanted, file, tools.Ask { kind: .Import, scan: true })).ok() ?? .None
+        let .Some(r) = got else { continue }
+        let resolved = url.clean(r.id).to_owned()
+        if !resolved.starts_with("/") { continue }
+        if url.is_css(resolved) {
+            if !css_files.contains(resolved) { css_files.push(resolved) }
+        } else if !url.in_node_modules(resolved) && url.is_js(resolved) {
+            collect_css_files_from(site, resolved, mut visited, mut css_files, depth + 1)
+        }
+    }
+}
+
+/// Collects and compiles CSS imported by the matched routes in `target` (`/@tanstack-start/styles.css?routes=...`).
+pub fn dev_styles_css(site: state.Site, target: str) -> str needs { tailwind.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let route_ids = parse_routes_query(target)
+    if route_ids.is_empty() { return "" }
+    let rmap = route_file_map(site.config.root)
+    let visited: Set<str> = Set.new()
+    let css_files: Vec<str> = []
+    for rid in route_ids {
+        if rmap.lookup(rid) is .Some(route_file) {
+            collect_css_files_from(site, route_file, mut visited, mut css_files, 0)
+        }
+    }
+    if css_files.is_empty() { return "" }
+    let out = std.bytes.Bytes.with_capacity(2048)
+    for cf in css_files {
+        let raw = (try std.sys.Fs.read_text(cf)).ok() ?? { continue }
+        let files: Vec<graph.Stamp> = []
+        let compiled_css = if !site.config.tailwind.is_empty() {
+            let tw = (try tailwind.transform(site, cf, raw, mut files)).ok()
+            if tw is .Some(.Compiled { code, .. }) { code }
+            else {
+                let c = (try css.compile(site, cf, raw, mut files)).ok()
+                if c is .Some(res) { res.code } else { raw }
+            }
+        } else {
+            let c = (try css.compile(site, cf, raw, mut files)).ok()
+            if c is .Some(res) { res.code } else { raw }
+        }
+        let label = resolve.module_url(site.config, cf)
+        out.push_str("\n/* $label */\n")
+        out.push_str(compiled_css)
+        out.push_byte('\n')
+    }
+    text.of(move out)
+}

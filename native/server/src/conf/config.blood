@@ -96,6 +96,8 @@ pub struct Config {
     tailwind: str = ""
     /// The resolved folder of `vite-tsconfig-paths`, when the project has the plugin.
     tsconfig_paths_plugin: str = ""
+    /// The resolved folder of `@tanstack/react-start`, when the project has the plugin.
+    tanstack_start: str = ""
     /// Bundle the dependencies again
     force: bool
     /// `input` or `build.rolldownOptions.input`: full paths. Empty for all pages.
@@ -114,7 +116,7 @@ pub fn Config.to_json(c: Config) -> str {
     let out: str = "{"
     for (name, value) in [
         ("root", c.root.clone()), ("base", c.base.clone()), ("mode", c.mode.clone()), ("nodeEnv", c.node_env.clone()), ("configFile", c.config_file.clone())
-        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("tailwind", c.tailwind.clone()), ("tsconfigPathsPlugin", c.tsconfig_paths_plugin.clone())
+        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("tailwind", c.tailwind.clone()), ("tsconfigPathsPlugin", c.tsconfig_paths_plugin.clone()), ("tanstackStart", c.tanstack_start.clone())
     ] { out.push("${text.quote(name)}:${text.quote(value)},") }
     for (name, value) in [
         ("strictPort", c.strict_port), ("cors", c.cors), ("allHosts", c.all_hosts), ("overlay", c.overlay), ("tsconfigPaths", c.tsconfig_paths), ("fsStrict", c.fs_strict)
@@ -613,6 +615,9 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     c.raw_base = move raw_base
     c.base = move full_base
     c.root = std.sys.Fs.resolve(root) catch { _ => fail Decline { why: "the folder `$root`" } }
+    if !c.tanstack_start.is_empty() {
+        apply_tanstack_defaults(mut c)
+    }
     if !is_dir(c.root) { fail Decline { why: "the folder `$root` is not there" } }
     // Vite says something about a path with these.
     if c.root.contains("#") || c.root.contains("?") || c.root.contains("%") || c.root.contains("\\") { fail Decline { why: "the folder of the project has `#`, `?`, `%` or `\\` in its name" } }
@@ -787,6 +792,65 @@ priv fn tsconfig_paths_dir(config: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+/// `@tanstack/react-start` as the config file gets it, when installed with its core runtime packages.
+priv fn tanstack_start_dir(config: str) -> Option<str> needs { std.sys.Fs } {
+    let dir: str = url.dir(config).to_owned()
+    loop {
+        let here = "$dir/node_modules/@tanstack/react-start"
+        if is_dir(here) {
+            let real = (try std.sys.Fs.resolve(here)).ok() ?? { return .None }
+            let manifest = read_json("$real/package.json") ?? { return .None }
+            if manifest.get_view("name") is .Some(n) && n.as_str() != .Some("@tanstack/react-start") { return .None }
+            if !has_node_package(dir, "@tanstack/react-router") && !has_node_package(real, "@tanstack/react-router") { return .None }
+            return .Some(real)
+        }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+priv fn push_unique(mut list: Vec<str>, item: str) {
+    if !list.contains(item) { list.push(item.clone()) }
+}
+
+priv fn set_define_if_missing(mut d: Vars, key: str, val: str) {
+    if d.find(key).is_none() { d.set(key, val) }
+}
+
+priv fn apply_tanstack_defaults(mut c: Config) {
+    let base_no_trailing: str = if c.base == "/" { "" } else { c.base[0..c.base.len() - 1].clone() }
+    let fn_base = "$base_no_trailing/_serverFn/"
+    for (k, v) in [
+        ("TSS_SERVER_FN_BASE", text.quote(fn_base))
+        ("TSS_ROUTER_BASEPATH", text.quote(base_no_trailing))
+        ("TSS_SHELL", "\"false\"")
+        ("TSS_DEV_SERVER", "\"true\"")
+        ("TSS_DEV_SSR_STYLES_ENABLED", "\"true\"")
+        ("TSS_DEV_SSR_STYLES_BASEPATH", text.quote(c.base))
+        ("TSS_INLINE_CSS_ENABLED", "\"false\"")
+        ("TSS_DISABLE_CSRF_MIDDLEWARE_WARNING", "\"false\"")
+    ] {
+        set_define_if_missing(mut c.define, "process.env.$k", v)
+        set_define_if_missing(mut c.define, "import.meta.env.$k", v)
+    }
+    for ex in [
+        "@tanstack/react-start"
+        "@tanstack/react-router"
+        "@tanstack/react-router-devtools"
+        "@tanstack/start-static-server-functions"
+        "@tanstack/react-start-client"
+        "@tanstack/start-client-core"
+        "@tanstack/start-fn-stubs"
+        "@tanstack/start-storage-context"
+        "@tanstack/router-core"
+    ] {
+        push_unique(mut c.optimize_exclude, ex)
+    }
+    for inc in ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime", "@tanstack/react-store"] {
+        push_unique(mut c.optimize_include, inc)
+    }
+}
+
 priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails { Decline } {
     match v {
         .List(list) => for one in list { f.plugins(one, mut c)? }
@@ -813,6 +877,13 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
                     fail f.no("the plugin `$package` with options")
                 }
                 c.tsconfig_paths_plugin = tsconfig_paths_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
+            } else if package == "@tanstack/react-start/plugin/vite" {
+                if !c.tanstack_start.is_empty() { fail f.no("the plugin `$package` twice") }
+                for o in options {
+                    if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
+                    fail f.no("the plugin `$package` with options")
+                }
+                c.tanstack_start = tanstack_start_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
             } else {
                 fail f.no("the plugin `$package`")
             }

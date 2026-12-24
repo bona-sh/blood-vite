@@ -112,7 +112,7 @@ priv fn moving(r: http.Request) -> http.Answer {
 }
 
 /// Does everything that there is to do, until the server ends.
-pub fn work(site: state.Site) needs { tailwind.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+pub fn work(site: state.Site) needs { tailwind.Worker, tanstack.SsrWorker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } {
     while state.State.next() is .Some(job) {
         match move job {
             .Http { conn, request } => {
@@ -189,7 +189,7 @@ priv fn strip_base(u: str, raw_base: str, with_slash: str) -> str {
 }
 
 /// The answer to a request, or nothing when it is parked.
-priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answer> needs { tailwind.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { state.Unsupported } {
+priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answer> needs { tailwind.Worker, tanstack.SsrWorker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { state.Unsupported } {
     let c = site.config
     if r.target.contains("#") { return .Some(http.Answer { status: 400, length: .Chunked }) }
     let vary: Vec<http.Header> = []
@@ -259,6 +259,26 @@ priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answ
         return .Some(http.Answer { status: 500, headers: move vary, body: std.bytes.of_str("launch-editor-middleware: required query param \"file\" is missing.") })
     }
     if r.is("accept", "text/x-vite-ping") { return .Some(http.Answer { status: 204, headers: move vary, length: .Own }) }
+    // TanStack Start native dev styles, server-only file protection, and `/_serverFn/*` RPC dispatch.
+    if !c.tanstack_start.is_empty() {
+        let clean_target: str = url.clean(target).to_owned()
+        if clean_target == tanstack.DEV_STYLES_PATH {
+            let css_text = tanstack.dev_styles_css(site, target)
+            let a = http.Answer { status: 200, headers: move vary, body: if r.method == "HEAD" { [] } else { std.bytes.of_str(css_text) } }
+            put(mut a, "Content-Type", "text/css")
+            put(mut a, "Cache-Control", "no-store")
+            put_all(mut a, site.config.headers)
+            return .Some(move a)
+        }
+        if tanstack.is_server_only_file(clean_target) {
+            let a = http.Answer { status: 403, headers: move vary, body: std.bytes.of_str("Server-only module cannot be loaded in the browser.") }
+            put(mut a, "Content-Type", "text/plain")
+            return .Some(move a)
+        }
+        if clean_target.starts_with("/_serverFn/") {
+            return .Some(tanstack_ssr(site, r, target, vary))
+        }
+    }
     // `public/`
     if !url.is_import(target) && !url.is_internal(target) && !url.has_word(target, "url") {
         let name: str = url.clean(target).to_owned()
@@ -277,6 +297,9 @@ priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answ
         }
     }
     try { if from_disk(site, r, target, vary)? is .Some(a) { return .Some(move a) } } catch { Denied { path } => return .Some(restricted(site, vary, path)) }
+    if !c.tanstack_start.is_empty() {
+        return .Some(tanstack_ssr(site, r, target, vary))
+    }
     let path = if is_get { page_of(site, r, target) } else { target.clone() }
     let bare: str = url.clean(path).to_owned()
     if bare.ends_with(".html") && dest != "script" {
@@ -326,7 +349,8 @@ priv fn transformed(site: state.Site, conn: u64, r: http.Request, target: str, v
         }
     }
     warn_public(site, u)
-    if !(dest == "script" || url.is_js(u) || url.is_import(u) || url.is_css(u) || url.is_html_proxy(u)) { return .Next }
+    let is_tanstack_virtual = !site.config.tanstack_start.is_empty() && u.starts_with("/@id/")
+    if !(dest == "script" || is_tanstack_virtual || url.is_js(u) || url.is_import(u) || url.is_css(u) || url.is_html_proxy(u)) { return .Next }
     if url.is_import(u) { u = url.without(u, "import") }
     u = url.unwrap_id(u)
     if url.is_css(u) && r.value("accept").contains("text/css") && !url.is_direct(u) { u = url.inject(u, "direct") }
@@ -453,4 +477,38 @@ priv fn page(site: state.Site, r: http.Request, vary: Vec<http.Header>, path: st
     let a = send(site, r, vary, made.html, "text/html", text.etag(std.bytes.of_str(made.html)), "no-cache")
     a.is_page = is_document(r.value("sec-fetch-dest").to_owned())
     .Some(move a)
+}
+
+/// Delegates SSR HTML documents, API routes, and `/_serverFn/*` RPC calls to the persistent
+/// stdin/stdout TanStack Start SSR worker while Blood keeps ownership of the HTTP port.
+priv fn tanstack_ssr(site: state.Site, r: http.Request, target: str, vary: Vec<http.Header>) -> http.Answer needs { tanstack.SsrWorker, state.State, std.sys.Stdio } {
+    let host_hdr: str = r.value("host").to_owned()
+    let authority = if host_hdr.is_empty() { site.port_name() } else { host_hdr }
+    let full_url = "http://$authority$target"
+    let gen = state.State.tanstack_gen()
+    let reply = tanstack.SsrWorker.fetch(site.config, r.method, full_url, r.headers, r.body, gen) catch {
+        tanstack.SsrError { message } => {
+            site.term.error("[tanstack-start] SSR error: $message")
+            let a = http.Answer { status: 500, headers: vary.clone(), body: std.bytes.of_str("TanStack Start SSR error: $message") }
+            put(mut a, "Content-Type", "text/plain; charset=utf-8")
+            return a
+        }
+    }
+    let a = http.Answer {
+        status: reply.status
+        headers: vary.clone()
+        body: if r.method == "HEAD" { [] } else { reply.body }
+    }
+    for h in reply.headers {
+        let low = text.lower(h.name)
+        if low == "content-length" || low == "transfer-encoding" || low == "connection" || low == "keep-alive" || low == "date" { continue }
+        if low == "set-cookie" {
+            a.with(h.name, h.value)
+        } else {
+            put(mut a, h.name, h.value)
+        }
+    }
+    put_all(mut a, site.config.headers)
+    if is_document(r.value("sec-fetch-dest").to_owned()) { a.is_page = true }
+    a
 }

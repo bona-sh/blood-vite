@@ -71,6 +71,14 @@ pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Imp
         if spec == react.RUNTIME { return .Some(spec.clone()) }
         if spec == react.PREAMBLE || spec == "\0${react.PREAMBLE}" { return .Some("\0${react.PREAMBLE}") }
     }
+    if !c.tanstack_start.is_empty() {
+        if spec == tanstack.DEV_CLIENT_ENTRY || spec == tanstack.DEV_CLIENT_ENTRY_VIRTUAL { return .Some(tanstack.DEV_CLIENT_ENTRY_VIRTUAL) }
+        if spec == tanstack.PLUGIN_ADAPTERS || spec == tanstack.PLUGIN_ADAPTERS_VIRTUAL { return .Some(tanstack.PLUGIN_ADAPTERS_VIRTUAL) }
+        if spec == tanstack.CLIENT_ENTRY { return .Some(tanstack.client_entry_path(c)) }
+        if spec == tanstack.SERVER_ENTRY { return .Some(tanstack.server_entry_path(c)) }
+        if spec == tanstack.START_ENTRY { return .Some(tanstack.start_entry_path(c)) }
+        if spec == tanstack.ROUTER_ENTRY { return .Some(tanstack.router_entry_path(c)) }
+    }
     let aliased = alias(c, spec)
     let own = spec == "@vite/client" || spec == "@vite/env"
     // `vite:pre-alias`
@@ -106,7 +114,8 @@ pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Imp
     let is_js = deps.is_optimizable(id)
     let from_package = url.in_node_modules(id)
     let client = c.client()
-    if from_package && bare && is_js && !url.in_node_modules(importer) && !deps.is_special(id) && !is_excluded(c, wanted) {
+    let from_excluded_tanstack = !c.tanstack_start.is_empty() && importer.contains("/node_modules/@tanstack/")
+    if from_package && bare && is_js && (!url.in_node_modules(importer) || from_excluded_tanstack) && !deps.is_special(id) && !is_excluded(c, wanted) {
         return .Some(id_of(state.State.need(wanted, id, std.sys.Clock.now())))
     }
     if from_package && aliased.is_some() && is_bare(spec) && !own && !importer.is_empty() && deps.is_optimizable(url.clean(id).to_owned()) && !is_excluded(c, spec) {

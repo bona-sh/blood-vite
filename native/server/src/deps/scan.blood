@@ -220,7 +220,9 @@ priv fn Scan.look_at(mut s: Scan, spec: str, importer: str, kind: tools.Asked) n
 priv fn Scan.look_in(mut s: Scan, name: str, code: str, records: tools.Records) {
     let _ = records
     let file = url.base_name(url.clean(name)).to_owned()
-    if code.contains("sourceMappingURL=") { s.strange = "a source map in $file" }
+    if code.contains("sourceMappingURL=") && (s.site.config.tanstack_start.is_empty() || !url.in_node_modules(name)) {
+        s.strange = "a source map in $file"
+    }
 }
 
 /// Follows the imports of the pages as `scan` does, but not for longer than `ns` (and at most `max_files`
@@ -253,8 +255,17 @@ priv fn Scan.sorted(mut s: Scan) -> Vec<Found> {
 priv fn entries_of(site: state.Site) -> Vec<str> needs { std.sys.Fs } {
     let c = site.config
     let entries: Vec<str> = []
-    if c.input.is_empty() { pages(c.root, "", url.relative(c.root, c.out_dir), 0, mut entries) }
-    else { for one in c.input { if is_scannable(one) { entries.push(one.clone()) } } }
+    if c.input.is_empty() {
+        pages(c.root, "", url.relative(c.root, c.out_dir), 0, mut entries)
+        if entries.is_empty() && !c.tanstack_start.is_empty() {
+            let router = tanstack.router_entry_path(c)
+            if conf.is_file(router) { entries.push(router) }
+            let client = tanstack.client_entry_path(c)
+            if conf.is_file(client) { entries.push(client) }
+        }
+    } else {
+        for one in c.input { if is_scannable(one) { entries.push(one.clone()) } }
+    }
     entries
 }
 

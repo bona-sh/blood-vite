@@ -1,0 +1,709 @@
+/// Native TanStack Start `createServerFn` / `createServerOnlyFn` / `createIsomorphicFn` / route
+/// `server` client-side split transform and dead server-only import elimination using Oxc's AST.
+///
+/// Runs BEFORE Oxc TypeScript/JSX compilation so neither the emitted client JS nor its inline
+/// sourcemap (`sourcesContent`) ever contains server handler bodies, server-only constants, or
+/// imports from `*.server.*` modules.
+namespace tanstack
+
+priv const TSS_SERVERFN_SPLIT_PARAM: str = "tss-serverfn-split"
+priv const CLIENT_RPC_IMPORT: str = "import { createClientRpc } from \"@tanstack/react-start/client-rpc\";\n"
+
+/// Whether a file path refers to a server-only module (`*.server.{ts,tsx,js,jsx,mjs,mts,cjs,cts}`
+/// or its `.map` file) that must never be served directly to a browser client.
+pub fn is_server_only_file(path: str) -> bool {
+    let clean: str = url.clean(path).to_owned()
+    if clean.ends_with(".map") {
+        clean = clean[0..clean.len() - 4].clone()
+    }
+    let low = text.lower(clean)
+    for ext in [".server.ts", ".server.tsx", ".server.js", ".server.jsx", ".server.mjs", ".server.mts", ".server.cjs", ".server.cts"] {
+        if low.ends_with(ext) { return true }
+    }
+    false
+}
+
+/// Computes TanStack Start's dev-mode server function ID:
+/// `base64url(JSON.stringify({ file: "<moduleSpecifier>?tss-serverfn-split", export: "<fnName>" }))`.
+pub fn dev_function_id(file: str, root: str, fn_name: str) -> str {
+    let norm_root = if root.ends_with("/") { root.clone() } else { "$root/" }
+    let spec: str = if !root.is_empty() && file.starts_with(norm_root) {
+        "/${file[norm_root.len()..]}"
+    } else if file.starts_with("/") {
+        "/@fs$file"
+    } else {
+        "/@fs/$file"
+    }
+    let extracted = "$spec?$TSS_SERVERFN_SPLIT_PARAM"
+    let payload = "{\"file\":${text.quote(extracted)},\"export\":${text.quote(fn_name)}}"
+    std.enc.base64_str(std.bytes.of_str(payload).view_of(), .UrlNoPad)
+}
+
+priv struct SpanEdit {
+    start: u64
+    end: u64
+    with: str
+}
+
+priv fn node_type(n: std.json.Value) -> str {
+    if n.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+}
+
+priv fn node_start(n: std.json.Value) -> u64 {
+    if n.get_view("start") is .Some(v) { v.as_u64() ?? 0 } else { 0 }
+}
+
+priv fn node_end(n: std.json.Value) -> u64 {
+    if n.get_view("end") is .Some(v) { v.as_u64() ?? 0 } else { 0 }
+}
+
+priv fn node_name(n: std.json.Value) -> str {
+    if n.get_view("name") is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+priv fn node_str(n: std.json.Value, key: str) -> str {
+    if n.get_view(key) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+priv fn node_bool(n: std.json.Value, key: str) -> bool {
+    n.get_view(key) is .Some(v) && v.as_bool() == .Some(true)
+}
+
+priv fn apply_edits(source: str, mut edits: Vec<SpanEdit>) -> str {
+    if edits.is_empty() { return source.clone() }
+    edits.sort_by { a, b =>
+        if a.start < b.start { .Less }
+        else if a.start > b.start { .Greater }
+        else if a.end < b.end { .Less }
+        else if a.end > b.end { .Greater }
+        else { .Equal }
+    }
+    let out = std.bytes.Bytes.with_capacity(source.len() + 128)
+    let cursor: u64 = 0
+    for e in edits {
+        if e.start < cursor || e.start > source.len() || e.end > source.len() || e.end < e.start { continue }
+        out.push_str(source[cursor..e.start])
+        out.push_str(e.with)
+        cursor = e.end
+    }
+    if cursor < source.len() { out.push_str(source[cursor..]) }
+    text.of(move out)
+}
+
+priv fn unwrap_ts_expr(n: std.json.Value) -> view std.json.Value {
+    let k = node_type(n)
+    if k == "ParenthesizedExpression" || k == "TSAsExpression" || k == "TSSatisfiesExpression" || k == "TSNonNullExpression" || k == "TSTypeAssertion" {
+        if n.get_view("expression") is .Some(inner) && !inner.is_null() {
+            return unwrap_ts_expr(inner)
+        }
+    }
+    n
+}
+
+priv fn is_tanstack_start_pkg(src: str) -> bool {
+    src == "@tanstack/react-start" || src == "@tanstack/start-client-core" || src == "@tanstack/react-start/server" || src == "@tanstack/react-start/client" || src == "@tanstack/start-fn-stubs"
+}
+
+priv fn is_tanstack_router_pkg(src: str) -> bool {
+    src == "@tanstack/react-router" || src == "@tanstack/react-start"
+}
+
+priv struct ImportsInfo {
+    server_fn: Set<str>
+    server_only: Set<str>
+    client_only: Set<str>
+    isomorphic: Set<str>
+    file_route: Set<str>
+    root_route: Set<str>
+    has_client_rpc: bool
+}
+
+priv fn collect_tanstack_imports(body: std.json.Value) -> ImportsInfo {
+    let info = ImportsInfo {
+        server_fn: Set.new()
+        server_only: Set.new()
+        client_only: Set.new()
+        isomorphic: Set.new()
+        file_route: Set.new()
+        root_route: Set.new()
+        has_client_rpc: false
+    }
+    for i in 0..body.len() {
+        let .Some(stmt) = body.at_view(i) else { continue }
+        if node_type(stmt) != "ImportDeclaration" { continue }
+        if node_str(stmt, "importKind") == "type" { continue }
+        let pkg = if stmt.get_view("source") is .Some(s) { node_str(s, "value") } else { "" }
+        let .Some(specs) = stmt.get_view("specifiers") else { continue }
+        for j in 0..specs.len() {
+            let .Some(sp) = specs.at_view(j) else { continue }
+            if node_str(sp, "importKind") == "type" { continue }
+            if node_type(sp) != "ImportSpecifier" { continue }
+            let imported = if sp.get_view("imported") is .Some(id) { node_name(id) } else { "" }
+            let local = if sp.get_view("local") is .Some(id) { node_name(id) } else { "" }
+            if local.is_empty() { continue }
+            if is_tanstack_start_pkg(pkg) {
+                if imported == "createServerFn" { let _ = info.server_fn.insert(local.clone()) }
+                else if imported == "createServerOnlyFn" { let _ = info.server_only.insert(local.clone()) }
+                else if imported == "createClientOnlyFn" { let _ = info.client_only.insert(local.clone()) }
+                else if imported == "createIsomorphicFn" { let _ = info.isomorphic.insert(local.clone()) }
+            }
+            if is_tanstack_router_pkg(pkg) {
+                if imported == "createFileRoute" { let _ = info.file_route.insert(local.clone()) }
+                else if imported == "createRootRoute" || imported == "createRootRouteWithContext" { let _ = info.root_route.insert(local.clone()) }
+            }
+            if pkg == "@tanstack/react-start/client-rpc" && local == "createClientRpc" {
+                info.has_client_rpc = true
+            }
+        }
+    }
+    info
+}
+
+/// Checks if a call expression's chain root invokes an identifier in `roots`.
+priv fn chain_root_matches(expr: std.json.Value, roots: Set<str>) -> bool {
+    let n = unwrap_ts_expr(expr)
+    if node_type(n) != "CallExpression" { return false }
+    let .Some(callee_raw) = n.get_view("callee") else { return false }
+    let callee = unwrap_ts_expr(callee_raw)
+    match node_type(callee) {
+        "Identifier" => roots.contains(node_name(callee))
+        "MemberExpression" => {
+            if callee.get_view("object") is .Some(obj) { chain_root_matches(obj, roots) } else { false }
+        }
+        _ => false
+    }
+}
+
+/// Walks a `createServerFn` method chain and collects `.handler(...)` replacement and `.validator(...)` stripping.
+priv struct ServerFnCtx {
+    file: str
+    root: str
+    info: ImportsInfo
+    used_names: Set<str>
+    edits: Vec<SpanEdit>
+    need_client_rpc: bool
+}
+
+priv fn make_safe_ident(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 2)
+    let prev_us = false
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+        if ok {
+            if b == '_' {
+                if !prev_us && out.len() > 0 { out.push_byte('_') }
+                prev_us = true
+            } else {
+                out.push_byte(b)
+                prev_us = false
+            }
+        } else if !prev_us && out.len() > 0 {
+            out.push_byte('_')
+            prev_us = true
+        }
+    }
+    let s = text.of(move out)
+    while s.ends_with("_") { s = s[0..s.len() - 1].clone() }
+    if !s.is_empty() && (text.is_digit(s.byte(0)) || s.byte(0) == '$') { return "_$s" }
+    s
+}
+
+priv fn ServerFnCtx.alloc_fn_name(mut ctx: ServerFnCtx, var_name: str) -> str {
+    let base = "${var_name}_createServerFn_handler"
+    if ctx.used_names.insert(base.clone()) { return base }
+    let count: u64 = 1
+    loop {
+        let cand = "${make_safe_ident(base)}_$count"
+        if ctx.used_names.insert(cand.clone()) { return cand }
+        count += 1
+    }
+}
+
+priv fn ServerFnCtx.visit_chain_node(mut ctx: ServerFnCtx, n: std.json.Value, var_name: str) {
+    let u = unwrap_ts_expr(n)
+    if node_type(u) != "CallExpression" { return }
+    let .Some(callee_raw) = u.get_view("callee") else { return }
+    let callee = unwrap_ts_expr(callee_raw)
+    if node_type(callee) != "MemberExpression" || node_bool(callee, "computed") { return }
+    let .Some(obj) = callee.get_view("object") else { return }
+    let prop_name = if callee.get_view("property") is .Some(p) { node_name(p) } else { "" }
+    // Recurse on inner chain first.
+    ctx.visit_chain_node(obj, var_name)
+    if prop_name == "handler" {
+        if u.get_view("arguments") is .Some(args) && args.len() > 0 {
+            if args.at_view(0) is .Some(first_arg) && args.at_view(args.len() - 1) is .Some(last_arg) {
+                let fn_name = ctx.alloc_fn_name(var_name)
+                let fn_id = dev_function_id(ctx.file, ctx.root, fn_name)
+                ctx.edits.push(SpanEdit {
+                    start: node_start(first_arg)
+                    end: node_end(last_arg)
+                    with: "createClientRpc(${text.quote(fn_id)})"
+                })
+                ctx.need_client_rpc = true
+            }
+        }
+    } else if prop_name == "validator" {
+        // Strip legacy `.validator(...)` on client builds (keep `.inputValidator(...)`).
+        ctx.edits.push(SpanEdit {
+            start: node_end(obj)
+            end: node_end(u)
+            with: ""
+        })
+    }
+}
+
+priv fn find_isomorphic_client_arg(source: str, n: std.json.Value) -> Option<str> {
+    let u = unwrap_ts_expr(n)
+    if node_type(u) != "CallExpression" { return .None }
+    let .Some(callee_raw) = u.get_view("callee") else { return .None }
+    let callee = unwrap_ts_expr(callee_raw)
+    if node_type(callee) != "MemberExpression" || node_bool(callee, "computed") { return .None }
+    let prop_name = if callee.get_view("property") is .Some(p) { node_name(p) } else { "" }
+    if prop_name == "client" {
+        if u.get_view("arguments") is .Some(args) && args.len() > 0 {
+            if args.at_view(0) is .Some(first) {
+                let s = node_start(first)
+                let e = node_end(first)
+                if s <= e && e <= source.len() { return .Some(source[s..e].clone()) }
+            }
+        }
+    }
+    if callee.get_view("object") is .Some(obj) { return find_isomorphic_client_arg(source, obj) }
+    .None
+}
+
+priv fn ServerFnCtx.replace_isomorphic(mut ctx: ServerFnCtx, source: str, n: std.json.Value) {
+    let repl = find_isomorphic_client_arg(source, n) ?? "(() => {})"
+    ctx.edits.push(SpanEdit {
+        start: node_start(n)
+        end: node_end(n)
+        with: repl
+    })
+}
+
+/// Strips server-only route config properties (`server`, `headers`) from `createFileRoute(...)({ ... })`.
+priv fn ServerFnCtx.strip_route_server_props(mut ctx: ServerFnCtx, source: str, call: std.json.Value) {
+    let .Some(args) = call.get_view("arguments") else { return }
+    if args.len() == 0 { return }
+    let .Some(first_raw) = args.at_view(0) else { return }
+    let first = unwrap_ts_expr(first_raw)
+    if node_type(first) != "ObjectExpression" { return }
+    let .Some(props) = first.get_view("properties") else { return }
+    for i in 0..props.len() {
+        let .Some(p) = props.at_view(i) else { continue }
+        if node_type(p) != "Property" || node_bool(p, "computed") { continue }
+        let key_name = if p.get_view("key") is .Some(k) {
+            if node_type(k) == "Identifier" { node_name(k) } else { node_str(k, "value") }
+        } else { "" }
+        if key_name == "server" || key_name == "headers" {
+            let start = node_start(p)
+            let end = node_end(p)
+            // Also consume trailing whitespace and comma if present so the object stays valid JS.
+            let k = end
+            while k < source.len() && (source.byte(k) == ' ' || source.byte(k) == '\t' || source.byte(k) == '\r' || source.byte(k) == '\n') { k += 1 }
+            if k < source.len() && source.byte(k) == ',' { end = k + 1 }
+            ctx.edits.push(SpanEdit { start, end, with: "" })
+        }
+    }
+}
+
+priv fn ServerFnCtx.walk(mut ctx: ServerFnCtx, source: str, n: std.json.Value, cur_var: str) {
+    match n {
+        .Object { keys, values } => {
+            let k = node_type(n)
+            if k == "VariableDeclarator" {
+                let next_var = if n.get_view("id") is .Some(id) && node_type(id) == "Identifier" { node_name(id) } else { cur_var.clone() }
+                if n.get_view("init") is .Some(init) && !init.is_null() {
+                    ctx.walk(source, init, next_var)
+                }
+                return
+            }
+            if k == "CallExpression" {
+                // 1. `createServerFn(...).handler(...)`
+                if !ctx.info.server_fn.is_empty() && chain_root_matches(n, ctx.info.server_fn) {
+                    let vn = if cur_var.is_empty() { "serverFn" } else { cur_var.clone() }
+                    ctx.visit_chain_node(n, vn)
+                    return
+                }
+                // 2. `createServerOnlyFn(...)`
+                if !ctx.info.server_only.is_empty() && chain_root_matches(n, ctx.info.server_only) {
+                    ctx.edits.push(SpanEdit {
+                        start: node_start(n)
+                        end: node_end(n)
+                        with: "(() => { throw new Error(\"createServerOnlyFn() functions can only be called on the server!\"); })"
+                    })
+                    return
+                }
+                // 2b. `createClientOnlyFn(fn)` -> `fn`
+                if !ctx.info.client_only.is_empty() && chain_root_matches(n, ctx.info.client_only) {
+                    if n.get_view("arguments") is .Some(args) && args.len() > 0 && args.at_view(0) is .Some(first) {
+                        let s = node_start(first)
+                        let e = node_end(first)
+                        if s <= e && e <= source.len() {
+                            ctx.edits.push(SpanEdit { start: node_start(n), end: node_end(n), with: source[s..e].clone() })
+                        }
+                    }
+                    return
+                }
+                // 3. `createIsomorphicFn().client(fn).server(serverFn)` -> `fn` (or `() => {}`)
+                if !ctx.info.isomorphic.is_empty() && chain_root_matches(n, ctx.info.isomorphic) {
+                    ctx.replace_isomorphic(source, n)
+                    return
+                }
+                // 4. `createFileRoute('/...')({ server: { ... } })`
+                if !ctx.info.file_route.is_empty() {
+                    if n.get_view("callee") is .Some(callee_raw) {
+                        let callee = unwrap_ts_expr(callee_raw)
+                        if node_type(callee) == "CallExpression" && chain_root_matches(callee, ctx.info.file_route) {
+                            ctx.strip_route_server_props(source, n)
+                        }
+                    }
+                }
+            }
+            // Skip TypeScript type-only nodes.
+            if k.starts_with("TS") && k != "TSAsExpression" && k != "TSSatisfiesExpression" && k != "TSNonNullExpression" && k != "TSTypeAssertion" {
+                return
+            }
+            for i in 0..keys.len() {
+                if keys[i] == "type" || keys[i] == "start" || keys[i] == "end" || keys[i] == "typeAnnotation" || keys[i] == "typeParameters" || keys[i] == "typeArguments" || keys[i] == "returnType" {
+                    continue
+                }
+                ctx.walk(source, values[i], cur_var)
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() { ctx.walk(source, items[i], cur_var) }
+        }
+        _ => ()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dead-code & dead-import elimination on post-split AST
+// ---------------------------------------------------------------------------
+
+/// Collects all runtime-referenced identifier names in `node`, ignoring import declarations,
+/// declaration binding identifiers, non-computed property keys, and TS type annotations.
+priv fn collect_refs(n: std.json.Value, mut refs: Set<str>) {
+    match n {
+        .Object { keys, values } => {
+            let k = node_type(n)
+            if k == "ImportDeclaration" { return }
+            // Skip TypeScript type-only AST nodes.
+            if k.starts_with("TS") && k != "TSAsExpression" && k != "TSSatisfiesExpression" && k != "TSNonNullExpression" && k != "TSTypeAssertion" && k != "TSEnumDeclaration" {
+                return
+            }
+            if k == "Identifier" {
+                let name = node_name(n)
+                if !name.is_empty() { let _ = refs.insert(name) }
+                return
+            }
+            if k == "JSXIdentifier" {
+                let name = node_name(n)
+                if !name.is_empty() { let _ = refs.insert(name) }
+                return
+            }
+            if k == "ExportSpecifier" {
+                if n.get_view("local") is .Some(loc) { collect_refs(loc, mut refs) }
+                return
+            }
+            if k == "MemberExpression" {
+                if n.get_view("object") is .Some(obj) { collect_refs(obj, mut refs) }
+                if node_bool(n, "computed") {
+                    if n.get_view("property") is .Some(prop) { collect_refs(prop, mut refs) }
+                }
+                return
+            }
+            if k == "Property" || k == "ObjectProperty" || k == "MethodDefinition" || k == "PropertyDefinition" {
+                if node_bool(n, "computed") {
+                    if n.get_view("key") is .Some(key) { collect_refs(key, mut refs) }
+                }
+                if n.get_view("value") is .Some(val) { collect_refs(val, mut refs) }
+                return
+            }
+            if k == "VariableDeclarator" {
+                // Only visit `init`, not binding `id` (unless destructuring default values).
+                if n.get_view("init") is .Some(init) && !init.is_null() { collect_refs(init, mut refs) }
+                return
+            }
+            if k == "FunctionDeclaration" || k == "FunctionExpression" || k == "ArrowFunctionExpression" {
+                if n.get_view("params") is .Some(params) { collect_param_defaults(params, mut refs) }
+                if n.get_view("body") is .Some(body) { collect_refs(body, mut refs) }
+                return
+            }
+            if k == "ClassDeclaration" || k == "ClassExpression" {
+                if n.get_view("superClass") is .Some(sc) && !sc.is_null() { collect_refs(sc, mut refs) }
+                if n.get_view("body") is .Some(body) { collect_refs(body, mut refs) }
+                return
+            }
+            if k == "CatchClause" {
+                if n.get_view("body") is .Some(body) { collect_refs(body, mut refs) }
+                return
+            }
+            for i in 0..keys.len() {
+                let key: view str = keys[i]
+                if key == "type" || key == "start" || key == "end" || key == "typeAnnotation" || key == "typeParameters" || key == "typeArguments" || key == "returnType" || key == "implements" || key == "superTypeArguments" {
+                    continue
+                }
+                collect_refs(values[i], mut refs)
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() { collect_refs(items[i], mut refs) }
+        }
+        _ => ()
+    }
+}
+
+priv fn collect_param_defaults(n: std.json.Value, mut refs: Set<str>) {
+    match n {
+        .Object { .. } => {
+            let k = node_type(n)
+            if k == "AssignmentPattern" {
+                if n.get_view("right") is .Some(r) { collect_refs(r, mut refs) }
+                if n.get_view("left") is .Some(l) { collect_param_defaults(l, mut refs) }
+            } else if k == "ObjectPattern" {
+                if n.get_view("properties") is .Some(props) { collect_param_defaults(props, mut refs) }
+            } else if k == "Property" {
+                if node_bool(n, "computed") {
+                    if n.get_view("key") is .Some(key) { collect_refs(key, mut refs) }
+                }
+                if n.get_view("value") is .Some(val) { collect_param_defaults(val, mut refs) }
+            } else if k == "ArrayPattern" {
+                if n.get_view("elements") is .Some(els) { collect_param_defaults(els, mut refs) }
+            } else if k == "RestElement" {
+                if n.get_view("argument") is .Some(arg) { collect_param_defaults(arg, mut refs) }
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() { collect_param_defaults(items[i], mut refs) }
+        }
+        _ => ()
+    }
+}
+
+priv fn is_pure_init(n: std.json.Value) -> bool {
+    let u = unwrap_ts_expr(n)
+    match node_type(u) {
+        "Literal" | "Identifier" | "ArrowFunctionExpression" | "FunctionExpression" | "TemplateLiteral" => true
+        "UnaryExpression" => if u.get_view("argument") is .Some(a) { is_pure_init(a) } else { false }
+        "BinaryExpression" => {
+            let l = if u.get_view("left") is .Some(x) { is_pure_init(x) } else { false }
+            let r = if u.get_view("right") is .Some(x) { is_pure_init(x) } else { false }
+            l && r
+        }
+        "ArrayExpression" => {
+            let .Some(els) = u.get_view("elements") else { return false }
+            for i in 0..els.len() {
+                if els.at_view(i) is .Some(e) && !e.is_null() {
+                    if node_type(e) == "SpreadElement" || !is_pure_init(e) { return false }
+                }
+            }
+            true
+        }
+        "ObjectExpression" => {
+            let .Some(props) = u.get_view("properties") else { return false }
+            for i in 0..props.len() {
+                if props.at_view(i) is .Some(p) {
+                    if node_type(p) != "Property" { return false }
+                    if p.get_view("value") is .Some(v) && !is_pure_init(v) { return false }
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn expand_stmt_end(source: str, end: u64) -> u64 {
+    let k = end
+    while k < source.len() && (source.byte(k) == ' ' || source.byte(k) == '\t') { k += 1 }
+    if k < source.len() && source.byte(k) == ';' { k += 1 }
+    if k < source.len() && source.byte(k) == '\r' { k += 1 }
+    if k < source.len() && source.byte(k) == '\n' { k += 1 }
+    k
+}
+
+priv fn rebuild_import(stmt: std.json.Value, refs: Set<str>) -> Option<str> {
+    let .Some(specs) = stmt.get_view("specifiers") else { return .None }
+    if specs.len() == 0 { return .None } // Keep side-effect imports like `import '../styles.css'`.
+    if node_str(stmt, "importKind") == "type" { return .None }
+    let pkg = if stmt.get_view("source") is .Some(s) { node_str(s, "value") } else { return .None }
+
+    let total: u64 = 0
+    let kept_default: str = ""
+    let kept_ns: str = ""
+    let kept_named: Vec<str> = []
+    for i in 0..specs.len() {
+        let .Some(sp) = specs.at_view(i) else { continue }
+        total += 1
+        let is_type = node_str(sp, "importKind") == "type"
+        let local = if sp.get_view("local") is .Some(id) { node_name(id) } else { "" }
+        if is_type {
+            // Keep type specifiers unless the entire import becomes dead; if any value specifier is dropped,
+            // type specifiers won't retain a server-only runtime import.
+            continue
+        }
+        if !refs.contains(local) { continue }
+        match node_type(sp) {
+            "ImportDefaultSpecifier" => kept_default = local
+            "ImportNamespaceSpecifier" => kept_ns = "* as $local"
+            "ImportSpecifier" => {
+                let imported = if sp.get_view("imported") is .Some(id) { node_name(id) } else { local.clone() }
+                if imported == local { kept_named.push(local) } else { kept_named.push("$imported as $local") }
+            }
+            _ => ()
+        }
+    }
+    let kept_count = (if kept_default.is_empty() { 0 } else { 1 }) + (if kept_ns.is_empty() { 0 } else { 1 }) + kept_named.len()
+    if kept_count == total { return .None }
+    if kept_count == 0 { return .Some("") }
+    let parts: Vec<str> = []
+    if !kept_default.is_empty() { parts.push(kept_default) }
+    if !kept_ns.is_empty() { parts.push(kept_ns) }
+    if !kept_named.is_empty() { parts.push("{ ${std.text.join(kept_named, ", ")} }") }
+    .Some("import ${std.text.join(parts, ", ")} from ${text.quote(pkg)};\n")
+}
+
+/// Runs fixed-point dead local declaration + dead import elimination on `source`.
+priv fn eliminate_dead_server_code(file: str, source: str) -> str needs { tools.Native } {
+    let cur = source.clone()
+    for _ in 0..8 {
+        let json = tools.syntax_tree(file, cur) catch { tools.Failed { .. } => return cur }
+        let tree = std.json.Value.parse(json) catch { std.json.Bad { .. } => return cur }
+        let .Some(body) = tree.get_view("body") else { return cur }
+
+        let refs: Set<str> = Set.new()
+        for i in 0..body.len() {
+            if body.at_view(i) is .Some(stmt) { collect_refs(stmt, mut refs) }
+        }
+
+        let edits: Vec<SpanEdit> = []
+        for i in 0..body.len() {
+            let .Some(stmt) = body.at_view(i) else { continue }
+            let k = node_type(stmt)
+            if k == "ImportDeclaration" {
+                if rebuild_import(stmt, refs) is .Some(repl) {
+                    edits.push(SpanEdit { start: node_start(stmt), end: expand_stmt_end(cur, node_end(stmt)), with: repl })
+                }
+            } else if k == "FunctionDeclaration" || k == "ClassDeclaration" {
+                let name = if stmt.get_view("id") is .Some(id) { node_name(id) } else { "" }
+                if !name.is_empty() && !refs.contains(name) {
+                    edits.push(SpanEdit { start: node_start(stmt), end: expand_stmt_end(cur, node_end(stmt)), with: "" })
+                }
+            } else if k == "VariableDeclaration" {
+                let .Some(decls) = stmt.get_view("declarations") else { continue }
+                if decls.len() == 0 { continue }
+                let all_dead = for j in 0..decls.len() {
+                    let .Some(d) = decls.at_view(j) else { break false }
+                    let .Some(id) = d.get_view("id") else { break false }
+                    if node_type(id) != "Identifier" { break false }
+                    let name = node_name(id)
+                    if name.is_empty() || refs.contains(name) { break false }
+                    if d.get_view("init") is .Some(init) && !init.is_null() && !is_pure_init(init) {
+                        break false
+                    }
+                } else { true }
+                if all_dead {
+                    edits.push(SpanEdit { start: node_start(stmt), end: expand_stmt_end(cur, node_end(stmt)), with: "" })
+                }
+            }
+        }
+        if edits.is_empty() { break }
+        cur = apply_edits(cur, mut edits)
+    }
+    cur
+}
+
+/// Extracts the route ID from `export const Route = createFileRoute('<id>')(...)` or `createRootRoute(...)`.
+priv fn detect_route_hmr_id(body: std.json.Value, file_route_names: Set<str>, root_route_names: Set<str>) -> Option<str> {
+    for i in 0..body.len() {
+        let .Some(stmt) = body.at_view(i) else { continue }
+        if node_type(stmt) != "ExportNamedDeclaration" { continue }
+        let .Some(decl) = stmt.get_view("declaration") else { continue }
+        if node_type(decl) != "VariableDeclaration" { continue }
+        let .Some(decls) = decl.get_view("declarations") else { continue }
+        for j in 0..decls.len() {
+            let .Some(d) = decls.at_view(j) else { continue }
+            let .Some(id) = d.get_view("id") else { continue }
+            if node_type(id) != "Identifier" || node_name(id) != "Route" { continue }
+            let .Some(init_raw) = d.get_view("init") else { continue }
+            let init = unwrap_ts_expr(init_raw)
+            if node_type(init) != "CallExpression" { continue }
+            let .Some(callee_raw) = init.get_view("callee") else { continue }
+            let callee = unwrap_ts_expr(callee_raw)
+            if node_type(callee) == "Identifier" && root_route_names.contains(node_name(callee)) {
+                return .Some("__root__")
+            }
+            if node_type(callee) == "CallExpression" && chain_root_matches(callee, file_route_names) {
+                if callee.get_view("arguments") is .Some(args) && args.len() > 0 && args.at_view(0) is .Some(a0) {
+                    if node_type(a0) == "Literal" {
+                        let rid = node_str(a0, "value")
+                        if !rid.is_empty() { return .Some(rid) }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn route_hmr_suffix(file: str, route_id: str) -> str {
+    let q_file = text.quote(file)
+    let q_rid = text.quote(route_id)
+    "\nif (import.meta.hot && typeof window !== \"undefined\") {\n  import.meta.hot.data ??= {};\n  const __tsrRR = window.__TSR_REACT_REFRESH__ ??= (() => {\n    const ignoredExportsById = new Map();\n    const prev = window.__getReactRefreshIgnoredExports;\n    window.__getReactRefreshIgnoredExports = (ctx) => {\n      const base = prev?.(ctx) ?? [];\n      const mod = ignoredExportsById.get(ctx.id) ?? [];\n      return [...base, ...mod];\n    };\n    return { ignoredExportsById };\n  })();\n  __tsrRR.ignoredExportsById.set($q_file, [\"Route\"]);\n}\nexport function TSRFastRefreshAnchor() { return null; }\nif (import.meta.hot) {\n  const hotData = import.meta.hot.data ??= {};\n  const handleRouteUpdate = (routeId, newRoute) => {\n    const router = window.__TSR_ROUTER__;\n    const oldRoute = router?.routesById?.[routeId];\n    if (!oldRoute) return;\n    const genKeys = [\"id\", \"path\", \"getParentRoute\"];\n    const genOpts = {};\n    for (const k of genKeys) { if (k in oldRoute.options) genOpts[k] = oldRoute.options[k]; }\n    const preserve = (\"shellComponent\" in oldRoute.options) === (\"shellComponent\" in newRoute.options);\n    if (preserve) {\n      for (const k of [\"component\", \"shellComponent\", \"pendingComponent\", \"errorComponent\", \"notFoundComponent\"]) {\n        if (k in oldRoute.options && k in newRoute.options) newRoute.options[k] = oldRoute.options[k];\n      }\n    }\n    const nextOpts = { ...newRoute.options, ...genOpts };\n    oldRoute.options = nextOpts;\n    oldRoute.update(nextOpts);\n    router.setRoutes?.(router.buildRouteTree?.());\n    newRoute.options = oldRoute.options;\n    newRoute.parentRoute = oldRoute.parentRoute;\n    newRoute._path = oldRoute._path;\n    newRoute._id = oldRoute._id;\n    newRoute._fullPath = oldRoute._fullPath;\n    newRoute._to = oldRoute._to;\n    router.resolvePathCache?.clear?.();\n    router._refreshRoute?.();\n  };\n  const rid = $q_rid;\n  if (rid) hotData[\"tsr-route-id\"] = rid;\n  const existing = typeof window !== \"undefined\" && rid ? window.__TSR_ROUTER__?.routesById?.[rid] : undefined;\n  if (rid && existing && existing !== Route) {\n    handleRouteUpdate(rid, Route);\n    hotData[\"tsr-route-update-handled\"] = Route;\n  }\n  import.meta.hot.accept((newMod) => {\n    if (Route && newMod && newMod.Route) {\n      const id = hotData[\"tsr-route-id\"] ?? rid;\n      if (hotData[\"tsr-route-update-handled\"] === newMod.Route) {\n        delete hotData[\"tsr-route-update-handled\"];\n        return;\n      }\n      handleRouteUpdate(id, newMod.Route);\n    }\n  });\n}\n"
+}
+
+/// Transforms a client-served JS/TS/JSX/TSX module for TanStack Start:
+/// - Replaces `createServerFn(...).handler(fn)` bodies with `createClientRpc("<devFunctionId>")`
+/// - Strips `createServerOnlyFn(...)`, `createIsomorphicFn().server(...)`, and route `server`/`headers` blocks
+/// - Runs fixed-point AST dead-code & dead-import elimination so server-only secrets and
+///   `*.server.*` imports never survive into client JS or sourcemaps.
+/// - Appends React Fast Refresh / TanStack Router route HMR glue to `.tsx`/`.jsx` route files so
+///   route component edits preserve React component state without page reload.
+///
+/// Returns `.Some(transformed)` when modified, or `.None` when no TanStack transform applies.
+pub fn transform_client(file: str, source: str, root: str) -> Option<str> needs { tools.Native } {
+    if url.in_node_modules(file) && !file.contains("/node_modules/@tanstack/") { return .None }
+    let may_have_server_fn = source.contains("createServerFn") || source.contains("createServerOnlyFn") || source.contains("createClientOnlyFn") || source.contains("createIsomorphicFn")
+    let may_have_route = source.contains("createFileRoute") || source.contains("createRootRoute")
+    if !may_have_server_fn && !may_have_route { return .None }
+
+    let json = tools.syntax_tree(file, source) catch { tools.Failed { .. } => return .None }
+    let tree = std.json.Value.parse(json) catch { std.json.Bad { .. } => return .None }
+    let .Some(body) = tree.get_view("body") else { return .None }
+
+    let info = collect_tanstack_imports(body)
+    if info.server_fn.is_empty() && info.server_only.is_empty() && info.client_only.is_empty() && info.isomorphic.is_empty() && info.file_route.is_empty() && info.root_route.is_empty() {
+        return .None
+    }
+
+    let route_hmr_id: Option<str> = if !url.in_node_modules(file) && (file.ends_with(".tsx") || file.ends_with(".jsx")) && file.starts_with("$root/src/routes/") {
+        detect_route_hmr_id(body, info.file_route, info.root_route)
+    } else { .None }
+
+    let ctx = ServerFnCtx {
+        file: file.clone()
+        root: root.clone()
+        info
+        used_names: Set.new()
+        edits: []
+        need_client_rpc: false
+    }
+    ctx.walk(source, tree, "")
+    if ctx.edits.is_empty() && route_hmr_id.is_none() { return .None }
+
+    let out = if !ctx.edits.is_empty() {
+        let replaced = apply_edits(source, mut ctx.edits)
+        let cleaned = eliminate_dead_server_code(file, replaced)
+        if ctx.need_client_rpc && !ctx.info.has_client_rpc {
+            "$CLIENT_RPC_IMPORT$cleaned"
+        } else { cleaned }
+    } else { source.clone() }
+
+    if route_hmr_id is .Some(rid) {
+        out = "$out${route_hmr_suffix(file, rid)}"
+    }
+    .Some(out)
+}
