@@ -1,0 +1,31 @@
+namespace server
+
+priv shareable extern service Exec {
+    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 = "execv"
+}
+
+/// Becomes another program, with the same process id. Comes back only when that did not work.
+pub fn become(path: str, args: Vec<str>) needs { Exec } {
+    // The arguments one after another, each with its NUL, and then their addresses.
+    provide { std.mem.Arena } {
+        let argv: Vec<u64> = []
+        let texts: Vec<std.ffi.CStr> = []
+        for a in args {
+            let .Ok(c) = try std.ffi.CStr.from_str(a) else { return }
+            texts.push(c)
+        }
+        for t in texts { argv.push(t.as_ptr()) }
+        argv.push(0)
+        let .Ok(p) = try std.ffi.CStr.from_str(path) else { return }
+        let _ = Exec.execv(p, argv.view_of())
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, tools.Native, Exec } {
+        let t = tools.syntax_tree("a.ts", "export default { a: 1 }") catch { tools.Failed { .. } => "no" }
+        std.sys.Stdio.eprintln(t)
+        become("/bin/echo", ["echo", "hi there", "x"])
+        0
+    }
+}

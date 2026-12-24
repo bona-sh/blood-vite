@@ -1,0 +1,10 @@
+Package {
+    name: "blood_vite"
+    entry: "server.main"
+    ffi: Ffi {
+        symbols: ["bv_*", "execv"]
+    }
+    deps: [
+        Dep { name: "tools", allow_ffi: true }
+    ]
+}
