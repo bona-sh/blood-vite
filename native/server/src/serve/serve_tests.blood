@@ -134,15 +134,18 @@ test "what is not built here is refused, never served" {
             ("h.ts", "import './g.vue'\n"), ("i.ts", "import d from './j.json5'\nconsole.log(d)\n"), ("j.json5", "{}")
         ], [
             Ask { target: "/a.scss?import" }
-            Ask { target: "/e.ts" }
-            Ask { target: "/f.ts" }
             Ask { target: "/j.json5?import" }
             Ask { target: "/b.module.css?import" }
             Ask { target: "/c.css?import" }
+            Ask { target: "/e.ts" }
+            Ask { target: "/f.ts" }
         ])?
-        for i in 0..4 { assert got[i].starts_with("refused: ") }
-        assert got[4].starts_with("200 ") && got[4].contains("export const a = ") && !got[4].contains("import.meta.hot.accept()")
-        assert got[5].starts_with("200 ") && got[5].contains(".d { color: blue }") && got[5].contains("import.meta.hot.accept()")
+        assert got[0].starts_with("refused: ")
+        assert got[1].starts_with("refused: ")
+        assert got[2].starts_with("200 ") && got[2].contains("export const a = ") && !got[2].contains("import.meta.hot.accept()")
+        assert got[3].starts_with("200 ") && got[3].contains(".d { color: blue }") && got[3].contains("import.meta.hot.accept()")
+        assert got[4].starts_with("200 ") && got[4].contains("Object.assign({")
+        assert got[5].starts_with("200 ") && got[5].contains("?worker_file&type=classic")
     }
 }
 

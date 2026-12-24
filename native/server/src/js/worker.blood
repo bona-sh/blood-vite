@@ -1,0 +1,672 @@
+/// Web Workers (`?worker`, `?sharedworker`, `?worker_file`, `new Worker(new URL(...))`) and
+/// `new URL("./...", import.meta.url)` rewriting. Translates Vite's `plugins/worker.ts`,
+/// `plugins/workerImportMetaUrl.ts`, and `plugins/assetImportMetaUrl.ts`.
+namespace js
+
+/// Replaces comment, string, regex, and template-text interiors with ASCII spaces while keeping
+/// exact byte length, line breaks (`\n`), outer quotes/backticks, and `${ ... }` expression code.
+pub fn strip_literals(code: str) -> str {
+    let n = code.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    // Brace depths of active template `${ ... }` expressions.
+    let template_braces: Vec<u64> = []
+    let regex_ok = true
+    while i < n {
+        let b = code.byte(i)
+        // Line comment `// ...`
+        if b == '/' && i + 1 < n && code.byte(i + 1) == '/' {
+            out.push_byte(' ')
+            out.push_byte(' ')
+            i += 2
+            while i < n && code.byte(i) != '\n' {
+                out.push_byte(if code.byte(i) == '\r' { '\r' } else { ' ' })
+                i += 1
+            }
+            continue
+        }
+        // Block comment `/* ... */`
+        if b == '/' && i + 1 < n && code.byte(i + 1) == '*' {
+            out.push_byte(' ')
+            out.push_byte(' ')
+            i += 2
+            while i < n {
+                if code.byte(i) == '*' && i + 1 < n && code.byte(i + 1) == '/' {
+                    out.push_byte(' ')
+                    out.push_byte(' ')
+                    i += 2
+                    break
+                }
+                out.push_byte(if code.byte(i) == '\n' { '\n' } else { ' ' })
+                i += 1
+            }
+            continue
+        }
+        // Single or double quoted string
+        if b == '\'' || b == '"' {
+            let q = b
+            out.push_byte(q)
+            i += 1
+            while i < n {
+                let c = code.byte(i)
+                if c == '\\' && i + 1 < n {
+                    out.push_byte(' ')
+                    let next = code.byte(i + 1)
+                    out.push_byte(if next == '\n' { '\n' } else { ' ' })
+                    i += 2
+                    continue
+                }
+                if c == q {
+                    out.push_byte(q)
+                    i += 1
+                    break
+                }
+                out.push_byte(if c == '\n' { '\n' } else { ' ' })
+                i += 1
+            }
+            regex_ok = false
+            continue
+        }
+        // Template literal start `` ` ``
+        if b == '`' {
+            out.push_byte('`')
+            i += 1
+            i = scan_template_quasi(code, i, mut out, mut template_braces)
+            regex_ok = !template_braces.is_empty()
+            continue
+        }
+        // Closing `}` of a `${ ... }` expression inside a template literal
+        if b == '}' && !template_braces.is_empty() {
+            let top = template_braces.len() - 1
+            if template_braces[top] == 0 {
+                let _ = try template_braces.pop()
+                out.push_byte('}')
+                i += 1
+                i = scan_template_quasi(code, i, mut out, mut template_braces)
+                regex_ok = !template_braces.is_empty()
+                continue
+            }
+            template_braces[top] -= 1
+            out.push_byte('}')
+            i += 1
+            regex_ok = true
+            continue
+        }
+        if b == '{' && !template_braces.is_empty() {
+            let top = template_braces.len() - 1
+            template_braces[top] += 1
+            out.push_byte('{')
+            i += 1
+            regex_ok = true
+            continue
+        }
+        // Regex literal `/.../`
+        if b == '/' && regex_ok {
+            out.push_byte('/')
+            i += 1
+            let in_class = false
+            while i < n {
+                let c = code.byte(i)
+                if c == '\n' { out.push_byte('\n'); i += 1; break }
+                if c == '\\' && i + 1 < n {
+                    out.push_byte(' ')
+                    out.push_byte(if code.byte(i + 1) == '\n' { '\n' } else { ' ' })
+                    i += 2
+                    continue
+                }
+                if c == '[' { in_class = true }
+                else if c == ']' { in_class = false }
+                else if c == '/' && !in_class {
+                    out.push_byte('/')
+                    i += 1
+                    break
+                }
+                out.push_byte(' ')
+                i += 1
+            }
+            regex_ok = false
+            continue
+        }
+        // Identifier or keyword (updates `regex_ok`)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$' {
+            let start = i
+            while i < n && (text.is_word(code.byte(i)) || code.byte(i) == '$') {
+                out.push_byte(code.byte(i))
+                i += 1
+            }
+            let word: view str = code[start..i]
+            regex_ok = is_regex_prefix_keyword(word)
+            continue
+        }
+        // Number literal
+        if text.is_digit(b) {
+            while i < n && (text.is_word(code.byte(i)) || code.byte(i) == '.') {
+                out.push_byte(code.byte(i))
+                i += 1
+            }
+            regex_ok = false
+            continue
+        }
+        out.push_byte(b)
+        if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
+            regex_ok = !(b == ')' || b == ']')
+        }
+        i += 1
+    }
+    text.of(move out)
+}
+
+priv fn scan_template_quasi(code: str, start: u64, mut out: std.bytes.Bytes, mut template_braces: Vec<u64>) -> u64 {
+    let n = code.len()
+    let i = start
+    while i < n {
+        let c = code.byte(i)
+        if c == '\\' && i + 1 < n {
+            out.push_byte(' ')
+            out.push_byte(if code.byte(i + 1) == '\n' { '\n' } else { ' ' })
+            i += 2
+            continue
+        }
+        if c == '`' {
+            out.push_byte('`')
+            return i + 1
+        }
+        if c == '$' && i + 1 < n && code.byte(i + 1) == '{' {
+            out.push_byte('$')
+            out.push_byte('{')
+            template_braces.push(0)
+            return i + 2
+        }
+        out.push_byte(if c == '\n' { '\n' } else { ' ' })
+        i += 1
+    }
+    i
+}
+
+priv fn is_regex_prefix_keyword(word: view str) -> bool {
+    word == "return" || word == "case" || word == "throw" || word == "in" || word == "of" || word == "typeof" || word == "void" || word == "delete" || word == "new" || word == "else" || word == "do" || word == "yield" || word == "await" || word == "export" || word == "default" || word == "instanceof"
+}
+
+/// Is `id` a `?worker` or `?sharedworker` wrapper request?
+pub fn is_worker_wrapper(id: str) -> bool { url.has(id, "worker") || url.has(id, "sharedworker") }
+
+/// Is `id` any worker module (`?worker`, `?sharedworker`, or `?worker_file`)?
+/// Used to ensure React Fast Refresh glue is NEVER injected into workers (OJ trap #24).
+pub fn is_worker(id: str) -> bool { is_worker_wrapper(id) || worker_file_type(id).is_some() || url.has_word(id, "worker_file") }
+
+/// `/(?:\?|&)worker_file&type=(\w+)(?:&|$)/`
+pub fn worker_file_type(id: str) -> Option<str> {
+    let from: u64 = 0
+    while text.find(id, "worker_file&type=", from) is .Some(at) {
+        from = at + 1
+        if at == 0 || (id.byte(at - 1) != '?' && id.byte(at - 1) != '&') { continue }
+        let start = at + 17
+        let end = start
+        while end < id.len() && text.is_word(id.byte(end)) { end += 1 }
+        if end > start && (end == id.len() || id.byte(end) == '&') { return .Some(id[start..end].clone()) }
+    }
+    .None
+}
+
+/// `splitWorkerRequest`: splits `id` into `(clean_file, remaining_query_postfix)` with
+/// `worker`, `sharedworker`, `inline`, and `url` params stripped from the query.
+pub fn split_worker_request(id: str) -> (str, str) {
+    let n = url.clean_len(id)
+    let file: str = id[0..n].clone()
+    let postfix: str = id[n..].clone()
+    if !postfix.starts_with("?") { return (file, "") }
+    let kept: Vec<str> = []
+    let rest: str = postfix[1..].clone()
+    for part in rest.split("&") {
+        if part.is_empty() { continue }
+        let name: view str = if text.find(part, "=") is .Some(eq) { part[0..eq] } else { part[0..] }
+        let has_val = text.find(part, "=") is .Some(eq) && eq + 1 < part.len()
+        if !has_val && (name == "worker" || name == "sharedworker" || name == "inline" || name == "url") { continue }
+        kept.push(part.clone())
+    }
+    if kept.is_empty() { (file, "") } else { (file, "?${std.text.join(kept, "&")}") }
+}
+
+/// `fileToDevUrl` for a worker entry (no SVG/asset inlining, respects `public_dir` and `base`).
+pub fn worker_dev_url(site: state.Site, file: str, postfix: str, worker_type: str) -> str needs { state.State } {
+    let c = site.config
+    let module = if !c.public_dir.is_empty() && url.is_in(c.public_dir, file) {
+            "/${url.relative(c.public_dir, file)}"
+        } else if file.starts_with("${c.root}/") {
+            file[c.root.len()..].clone()
+        } else {
+            "/@fs$file"
+        }
+    let query = "worker_file&type=$worker_type"
+    state.State.allow(file)
+    state.State.allow(url.inject("$file$postfix", query))
+    let browser = resolve.browser_url(c, module)
+    url.encode_path(url.inject("$browser$postfix", query))
+}
+
+/// Generates the `?worker` / `?sharedworker` wrapper module code (or `?worker&url`).
+pub fn worker_module(site: state.Site, id: str) -> str needs { state.State } {
+    let (file, postfix) = split_worker_request(id)
+    let dev_url = worker_dev_url(site, file, postfix, "module")
+    let quoted = text.quote(dev_url)
+    if url.has_word(id, "url") { return "export default $quoted" }
+    let ctor = if url.has(id, "sharedworker") { "SharedWorker" } else { "Worker" }
+    "export default function WorkerWrapper(options) {\n\treturn new $ctor($quoted, {\n\t\ttype: \"module\",\n\t\tname: options?.name\n\t});\n}\n"
+}
+
+/// Code prepended to a `?worker_file&type=<type>` module before import analysis.
+pub fn worker_file_prepend(site: state.Site, worker_type: str, env_code: str) -> str {
+    if worker_type == "module" { return "import \"/@vite/env\"\n;\n" }
+    if worker_type == "classic" {
+        let env_url = resolve.browser_url(site.config, "/@vite/env")
+        return "importScripts(${text.quote(env_url)})\n;\n"
+    }
+    if worker_type == "ignore" && !env_code.is_empty() { return "$env_code;\n" }
+    ""
+}
+
+/// Counts `\n` bytes in `s`.
+pub fn count_newlines(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+priv fn skip_ws(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && text.space_at(s, i) > 0 { i += text.space_at(s, i) }
+    i
+}
+
+/// Word boundary before `at` (`\b`).
+pub fn word_start(s: str, at: u64) -> bool {
+    at == 0 || (!text.is_word(s.byte(at - 1)) && s.byte(at - 1) != '$')
+}
+
+/// Word boundary after `end` (`\b`).
+pub fn word_end(s: str, end: u64) -> bool {
+    end >= s.len() || (!text.is_word(s.byte(end)) && s.byte(end) != '$')
+}
+
+/// Scans a string or template literal in `clean` starting at `start` (which must be `'`, `"`, or `` ` ``).
+/// Returns the byte offset just past the closing quote/backtick, or `.None`.
+pub fn scan_literal_end(clean: str, start: u64) -> Option<u64> {
+    if start >= clean.len() { return .None }
+    let q = clean.byte(start)
+    if q == '\'' || q == '"' {
+        let i = start + 1
+        while i < clean.len() {
+            if clean.byte(i) == q { return .Some(i + 1) }
+            i += 1
+        }
+        return .None
+    }
+    if q != '`' { return .None }
+    // Template literal: track `${ ... }` nesting.
+    let i = start + 1
+    let depth: u64 = 0
+    while i < clean.len() {
+        let b = clean.byte(i)
+        if depth == 0 {
+            if b == '`' { return .Some(i + 1) }
+            if b == '$' && i + 1 < clean.len() && clean.byte(i + 1) == '{' {
+                depth = 1
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        if b == '\'' || b == '"' || b == '`' {
+            i = scan_literal_end(clean, i) ?? { return .None }
+            continue
+        }
+        if b == '{' { depth += 1 }
+        else if b == '}' { depth -= 1 }
+        i += 1
+    }
+    .None
+}
+
+/// Matches `new URL(<str>, import.meta.url)` starting at `at` in `clean`.
+@derive(Copy)
+priv struct NewUrlMatch {
+    start: u64
+    end: u64
+    url_start: u64
+    url_end: u64
+}
+
+priv fn match_new_url_at(clean: str, at: u64) -> Option<NewUrlMatch> {
+    if !word_start(clean, at) || !clean[at..].starts_with("new") { return .None }
+    let i = at + 3
+    let ws = skip_ws(clean, i)
+    if ws == i || !clean[ws..].starts_with("URL") { return .None }
+    i = skip_ws(clean, ws + 3)
+    if i >= clean.len() || clean.byte(i) != '(' { return .None }
+    let url_start = skip_ws(clean, i + 1)
+    let url_end = scan_literal_end(clean, url_start) ?? { return .None }
+    if url_end - url_start <= 2 { return .None }
+    i = skip_ws(clean, url_end)
+    if i >= clean.len() || clean.byte(i) != ',' { return .None }
+    i = skip_ws(clean, i + 1)
+    if !clean[i..].starts_with("import.meta.url") || !word_end(clean, i + 15) { return .None }
+    i = skip_ws(clean, i + 15)
+    if i < clean.len() && clean.byte(i) == ',' { i = skip_ws(clean, i + 1) }
+    if i >= clean.len() || clean.byte(i) != ')' { return .None }
+    .Some(NewUrlMatch { start: at, end: i + 1, url_start, url_end })
+}
+
+/// Decodes a JS string or static template literal (including outer quotes).
+pub fn unquote_js(raw: str) -> Option<str> needs { tools.Native } {
+    if raw.len() < 2 { return .None }
+    let inner: str = raw[1..raw.len() - 1].clone()
+    if !inner.contains("\\") { return .Some(inner) }
+    let tree = (try tools.syntax_tree("str.js", "($raw)", .Js)).ok() ?? { return .Some(inner) }
+    let root = (try std.json.Value.parse(tree)).ok() ?? { return .Some(inner) }
+    let .Some(body) = root.get_view("body") else { return .Some(inner) }
+    let std.json.Value.List { items } = body else { return .Some(inner) }
+    if items.len() == 0 { return .Some(inner) }
+    let .Some(expr) = items[0].get_view("expression") else { return .Some(inner) }
+    if expr.get_view("type") is .Some(t) && t.as_str() == .Some("Literal") {
+        if expr.get_view("value") is .Some(v) && v.as_str() is .Some(s) { return .Some(s.clone()) }
+    }
+    if expr.get_view("type") is .Some(t) && t.as_str() == .Some("TemplateLiteral") {
+        if expr.get_view("quasis") is .Some(qs) && qs is .List { items: qlist } && qlist.len() > 0 {
+            if qlist[0].get_view("value") is .Some(val) {
+                if val.get_view("cooked") is .Some(ck) && ck.as_str() is .Some(s) { return .Some(s.clone()) }
+                if val.get_view("raw") is .Some(rw) && rw.as_str() is .Some(s) { return .Some(s.clone()) }
+            }
+        }
+    }
+    .Some(inner)
+}
+
+/// Finds matching `)` for an already-opened `(` starting at `from` in `clean`.
+pub fn find_closing_paren(clean: str, from: u64) -> Option<u64> {
+    let depth: u64 = 1
+    let i = from
+    while i < clean.len() {
+        let b = clean.byte(i)
+        if b == '(' { depth += 1 }
+        else if b == ')' {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Extracts worker `type` ("classic" | "module" | "ignore") from the options argument of `new Worker(url, opts)`.
+priv fn parse_worker_type(source: str, clean: str, id: str, after_url: u64) -> str needs { tools.Native } fails { state.Broken } {
+    let close = find_closing_paren(clean, after_url) ?? { return "classic" }
+    let comma = text.find(clean, ",", after_url) ?? { return "classic" }
+    if comma > close { return "classic" }
+    let raw_opts: str = source[comma + 1..close].clone()
+    if is_ignored(raw_opts) { return "ignore" }
+    let clean_opts: str = clean[comma + 1..close].clone()
+    let trimmed: str = text.trim(clean_opts).to_owned()
+    if trimmed.is_empty() { return "classic" }
+    if trimmed.ends_with(",") {
+        if text.rfind(clean_opts, ",") is .Some(last) { raw_opts = raw_opts[0..last].clone() }
+    }
+    let opts_start = comma + 1
+    let tree = tools.syntax_tree("worker-opts.js", "($raw_opts)", .Js) catch {
+        tools.Failed { .. } => fail broken("vite:worker-import-meta-url", "Vite is unable to parse the worker options as the value is not static. To ignore this error, please use /* @vite-ignore */ in the worker options.", id, source, .Some(opts_start))
+    }
+    let root = (try std.json.Value.parse(tree)).ok() ?? { return "classic" }
+    let .Some(body) = root.get_view("body") else { return "classic" }
+    let std.json.Value.List { items } = body else { return "classic" }
+    if items.len() == 0 { return "classic" }
+    let .Some(expr) = items[0].get_view("expression") else { return "classic" }
+    let expr_type = if expr.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+    if expr_type == "Literal" && expr.get_view("value") is .Some(v) && v.is_null() { return "classic" }
+    if expr_type == "Identifier" && expr.get_view("name") is .Some(nm) && nm.as_str() == .Some("undefined") { return "classic" }
+    if expr_type != "ObjectExpression" {
+        fail broken("vite:worker-import-meta-url", "Vite is unable to parse the worker options as the value is not static. To ignore this error, please use /* @vite-ignore */ in the worker options.", id, source, .Some(opts_start))
+    }
+    let .Some(props_val) = expr.get_view("properties") else { return "classic" }
+    let std.json.Value.List { items: props } = props_val else { return "classic" }
+    let last_spread: Option<u64> = .None
+    let type_idx: Option<u64> = .None
+    let type_val_str: Option<str> = .None
+    let type_is_literal = false
+    for idx in 0..props.len() {
+        let p = props[idx].clone()
+        let pt = if p.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+        if pt == "SpreadElement" { last_spread = .Some(idx); continue }
+        if pt == "Property" {
+            let is_type_key = if p.get_view("key") is .Some(k) {
+                let kt = if k.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+                (kt == "Identifier" && k.get_view("name") is .Some(nm) && nm.as_str() == .Some("type"))
+                    || (kt == "Literal" && k.get_view("value") is .Some(vl) && vl.as_str() == .Some("type"))
+            } else { false }
+            if is_type_key {
+                type_idx = .Some(idx)
+                if p.get_view("value") is .Some(v) && v.get_view("type") is .Some(vt) && vt.as_str() == .Some("Literal") {
+                    type_is_literal = true
+                    type_val_str = if v.get_view("value") is .Some(vl) && vl.as_str() is .Some(s) { .Some(s.clone()) } else { .None }
+                } else {
+                    type_is_literal = false
+                    type_val_str = .None
+                }
+            }
+        }
+    }
+    if type_idx.is_none() && last_spread.is_none() { return "classic" }
+    if last_spread is .Some(sp) {
+        if type_idx is .Some(ti) && ti < sp || type_idx.is_none() {
+            fail broken("vite:worker-import-meta-url", "Expected object spread to be used before the definition of the type property. Vite needs a static value for the type property to correctly infer it.", id, source, .Some(opts_start))
+        }
+    }
+    if !type_is_literal {
+        fail broken("vite:worker-import-meta-url", "Expected worker options type property to be a literal value.", id, source, .Some(opts_start))
+    }
+    if type_val_str == .Some("module") { "module" } else { "classic" }
+}
+
+/// `vite:worker-import-meta-url`: rewrites `new Worker(new URL('./w.ts', import.meta.url), opts)` and `new SharedWorker(...)`.
+pub fn transform_worker_import_meta_url(site: state.Site, id: str, source: str) -> Option<str> needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+    if !source.contains("import.meta.url") || !source.contains("new URL") || !source.contains("Worker") { return .None }
+    let clean = strip_literals(source)
+    let edits: Vec<SimpleEdit> = []
+    let pos: u64 = 0
+    while text.find(clean, "new", pos) is .Some(at) {
+        pos = at + 3
+        if !word_start(clean, at) { continue }
+        let ws = skip_ws(clean, at + 3)
+        if ws == at + 3 { continue }
+        let ctor_len: u64 = if clean[ws..].starts_with("Worker") && word_end(clean, ws + 6) { 6 }
+            else if clean[ws..].starts_with("SharedWorker") && word_end(clean, ws + 12) { 12 }
+            else { continue }
+        let open = skip_ws(clean, ws + ctor_len)
+        if open >= clean.len() || clean.byte(open) != '(' { continue }
+        let arg_at = skip_ws(clean, open + 1)
+        let .Some(m) = match_new_url_at(clean, arg_at) else { continue }
+        pos = m.end
+        let raw_url: str = source[m.url_start..m.url_end].clone()
+        if raw_url.starts_with("`") && raw_url.contains("$${") {
+            fail broken("vite:worker-import-meta-url", "`new URL(url, import.meta.url)` is not supported in dynamic template string.", id, source, .Some(m.start))
+        }
+        let worker_type = parse_worker_type(source, clean, id, m.end)?
+        let u = unquote_js(raw_url) ?? raw_url[1..raw_url.len() - 1].clone()
+        let split_at = url.clean_len(u)
+        let url_without: str = u[0..split_at].clone()
+        let postfix: str = u[split_at..].clone()
+        let query_postfix: str = if postfix.starts_with("?") { postfix } else { "" }
+        let file = resolve_url_target(site, id, url_without)?
+        let clean_file = url.clean(file).to_owned()
+        let dev_url = worker_dev_url(site, clean_file, query_postfix, worker_type)
+        let vite_ignore = "/* @vite-ignore */"
+        edits.push(SimpleEdit {
+            from: m.start
+            to: m.end
+            with: "new URL($vite_ignore ${text.quote(dev_url)}, '' + import.meta.url)"
+        })
+    }
+    if edits.is_empty() { return .None }
+    .Some(apply_simple(source, move edits))
+}
+
+/// Resolves the target path of a `new URL(u, import.meta.url)` expression.
+priv fn resolve_url_target(site: state.Site, id: str, u: str) -> str needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
+    let dir: str = url.dir(url.clean(id)).to_owned()
+    if u.starts_with(".") {
+        let resolved = resolve.find(site, u, id, .NewUrl)?
+        if resolved is .Some(found) { return found }
+        return conf.resolve_path(dir, u)
+    }
+    if resolve.find(site, u, id, .NewUrl)? is .Some(found) { return found }
+    if u.starts_with("/") && !site.config.public_dir.is_empty() {
+        return conf.resolve_path(site.config.public_dir, u[1..].clone())
+    }
+    conf.resolve_path(dir, u)
+}
+
+/// Finds `?` query delimiter outside `${ ... }` in a template literal.
+priv fn query_delimiter_index(raw_url: str) -> Option<u64> {
+    let brackets: u64 = 0
+    for i in 0..raw_url.len() {
+        let b = raw_url.byte(i)
+        if b == '{' { brackets += 1 }
+        else if b == '}' && brackets > 0 { brackets -= 1 }
+        else if b == '?' && brackets == 0 { return .Some(i) }
+    }
+    .None
+}
+
+/// Builds a glob pattern from a `TemplateLiteral` ESTree node (`buildGlobPattern` in `assetImportMetaUrl.ts`).
+priv fn build_template_glob_pattern(pure_url: str) -> Option<str> needs { tools.Native } {
+    let tree = (try tools.syntax_tree("url.js", "($pure_url)", .Js)).ok() ?? { return .None }
+    let root = (try std.json.Value.parse(tree)).ok() ?? { return .None }
+    let .Some(body) = root.get_view("body") else { return .None }
+    let std.json.Value.List { items } = body else { return .None }
+    if items.len() == 0 { return .None }
+    let .Some(expr) = items[0].get_view("expression") else { return .None }
+    let .Some(qs) = expr.get_view("quasis") else { return .None }
+    let std.json.Value.List { items: quasis } = qs else { return .None }
+    let .Some(es) = expr.get_view("expressions") else { return .None }
+    let std.json.Value.List { items: exprs } = es else { return .None }
+    if exprs.len() == 0 { return .None }
+    let pattern: str = ""
+    let last_is_glob = false
+    for i in 0..quasis.len() {
+        let raw = if quasis[i].get_view("value") is .Some(v) && v.get_view("raw") is .Some(r) { r.as_str() ?? "" } else { "" }
+        if !raw.is_empty() {
+            pattern.push(raw)
+            last_is_glob = false
+        }
+        if i < exprs.len() && !last_is_glob {
+            pattern.push("*")
+            last_is_glob = true
+        }
+    }
+    .Some(pattern)
+}
+
+/// Computes `fileToDevUrl` for `new URL(u, import.meta.url)` (handles SVG inline, `?inline`, `public/`, and `base`).
+priv fn asset_dev_url(site: state.Site, file_with_query: str, mut files: Vec<graph.Stamp>) -> str needs { state.State, std.sys.Fs } {
+    let c = site.config
+    let is_pub = resolve.is_public(site, file_with_query)
+    let clean_id: str = url.clean(file_with_query).to_owned()
+    let disk_file = if is_pub { "${c.public_dir}$clean_id" } else { clean_id.clone() }
+    if url.has_word(file_with_query, "inline") {
+        if (try std.sys.Fs.read(disk_file)).ok() is .Some(bytes) {
+            if serve.stamp_of(disk_file) is .Some(st) { files.push(st) }
+            return serve.data_url(disk_file, bytes)
+        }
+    }
+    if clean_id.ends_with(".svg") && !url.has_word(file_with_query, "no-inline") && !file_with_query.contains("#") {
+        if (try std.sys.Fs.read(disk_file)).ok() is .Some(bytes) {
+            if serve.stamp_of(disk_file) is .Some(st) { files.push(st) }
+            if bytes.len() < c.inline_limit && !std.text.from_utf8_lossy(bytes.view_of()).starts_with("version https://git-lfs.github.com") {
+                return serve.data_url(disk_file, bytes)
+            }
+        }
+    }
+    if !is_pub {
+        if serve.stamp_of(disk_file) is .Some(st) { files.push(st) }
+        state.State.allow(disk_file)
+    }
+    let module = if is_pub {
+            file_with_query.clone()
+        } else if !c.public_dir.is_empty() && url.is_in(c.public_dir, clean_id) {
+            "/${url.relative(c.public_dir, clean_id)}${file_with_query[clean_id.len()..]}"
+        } else if file_with_query.starts_with("${c.root}/") {
+            file_with_query[c.root.len()..].clone()
+        } else {
+            "/@fs$file_with_query"
+        }
+    url.encode_path(resolve.browser_url(c, module))
+}
+
+/// `vite:asset-import-meta-url`: rewrites `new URL("./...", import.meta.url)` to dev asset URLs
+/// (or `import.meta.glob` for dynamic template URLs).
+pub fn transform_asset_import_meta_url(site: state.Site, id: str, source: str, mut files: Vec<graph.Stamp>) -> Option<str> needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
+    if !source.contains("import.meta.url") || !source.contains("new URL") { return .None }
+    if id == "${site.config.client()}/client.mjs" { return .None }
+    let clean = strip_literals(source)
+    let edits: Vec<SimpleEdit> = []
+    let pos: u64 = 0
+    while text.find(clean, "new", pos) is .Some(at) {
+        pos = at + 3
+        let .Some(m) = match_new_url_at(clean, at) else { continue }
+        pos = m.end
+        if is_ignored(source[m.start..m.url_start]) { continue }
+        let raw_url: str = source[m.url_start..m.url_end].clone()
+        // Dynamic template string: `new URL(`./dir/${name}.png`, import.meta.url)`
+        if raw_url.starts_with("`") && raw_url.contains("$${") {
+            let (pure_url, query_str) = if query_delimiter_index(raw_url) is .Some(q) {
+                ("${raw_url[0..q]}`", raw_url[q..raw_url.len() - 1].clone())
+            } else { (raw_url.clone(), "") }
+            let .Some(pattern) = build_template_glob_pattern(pure_url) else { continue }
+            if pattern.starts_with("*") { continue }
+            let glob_query = url.inject(query_str, "url")
+            edits.push(SimpleEdit {
+                from: m.start
+                to: m.end
+                with: "new URL((import.meta.glob(${text.quote(pattern)}, {\"eager\":true,\"import\":\"default\",\"query\":${text.quote(glob_query)}}))[$pure_url], import.meta.url)"
+            })
+            continue
+        }
+        let u = unquote_js(raw_url) ?? raw_url[1..raw_url.len() - 1].clone()
+        if url.is_data(u) || url.is_external(u) { continue }
+        let target = if u.starts_with("/") && resolve.is_public(site, u) {
+            u.clone()
+        } else {
+            resolve_url_target(site, id, u)?
+        }
+        let dev_url = asset_dev_url(site, target, mut files)
+        edits.push(SimpleEdit {
+            from: m.start
+            to: m.end
+            with: "new URL(${text.quote(dev_url)}, '' + import.meta.url)"
+        })
+    }
+    if edits.is_empty() { return .None }
+    .Some(apply_simple(source, move edits))
+}
+
+/// Simple span replacement helper shared by `worker.blood` and `glob.blood`.
+pub struct SimpleEdit {
+    from: u64
+    to: u64
+    with: str
+}
+
+pub fn apply_simple(source: str, move edits: Vec<SimpleEdit>, front: str = "") -> str {
+    if edits.is_empty() && front.is_empty() { return source.clone() }
+    edits.sort_by { a, b => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
+    let out = std.bytes.Bytes.with_capacity(source.len() + front.len() + edits.len() * 32)
+    out.push_str(front)
+    let at: u64 = 0
+    for e in edits {
+        if e.from < at { continue }
+        out.push_str(source[at..e.from])
+        out.push_str(e.with)
+        at = e.to
+    }
+    out.push_str(source[at..])
+    text.of(move out)
+}

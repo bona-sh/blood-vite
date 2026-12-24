@@ -147,6 +147,38 @@ priv fn push_field(mut out: std.bytes.Bytes, name: str, value: str) {
     out.push_str(value)
 }
 
+/// Shifts a map's mappings down by `lines` generated lines (e.g. when prepending `import "/@vite/env"\n;\n`
+/// to a worker file), emitting Vite's combined sourcemap key order.
+pub fn shift_lines(map: str, lines: u64, file: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(map))
+    let mappings: str = ""
+    let names: str = "[]"
+    let ignore_list: str = "[]"
+    let sources: str = "[]"
+    let sources_content: Option<str> = .None
+    while c.next_field()? is .Some(f) {
+        let key = std.text.from_utf8_lossy(f.key_raw)
+        if key == "mappings" { mappings = f.value.as_str()? }
+        else if key == "names" { names = std.text.from_utf8_lossy(f.value.raw()?) }
+        else if key == "ignoreList" { ignore_list = std.text.from_utf8_lossy(f.value.raw()?) }
+        else if key == "sources" { sources = std.text.from_utf8_lossy(f.value.raw()?) }
+        else if key == "sourcesContent" { sources_content = .Some(std.text.from_utf8_lossy(f.value.raw()?)) }
+        else { let _ = f.value.raw()? }
+    }
+    let shifted = "${std.text.repeat(";", lines)}$mappings"
+    let out = std.bytes.Bytes.with_capacity(map.len() + lines + file.len() + 64)
+    out.push_byte('{')
+    push_field(mut out, "version", "3")
+    push_field(mut out, "mappings", text.quote(shifted))
+    push_field(mut out, "names", names)
+    push_field(mut out, "ignoreList", ignore_list)
+    push_field(mut out, "sources", sources)
+    if sources_content is .Some(sc) { push_field(mut out, "sourcesContent", sc) }
+    push_field(mut out, "file", text.quote(file))
+    out.push_byte('}')
+    text.of(move out)
+}
+
 /// A place in what somebody wrote. `line` starts at 1 and `column` at 0.
 /// `name` is what it is called in the source, when the map says so.
 pub struct Origin { source: str, line: u64, column: u64, name: str }

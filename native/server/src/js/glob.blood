@@ -1,0 +1,741 @@
+/// `import.meta.glob` and variable dynamic `import(\`...\`)` transforms, plus glob pattern
+/// matching for file discovery and watcher invalidation. Translates Vite's
+/// `plugins/importMetaGlob.ts` and `plugins/dynamicImportVars.ts`.
+namespace js
+
+pub const DYNAMIC_IMPORT_HELPER_ID: str = "\0vite/dynamic-import-helper.js"
+
+pub const DYNAMIC_IMPORT_HELPER_CODE: str = "export default (glob, path, segs) => {\n\tconst v = glob[path];\n\tif (v) return typeof v === \"function\" ? v() : Promise.resolve(v);\n\treturn new Promise((_, reject) => {\n\t\t(typeof queueMicrotask === \"function\" ? queueMicrotask : setTimeout)(reject.bind(null, /* @__PURE__ */ new Error(\"Unknown variable dynamic import: \" + path + (path.split(\"/\").length !== segs ? \". Note that variables only represent file names one level deep.\" : \"\"))));\n\t});\n}"
+
+/// A compiled `import.meta.glob` matcher kept in the module graph for create/delete HMR invalidation.
+pub struct GlobRule {
+    affirmed: Vec<str>
+    negated: Vec<str>
+    exhaustive: bool
+    case_sensitive: bool
+    root: str = ""
+}
+
+/// Does any rule in `rules` match `file`?
+pub fn glob_any_matches(rules: Vec<GlobRule>, file: str) -> bool {
+    for r in rules {
+        if rule_matches(r, file) { return true }
+    }
+    false
+}
+
+/// Matching options for `glob_match`.
+@derive(Copy)
+pub struct GlobMatchOptions {
+    dot: bool = false
+    case_sensitive: bool = true
+}
+
+/// Does `r` match `file`: `(affirmed empty || any affirmed matches) && !any negated matches`.
+pub fn rule_matches(r: GlobRule, file: str) -> bool {
+    let in_root = !r.root.is_empty() && url.is_in(r.root, file)
+    let rel: str = if in_root { url.relative(r.root, file) } else { "" }
+    let check_nm: view str = if in_root { rel } else { file }
+    if !r.exhaustive && (check_nm.contains("/node_modules/") || check_nm.starts_with("node_modules/")) { return false }
+    let opts = GlobMatchOptions { dot: r.exhaustive, case_sensitive: r.case_sensitive }
+    let ok = r.affirmed.is_empty()
+    if !ok {
+        for p in r.affirmed {
+            let hit = if !p.starts_with("/") && in_root { glob_match(p, rel, opts) } else { glob_match(p, file, opts) }
+            if hit { ok = true; break }
+        }
+    }
+    if !ok { return false }
+    for p in r.negated {
+        let hit = if !p.starts_with("/") && in_root { glob_match(p, rel, opts) } else { glob_match(p, file, opts) }
+        if hit { return false }
+    }
+    true
+}
+
+/// Expands top-level and nested `{a,b,c}` brace groups in a glob pattern.
+pub fn expand_braces(pattern: str) -> Vec<str> {
+    // Find the first unescaped `{` with a matching `}` containing a top-level `,`.
+    let n = pattern.len()
+    let i: u64 = 0
+    while i < n {
+        let b = pattern.byte(i)
+        if b == '\\' { i += 2; continue }
+        if b == '{' {
+            let depth: u64 = 1
+            let j = i + 1
+            let parts: Vec<str> = []
+            let part_start = j
+            let found_close = false
+            while j < n {
+                let c = pattern.byte(j)
+                if c == '\\' { j += 2; continue }
+                if c == '{' { depth += 1 }
+                else if c == '}' {
+                    depth -= 1
+                    if depth == 0 {
+                        parts.push(pattern[part_start..j].clone())
+                        found_close = true
+                        break
+                    }
+                } else if c == ',' && depth == 1 {
+                    parts.push(pattern[part_start..j].clone())
+                    part_start = j + 1
+                }
+                j += 1
+            }
+            if found_close && parts.len() > 1 {
+                let prefix: str = pattern[0..i].clone()
+                let suffix: str = pattern[j + 1..].clone()
+                let out: Vec<str> = []
+                for part in parts {
+                    for expanded in expand_braces("$prefix$part$suffix") { out.push(expanded.clone()) }
+                }
+                return out
+            }
+        }
+        i += 1
+    }
+    [pattern.clone()]
+}
+
+/// Matches a single path against a glob pattern (`*`, `?`, `**`, `[abc]`, `{a,b}`, `\`).
+pub fn glob_match(pattern: str, path: str, opts: GlobMatchOptions = GlobMatchOptions {}) -> bool {
+    let p_in = if opts.case_sensitive { pattern.clone() } else { text.lower(pattern) }
+    let s_in = if opts.case_sensitive { path.clone() } else { text.lower(path) }
+    for alt in expand_braces(p_in) {
+        if match_segments(alt, s_in, opts.dot) { return true }
+    }
+    false
+}
+
+priv fn split_path(s: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for p in s.split("/") { parts.push(p.clone()) }
+    parts
+}
+
+priv fn match_segments(pattern: str, path: str, dot: bool) -> bool {
+    let p_segs = split_path(pattern)
+    let s_segs = split_path(path)
+    match_seg_rec(p_segs, 0, s_segs, 0, dot)
+}
+
+priv fn match_seg_rec(p: Vec<str>, pi: u64, s: Vec<str>, si: u64, dot: bool) -> bool {
+    if pi == p.len() && si == s.len() { return true }
+    if pi == p.len() { return false }
+    if p[pi] == "**" {
+        // Skip consecutive `**`
+        let next_pi = pi + 1
+        while next_pi < p.len() && p[next_pi] == "**" { next_pi += 1 }
+        if next_pi == p.len() {
+            // Trailing `**` matches all remaining segments unless dotfile blocked.
+            if !dot {
+                for k in si..s.len() { if s[k].starts_with(".") && s[k] != "." && s[k] != ".." { return false } }
+            }
+            return true
+        }
+        for k in si..=s.len() {
+            if k > si && !dot && s[k - 1].starts_with(".") && s[k - 1] != "." && s[k - 1] != ".." { break }
+            if match_seg_rec(p, next_pi, s, k, dot) { return true }
+        }
+        return false
+    }
+    if si == s.len() { return false }
+    let pseg = p[pi]
+    let sseg = s[si]
+    if !dot && sseg.starts_with(".") && sseg != "." && sseg != ".." && !pseg.starts_with(".") { return false }
+    if !match_part(pseg, 0, sseg, 0) { return false }
+    match_seg_rec(p, pi + 1, s, si + 1, dot)
+}
+
+/// Matches a single path segment against a pattern segment (`*`, `?`, `[...]`, `\`).
+priv fn match_part(pat: str, pi_in: u64, seg: str, si_in: u64) -> bool {
+    let pi = pi_in
+    let si = si_in
+    let pn = pat.len()
+    let sn = seg.len()
+    while pi < pn {
+        let pb = pat.byte(pi)
+        if pb == '*' {
+            while pi < pn && pat.byte(pi) == '*' { pi += 1 }
+            if pi == pn { return true }
+            for k in si..=sn {
+                if match_part(pat, pi, seg, k) { return true }
+            }
+            return false
+        }
+        if si >= sn { return false }
+        if pb == '?' {
+            pi += 1
+            si += 1
+            continue
+        }
+        if pb == '\\' && pi + 1 < pn {
+            if pat.byte(pi + 1) != seg.byte(si) { return false }
+            pi += 2
+            si += 1
+            continue
+        }
+        if pb == '[' {
+            let .Some((matched, next_pi)) = match_char_class(pat, pi + 1, seg.byte(si)) else {
+                if seg.byte(si) != '[' { return false }
+                pi += 1
+                si += 1
+                continue
+            }
+            if !matched { return false }
+            pi = next_pi
+            si += 1
+            continue
+        }
+        if pb != seg.byte(si) { return false }
+        pi += 1
+        si += 1
+    }
+    si == sn
+}
+
+priv fn match_char_class(pat: str, start: u64, ch: u8) -> Option<(bool, u64)> {
+    let n = pat.len()
+    let i = start
+    if i >= n { return .None }
+    let negate = pat.byte(i) == '!' || pat.byte(i) == '^'
+    if negate { i += 1 }
+    let matched = false
+    let first = true
+    while i < n {
+        let b = pat.byte(i)
+        if b == ']' && !first {
+            return .Some((if negate { !matched } else { matched }, i + 1))
+        }
+        first = false
+        let lo = b
+        if b == '\\' && i + 1 < n { i += 1; lo = pat.byte(i) }
+        if i + 2 < n && pat.byte(i + 1) == '-' && pat.byte(i + 2) != ']' {
+            let hi = pat.byte(i + 2)
+            if ch >= lo && ch <= hi { matched = true }
+            i += 3
+        } else {
+            if ch == lo { matched = true }
+            i += 1
+        }
+    }
+    .None
+}
+
+/// Static directory prefix before any glob wildcard (`*`, `?`, `[`, `{`).
+pub fn glob_base_dir(pattern: str, fallback: str) -> str {
+    let segs = split_path(pattern)
+    let kept: Vec<str> = []
+    for s in segs {
+        if has_glob_meta(s) { break }
+        kept.push(s.clone())
+    }
+    if kept.is_empty() { return fallback.clone() }
+    let joined = std.text.join(kept, "/")
+    if joined.is_empty() { return if pattern.starts_with("/") { "/" } else { fallback.clone() } }
+    // If the whole pattern had no wildcards, it's a file path; walk its parent directory.
+    if kept.len() == segs.len() {
+        let parent: str = url.dir(joined).to_owned()
+        return if parent == "." { fallback.clone() } else { parent }
+    }
+    joined
+}
+
+priv fn has_glob_meta(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '*' || b == '?' || b == '[' || b == '{' { return true }
+    }
+    false
+}
+
+/// Walks the filesystem to collect all files matching `rule`, sorted lexicographically.
+pub fn walk_glob(rule: GlobRule, root: str, skip_file: str) -> Vec<str> needs { std.sys.Fs } {
+    let bases: Vec<str> = []
+    for pat in rule.affirmed {
+        let base = glob_base_dir(pat, root)
+        if !bases.contains(base) { bases.push(base) }
+    }
+    if bases.is_empty() { return [] }
+    // Drop bases already covered by a parent base in the list.
+    let roots: Vec<str> = []
+    for b in bases {
+        let covered = for other in bases {
+            if other != b && url.is_in(other, b) { break true }
+        } else { false }
+        if !covered { roots.push(b.clone()) }
+    }
+    let found: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for dir in roots { walk_dir(dir, rule, skip_file, 0, mut seen, mut found) }
+    found.sort()
+    found
+}
+
+priv fn walk_dir(dir: str, rule: GlobRule, skip_file: str, depth: u64, mut seen: Set<str>, mut found: Vec<str>) needs { std.sys.Fs } {
+    if depth > 64 { return }
+    let list: Vec<std.sys.DirEntry> = (try std.sys.Fs.list(dir)).ok() ?? { return }
+    for e in list {
+        if !rule.exhaustive && e.name == "node_modules" { continue }
+        if !rule.exhaustive && e.name == ".git" { continue }
+        let full = if dir == "/" { "/${e.name}" } else { "$dir/${e.name}" }
+        if e.kind == .Dir {
+            walk_dir(full, rule, skip_file, depth + 1, mut seen, mut found)
+            continue
+        }
+        if e.kind == .Symlink {
+            let st = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full))).ok() ?? { continue }
+            if st.kind == .Dir {
+                walk_dir(full, rule, skip_file, depth + 1, mut seen, mut found)
+                continue
+            }
+            if st.kind != .File { continue }
+        } else if e.kind != .File { continue }
+        if full == skip_file { continue }
+        if rule_matches(rule, full) && seen.insert(full.clone()) { found.push(full) }
+    }
+}
+
+/// Options parsed from the second argument of `import.meta.glob(globs, options)`.
+priv struct GlobOptions {
+    eager: bool = false
+    import_name: str = ""
+    query: str = ""
+    base: str = ""
+    exhaustive: bool = false
+    case_sensitive: bool = true
+}
+
+priv fn is_virtual(id: str) -> bool { id.starts_with("virtual:") || id.starts_with("\0") || !id.contains("/") }
+
+/// `toAbsoluteGlob`
+priv fn to_absolute_glob(site: state.Site, glob_in: str, importer: str, opt_base: str) -> str fails { state.Broken } {
+    let pre = if glob_in.starts_with("!") { "!" } else { "" }
+    let pat: str = if glob_in.starts_with("!") { glob_in[1..].clone() } else { glob_in.clone() }
+    let root = site.config.root
+    let dir = if !opt_base.is_empty() {
+            if opt_base.starts_with("/") { url.normalize("$root/${opt_base[1..]}") }
+            else { conf.resolve_path(if is_virtual(importer) { root.clone() } else { url.dir(importer).to_owned() }, opt_base) }
+        } else if is_virtual(importer) { root.clone() } else { url.dir(importer).to_owned() }
+    if pat.starts_with("/") { return "$pre${url.normalize("$root/${pat[1..]}")}" }
+    if pat.starts_with("./") { return "$pre${url.normalize("$dir/${pat[2..]}")}" }
+    if pat.starts_with("../") { return "$pre${url.normalize("$dir/$pat")}" }
+    if pat.starts_with("**") { return "$pre$pat" }
+    if resolve.alias(site.config, pat) is .Some(aliased) && aliased.starts_with("/") {
+        return "$pre${url.normalize(aliased)}"
+    }
+    fail broken("vite:import-glob", "Invalid glob: \"$pat\" (resolved: \"$pat\"). It must start with '/' or './'", importer, "", .None)
+}
+
+priv fn stringify_query_object(obj: std.json.Value, id: str, source: str, at: u64) -> str fails { state.Broken } {
+    let .Some(props_v) = obj.get_view("properties") else { return "" }
+    let std.json.Value.List { items: props } = props_v else { return "" }
+    let pairs: Vec<str> = []
+    for idx in 0..props.len() {
+        let p = props[idx].clone()
+        let pt = if p.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+        if pt != "Property" { fail broken("vite:import-glob", "Vite is unable to parse the glob options as the value is not static", id, source, .Some(at)) }
+        let key = prop_key(p) ?? { fail broken("vite:import-glob", "Vite is unable to parse the glob options as the value is not static", id, source, .Some(at)) }
+        let .Some(val) = p.get_view("value") else { fail broken("vite:import-glob", "Vite is unable to parse the glob options as the value is not static", id, source, .Some(at)) }
+        let s = literal_to_query_val(val) ?? { fail broken("vite:import-glob", "Expected glob option \"query.$key\" to be of type string, number, or boolean", id, source, .Some(at)) }
+        if s.is_empty() { pairs.push(url.encode_component(key)) }
+        else { pairs.push("${url.encode_component(key)}=${url.encode_component(s)}") }
+    }
+    std.text.join(pairs, "&")
+}
+
+priv fn literal_to_query_val(node: std.json.Value) -> Option<str> {
+    let nt = if node.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+    if nt == "Literal" {
+        let .Some(v) = node.get_view("value") else { return .None }
+        if v.as_str() is .Some(s) { return .Some(s.clone()) }
+        if v.as_bool() is .Some(b) { return .Some(if b { "true" } else { "false" }) }
+        if v.as_i64() is .Some(n) { return .Some(std.text.show(n)) }
+        if v.as_u64() is .Some(n) { return .Some(std.text.show(n)) }
+        if node.get_view("raw") is .Some(r) && r.as_str() is .Some(s) { return .Some(s.clone()) }
+    }
+    if nt == "TemplateLiteral" {
+        if node.get_view("expressions") is .Some(es) && es is .List { items } && items.len() == 0 {
+            if node.get_view("quasis") is .Some(qs) && qs is .List { items: qlist } && qlist.len() > 0 {
+                if qlist[0].get_view("value") is .Some(val) && val.get_view("raw") is .Some(r) && r.as_str() is .Some(s) { return .Some(s.clone()) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn prop_key(p: std.json.Value) -> Option<str> {
+    let computed = p.get_view("computed") is .Some(c) && c.as_bool() == .Some(true)
+    if computed { return .None }
+    let .Some(k) = p.get_view("key") else { return .None }
+    let kt = if k.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+    if kt == "Identifier" { if k.get_view("name") is .Some(nm) && nm.as_str() is .Some(s) { return .Some(s.clone()) } }
+    if kt == "Literal" { if k.get_view("value") is .Some(v) && v.as_str() is .Some(s) { return .Some(s.clone()) } }
+    .None
+}
+
+priv fn extract_string_arg(node: std.json.Value, id: str, source: str, at: u64) -> str fails { state.Broken } {
+    let nt = if node.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+    if nt == "Literal" {
+        if node.get_view("value") is .Some(v) && v.as_str() is .Some(s) { return s.clone() }
+        fail broken("vite:import-glob", "Invalid glob import syntax: Expected glob to be a string", id, source, .Some(at))
+    }
+    if nt == "TemplateLiteral" {
+        if node.get_view("expressions") is .Some(es) && es is .List { items } && items.len() > 0 {
+            fail broken("vite:import-glob", "Invalid glob import syntax: Expected glob to be a string, but got dynamic template literal", id, source, .Some(at))
+        }
+        if node.get_view("quasis") is .Some(qs) && qs is .List { items: qlist } && qlist.len() > 0 {
+            if qlist[0].get_view("value") is .Some(val) && val.get_view("raw") is .Some(r) && r.as_str() is .Some(s) { return s.clone() }
+        }
+    }
+    fail broken("vite:import-glob", "Invalid glob import syntax: Could only use literals", id, source, .Some(at))
+}
+
+priv fn parse_glob_options(obj: std.json.Value, id: str, source: str, at: u64) -> GlobOptions fails { state.Broken } {
+    let opts = GlobOptions {}
+    let as_opt: str = ""
+    let has_query = false
+    let .Some(props_v) = obj.get_view("properties") else { return opts }
+    let std.json.Value.List { items: props } = props_v else { return opts }
+    for idx in 0..props.len() {
+        let p = props[idx].clone()
+        let pt = if p.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+        if pt != "Property" { fail broken("vite:import-glob", "Vite is unable to parse the glob options as the value is not static", id, source, .Some(at)) }
+        let key = prop_key(p) ?? { fail broken("vite:import-glob", "Vite is unable to parse the glob options as the value is not static", id, source, .Some(at)) }
+        let .Some(val) = p.get_view("value") else { fail broken("vite:import-glob", "Vite is unable to parse the glob options as the value is not static", id, source, .Some(at)) }
+        let vt = if val.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+        match key {
+            "eager" => {
+                let .Some(b) = val.get_view("value") else { fail broken("vite:import-glob", "Expected glob option \"eager\" to be of type boolean", id, source, .Some(at)) }
+                opts.eager = b.as_bool() ?? { fail broken("vite:import-glob", "Expected glob option \"eager\" to be of type boolean", id, source, .Some(at)) }
+            }
+            "exhaustive" => {
+                let .Some(v) = val.get_view("value") else { fail broken("vite:import-glob", "Expected glob option \"exhaustive\" to be of type boolean", id, source, .Some(at)) }
+                opts.exhaustive = v.as_bool() ?? { fail broken("vite:import-glob", "Expected glob option \"exhaustive\" to be of type boolean", id, source, .Some(at)) }
+            }
+            "caseSensitive" => {
+                let .Some(v) = val.get_view("value") else { fail broken("vite:import-glob", "Expected glob option \"caseSensitive\" to be of type boolean", id, source, .Some(at)) }
+                opts.case_sensitive = v.as_bool() ?? { fail broken("vite:import-glob", "Expected glob option \"caseSensitive\" to be of type boolean", id, source, .Some(at)) }
+            }
+            "import" => opts.import_name = extract_string_arg(val, id, source, at)?
+            "as" => as_opt = extract_string_arg(val, id, source, at)?
+            "base" => {
+                let b = extract_string_arg(val, id, source, at)?
+                if b.starts_with("!") { fail broken("vite:import-glob", "Option \"base\" cannot start with \"!\"", id, source, .Some(at)) }
+                if !b.starts_with("/") && !b.starts_with("./") && !b.starts_with("../") {
+                    fail broken("vite:import-glob", "Option \"base\" must start with '/', './' or '../', but got \"$b\"", id, source, .Some(at))
+                }
+                opts.base = b
+            }
+            "query" => {
+                has_query = true
+                if vt == "ObjectExpression" { opts.query = stringify_query_object(val, id, source, at)? }
+                else { opts.query = extract_string_arg(val, id, source, at)? }
+            }
+            _ => fail broken("vite:import-glob", "Unknown glob option \"$key\"", id, source, .Some(at))
+        }
+    }
+    if !as_opt.is_empty() && has_query {
+        fail broken("vite:import-glob", "Options \"as\" and \"query\" cannot be used together", id, source, .Some(at))
+    }
+    if !as_opt.is_empty() {
+        if as_opt == "raw" || as_opt == "url" {
+            if !opts.import_name.is_empty() && opts.import_name != "default" && opts.import_name != "*" {
+                fail broken("vite:import-glob", "Option \"import\" can only be \"default\" or \"*\" when \"as\" is \"$as_opt\", but got \"${opts.import_name}\"", id, source, .Some(at))
+            }
+            if opts.import_name.is_empty() { opts.import_name = "default" }
+        }
+        opts.query = as_opt
+    }
+    if !opts.query.is_empty() && !opts.query.starts_with("?") { opts.query = "?${opts.query}" }
+    opts
+}
+
+/// Checks if `clean[0..start]` ends with `\bObject.<method>(\s*`.
+priv fn ends_with_object_call(clean: str, start: u64, method: str) -> bool {
+    let i = start
+    while i > 0 && (clean.byte(i - 1) == ' ' || clean.byte(i - 1) == '\t' || clean.byte(i - 1) == '\n' || clean.byte(i - 1) == '\r') { i -= 1 }
+    if i == 0 || clean.byte(i - 1) != '(' { return false }
+    i -= 1
+    let prefix = "Object.$method"
+    if i < prefix.len() { return false }
+    let p_start = i - prefix.len()
+    clean[p_start..i] == prefix && word_start(clean, p_start)
+}
+
+/// `vite:import-glob`: expands all `import.meta.glob(...)` calls and collects `GlobRule`s for HMR.
+pub fn transform_import_meta_glob(site: state.Site, id: str, source: str, mut rules: Vec<GlobRule>) -> Option<str> needs { tools.Native, std.sys.Fs } fails { state.Broken } {
+    if !source.contains("import.meta.glob") { return .None }
+    let clean = strip_literals(source)
+    let edits: Vec<SimpleEdit> = []
+    let static_imports: Vec<str> = []
+    let file_clean: str = url.clean(id).to_owned()
+    let virt = is_virtual(file_clean)
+    let dir: str = if virt { "" } else { url.dir(file_clean).to_owned() }
+    let root = site.config.root
+    let pos: u64 = 0
+    let match_index: u64 = 0
+    while text.find(clean, "import.meta.glob", pos) is .Some(start) {
+        pos = start + 16
+        if !word_start(clean, start) { continue }
+        let i = pos
+        // Optional `<TypeArg>` (if source was not TS-stripped)
+        if i < clean.len() && clean.byte(i) == '<' {
+            let depth: u64 = 1
+            i += 1
+            while i < clean.len() && depth > 0 {
+                if clean.byte(i) == '<' { depth += 1 }
+                else if clean.byte(i) == '>' { depth -= 1 }
+                i += 1
+            }
+        }
+        while i < clean.len() && text.space_at(clean, i) > 0 { i += text.space_at(clean, i) }
+        if i >= clean.len() || clean.byte(i) != '(' { continue }
+        let close = find_closing_paren(clean, i + 1) ?? {
+            fail broken("vite:import-glob", "Invalid glob import syntax: Close parenthesis not found", id, source, .Some(start))
+        }
+        let end = close + 1
+        pos = end
+        let stmt: str = source[start..end].clone()
+        let tree = tools.syntax_tree("glob.js", stmt, .Js) catch {
+            tools.Failed { .. } => fail broken("vite:import-glob", "Invalid glob import syntax", id, source, .Some(start))
+        }
+        let parsed = (try std.json.Value.parse(tree)).ok() ?? {
+            fail broken("vite:import-glob", "Invalid glob import syntax", id, source, .Some(start))
+        }
+        let .Some(body) = parsed.get_view("body") else { continue }
+        let std.json.Value.List { items: stmts } = body else { continue }
+        if stmts.len() == 0 { continue }
+        let .Some(call) = stmts[0].get_view("expression") else { continue }
+        let .Some(args_v) = call.get_view("arguments") else { continue }
+        let std.json.Value.List { items: args } = args_v else { continue }
+        if args.len() == 0 || args.len() > 2 {
+            fail broken("vite:import-glob", "Invalid glob import syntax: Expected 1-2 arguments, but got ${args.len()}", id, source, .Some(start))
+        }
+        let globs: Vec<str> = []
+        let arg1_type = if args[0].get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+        if arg1_type == "ArrayExpression" {
+            if args[0].get_view("elements") is .Some(els) && els is .List { items: el_list } {
+                for ei in 0..el_list.len() {
+                    let el = el_list[ei].clone()
+                    if el.is_null() { continue }
+                    globs.push(extract_string_arg(el, id, source, start)?)
+                }
+            }
+        } else {
+            globs.push(extract_string_arg(args[0], id, source, start)?)
+        }
+        let opts = if args.len() == 2 {
+            let arg2_type = if args[1].get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+            if arg2_type != "ObjectExpression" {
+                fail broken("vite:import-glob", "Invalid glob import syntax: Expected the second argument to be an object literal, but got \"$arg2_type\"", id, source, .Some(start))
+            }
+            parse_glob_options(args[1], id, source, start)?
+        } else { GlobOptions {} }
+        let is_relative = for g in globs {
+            if !g.starts_with(".") && !g.starts_with("!") { break false }
+        } else { true }
+        if virt && opts.base.is_empty() && is_relative {
+            fail broken("vite:import-glob", "In virtual modules, all globs must start with '/'", id, source, .Some(start))
+        }
+        let affirmed: Vec<str> = []
+        let negated: Vec<str> = []
+        for g in globs {
+            let abs = to_absolute_glob(site, g, file_clean, opts.base)?
+            if abs.starts_with("!") { negated.push(abs[1..].clone()) }
+            else { affirmed.push(abs) }
+        }
+        let rule = GlobRule { affirmed, negated, exhaustive: opts.exhaustive, case_sensitive: opts.case_sensitive, root: root.clone() }
+        let matched = walk_glob(rule, root, file_clean)
+        rules.push(rule)
+        let only_keys = ends_with_object_call(clean, start, "keys")
+        let only_values = !only_keys && ends_with_object_call(clean, start, "values")
+        let props: Vec<str> = []
+        let import_key: Option<str> = if !opts.import_name.is_empty() && opts.import_name != "*" { .Some(opts.import_name.clone()) } else { .None }
+        for idx in 0..matched.len() {
+            let f = matched[idx]
+            let (file_path, import_path_base) = resolve_glob_paths(f, root, dir, virt, is_relative, opts.base)
+            if only_keys {
+                props.push("${text.quote(file_path)}: 0")
+                continue
+            }
+            let import_path = "$import_path_base${opts.query}"
+            if opts.eager {
+                let var_name = "__vite_glob_${match_index}_$idx"
+                let expr = if import_key is .Some(k) { "{ $k as $var_name }" } else { "* as $var_name" }
+                static_imports.push("import $expr from ${text.quote(import_path)}")
+                props.push(if only_values { var_name } else { "${text.quote(file_path)}: $var_name" })
+            } else {
+                let imp_stmt: str = "import(${text.quote(import_path)})"
+                if import_key is .Some(k) { imp_stmt.push(".then(m => m[${text.quote(k)}])") }
+                props.push(if only_values { "() => $imp_stmt" } else { "${text.quote(file_path)}: () => $imp_stmt" })
+            }
+        }
+        let line_breaks = std.text.repeat("\n", count_newlines(stmt))
+        let pure = "/* #__PURE__ */"
+        let replacement = if only_keys {
+            "{${std.text.join(props, ",")}$line_breaks}"
+        } else if only_values {
+            "[${std.text.join(props, ",")}$line_breaks]"
+        } else {
+            "$pure Object.assign({${std.text.join(props, ",")}$line_breaks})"
+        }
+        edits.push(SimpleEdit { from: start, to: end, with: replacement })
+        match_index += 1
+    }
+    if edits.is_empty() { return .None }
+    let front = if static_imports.is_empty() { "" } else { "${std.text.join(static_imports, ";")};" }
+    .Some(apply_simple(source, move edits, front))
+}
+
+priv fn resolve_glob_paths(file: str, root: str, dir: str, virt: bool, is_relative: bool, opt_base: str) -> (str, str) {
+    if virt {
+        let import_path = "/${url.relative(root, file)}"
+        let file_path = if !opt_base.is_empty() {
+            let r = url.relative(url.normalize("$root/$opt_base"), file)
+            if r.starts_with("./") || r.starts_with("../") { r } else { "./$r" }
+        } else { import_path.clone() }
+        return (file_path, import_path)
+    }
+    let rel_dir = url.relative(dir, file)
+    let import_path = if rel_dir.starts_with("./") || rel_dir.starts_with("../") { rel_dir } else { "./$rel_dir" }
+    let file_path = if !opt_base.is_empty() {
+        let base_dir = if opt_base.starts_with("/") { url.normalize("$root/${opt_base[1..]}") } else { conf.resolve_path(dir, opt_base) }
+        let r = url.relative(base_dir, file)
+        if r.starts_with("./") || r.starts_with("../") { r } else { "./$r" }
+    } else if is_relative {
+        import_path.clone()
+    } else {
+        let r = url.relative(root, file)
+        if r.starts_with("./") || r.starts_with("../") { r } else { "/$r" }
+    }
+    (file_path, import_path)
+}
+
+/// Converts a dynamic `import(\`...\`)` template literal into `(user_pattern, raw_pattern, glob_params_json)`.
+priv struct DynamicPattern {
+    user_pattern: str
+    raw_pattern: str
+    glob_params: str
+}
+
+/// Splits a template literal's raw interior (without outer backticks) at the first `?` outside `${...}`.
+priv fn split_template_query(filename: str) -> (str, str) {
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < filename.len() {
+        let b = filename.byte(i)
+        if b == '$' && i + 1 < filename.len() && filename.byte(i + 1) == '{' {
+            depth += 1
+            i += 2
+            continue
+        }
+        if b == '{' && depth > 0 { depth += 1 }
+        else if b == '}' && depth > 0 { depth -= 1 }
+        else if b == '?' && depth == 0 { return (filename[0..i].clone(), filename[i + 1..].clone()) }
+        i += 1
+    }
+    (filename.clone(), "")
+}
+
+/// Builds a single-level glob pattern from a template literal string (including backticks).
+priv fn dynamic_import_to_glob(template_code: str) -> Option<DynamicPattern> needs { tools.Native } {
+    if template_code.len() < 2 || !template_code.starts_with("`") || !template_code.ends_with("`") { return .None }
+    let filename: str = template_code[1..template_code.len() - 1].clone()
+    let (raw_pattern, search) = split_template_query(filename)
+    let tree = (try tools.syntax_tree("dyn.js", "(`$raw_pattern`)", .Js)).ok() ?? { return .None }
+    let parsed = (try std.json.Value.parse(tree)).ok() ?? { return .None }
+    let .Some(body) = parsed.get_view("body") else { return .None }
+    let std.json.Value.List { items: stmts } = body else { return .None }
+    if stmts.len() == 0 { return .None }
+    let .Some(expr) = stmts[0].get_view("expression") else { return .None }
+    if expr.get_view("type") is .Some(t) && t.as_str() != .Some("TemplateLiteral") { return .None }
+    let .Some(qs) = expr.get_view("quasis") else { return .None }
+    let std.json.Value.List { items: quasis } = qs else { return .None }
+    let .Some(es) = expr.get_view("expressions") else { return .None }
+    let std.json.Value.List { items: exprs } = es else { return .None }
+    if exprs.len() == 0 { return .None }
+    let pat: str = ""
+    for i in 0..quasis.len() {
+        let q = if quasis[i].get_view("value") is .Some(v) {
+            if v.get_view("cooked") is .Some(c) && c.as_str() is .Some(s) { s.clone() }
+            else if v.get_view("raw") is .Some(r) && r.as_str() is .Some(s) { s.clone() }
+            else { "" }
+        } else { "" }
+        pat.push(q)
+        if i < exprs.len() {
+            if !pat.ends_with("*") { pat.push("*") }
+        }
+    }
+    // `@rollup/plugin-dynamic-import-vars` rules:
+    // - must contain `*`
+    // - must start with `./`, `../`, or `/`
+    // - cannot be own directory without extension (`./*` or `../*` or `/*`)
+    // - cannot end with `/`
+    if !pat.contains("*") || pat.ends_with("/") { return .None }
+    if !pat.starts_with("./") && !pat.starts_with("../") && !pat.starts_with("/") { return .None }
+    if pat == "./*" || pat == "../*" || pat == "/*" { return .None }
+    // Collapse any `**` -> `*` so variables only match one level deep.
+    while pat.contains("**") { pat = pat.replace("**", "*") }
+    let glob_params: str = ""
+    if !search.is_empty() {
+        let q = "?$search"
+        if url.has(q, "worker") || url.has(q, "sharedworker") || url.has_word(q, "url") || url.has_word(q, "raw") {
+            glob_params = ", {\"query\":${text.quote(q)},\"import\":\"*\"}"
+        } else {
+            glob_params = ", {\"query\":${text.quote(q)}}"
+        }
+    }
+    .Some(DynamicPattern { user_pattern: pat, raw_pattern, glob_params })
+}
+
+/// `vite:dynamic-import-vars`: rewrites variable dynamic `import(\`...\`)` into
+/// `__variableDynamicImportRuntimeHelper((import.meta.glob(...)), \`...\`, segs)`.
+pub fn transform_dynamic_import_vars(site: state.Site, id: str, source: str) -> Option<str> needs { tools.Native } {
+    if !source.contains("import") || !source.contains("`") { return .None }
+    if id == "${site.config.client()}/client.mjs" { return .None }
+    let read = (try site.transformer.module("$id.js", source, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js })).ok() ?? { return .None }
+    let records = read.records
+    let edits: Vec<SimpleEdit> = []
+    let importer: str = url.clean(id).to_owned()
+    let dir: str = url.dir(importer).to_owned()
+    let root = site.config.root
+    for k in 0..records.imports_len() {
+        let i = records.import_at(k)
+        if i.kind != .Dynamic || !i.glob { continue }
+        let start = i.start.to_u64()
+        let end = i.end.to_u64()
+        let exp_start = i.statement_start.to_u64()
+        let exp_end = i.statement_end.to_u64()
+        if start >= source.len() || source.byte(start) != '`' { continue }
+        if is_ignored(source[exp_start..exp_end]) { continue }
+        let import_source: str = source[start..end].clone()
+        // Resolve aliased prefixes like `@/pages/${x}.ts` to relative paths first.
+        if import_source.len() > 2 && import_source.byte(1) != '.' && import_source.byte(1) != '/' {
+            let inner: str = import_source[1..import_source.len() - 1].clone()
+            let .Some(aliased) = resolve.alias(site.config, inner) else { continue }
+            let rel = url.relative(dir, aliased)
+            import_source = "`${if rel.starts_with(".") { "" } else { "./" }}$rel`"
+        }
+        let .Some(dp) = dynamic_import_to_glob(import_source) else { continue }
+        let normalized = if dp.raw_pattern.starts_with("/") {
+            url.normalize("$root/${dp.raw_pattern[1..]}")
+        } else {
+            url.normalize("$dir/${dp.raw_pattern}")
+        }
+        let rel_raw = url.relative(dir, normalized)
+        let new_raw = if rel_raw.starts_with("./") || rel_raw.starts_with("../") { rel_raw } else { "./$rel_raw" }
+        let segs = new_raw.split("/").len()
+        let glob_call = "(import.meta.glob(${text.quote(dp.user_pattern)}${dp.glob_params}))"
+        edits.push(SimpleEdit {
+            from: exp_start
+            to: exp_end
+            with: "__variableDynamicImportRuntimeHelper($glob_call, `$new_raw`, $segs)"
+        })
+    }
+    if edits.is_empty() { return .None }
+    let front = "import __variableDynamicImportRuntimeHelper from ${text.quote(DYNAMIC_IMPORT_HELPER_ID)};"
+    .Some(apply_simple(source, move edits, front))
+}

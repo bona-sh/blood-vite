@@ -242,7 +242,6 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     if for_page && !id.starts_with("\0") { check_id(site, id)? }
     let file = url.clean(id).to_owned()
     let files: Vec<graph.Stamp> = []
-    for word in ["worker", "sharedworker", "worker_file"] { if url.has_word(id, word) { fail state.Unsupported { why: "`?$word`" } } }
     if file.ends_with(".wasm") { fail state.Unsupported { why: "a .wasm file" } }
 
     let source: str = ""
@@ -257,6 +256,8 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         source = react.runtime(site.config) ?? { fail not_there(site, asked, id) }
     } else if id == "\0${react.PREAMBLE}" {
         source = react.preamble()
+    } else if id == js.DYNAMIC_IMPORT_HELPER_ID {
+        source = js.DYNAMIC_IMPORT_HELPER_CODE
     } else if url.is_html_proxy(id) {
         let script = state.State.inline(id) ?? { fail js.broken("vite:html-inline-proxy", "No matching HTML proxy module found from $id", id, "", .None) }
         source = script.code
@@ -267,6 +268,13 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         mapped = .Empty
         is_code = false
         files.push(l.stamp)
+    } else if js.is_worker_wrapper(id) {
+        let disk = file_of(site, id)
+        if !may_load(site, disk) { fail not_there(site, asked, id) }
+        if stamp_of(disk) is .Some(st) { files.push(st) }
+        source = js.worker_module(site, id)
+        mapped = .Empty
+        is_code = false
     } else if url.has_word(id, "url") || url.is_asset(file) {
         let l = load(file_of(site, id)) ?? { fail not_there(site, asked, id) }
         source = "export default ${text.quote(url.encode_path(asset(site, id, move l, mut files)))}"
@@ -291,11 +299,14 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         if source.contains("sourceMappingURL=") && !url.is_in(site.config.client(), file) { fail state.Unsupported { why: "a source map in ${url.base_name(file)}" } }
     }
     let original = source.clone()
+    let is_worker = js.is_worker(id)
     // Its name is enough: oxc also gets what `?raw` made of a `.ts` file.
-    let lang = language(site.config, id)
+    // Skip oxc for `?worker` / `?sharedworker` wrapper modules (already formatted JS with empty map).
+    let lang: Option<tools.Lang> = if js.is_worker_wrapper(id) { .None } else { language(site.config, id) }
     let got: Option<tools.Module> = .None
     if lang is .Some(l) {
-        let m = site.transformer.module(id, source, tools.How { transform: true, read: true, sourcemap: true, refresh: react.is_for(site.config, id) && react.has_jsx(id, source), lang: l }) catch {
+        let use_refresh = !is_worker && react.is_for(site.config, id) && react.has_jsx(id, source)
+        let m = site.transformer.module(id, source, tools.How { transform: true, read: true, sourcemap: true, refresh: use_refresh, lang: l }) catch {
             tools.Failed { why: .Refused, problems } => fail oxc_error(id, source, problems)
             tools.Failed { .. } => fail state.Unsupported { why: "something in ${url.base_name(file)} that oxc cannot do" }
         }
@@ -305,11 +316,30 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         if !(mapped is .Empty) { mapped = .Json(m.map.clone()) }
         if m.problems.len() > 0 { warn_oxc(site, id, m.problems) }
         got = .Some(move m)
-        if react.is_for(site.config, id) && react.has_jsx(id, source) && react.wrap(source, id) is .Some(w) { source = w; got = .None }
+        if !is_worker && react.is_for(site.config, id) && react.has_jsx(id, source) && react.wrap(source, id) is .Some(w) { source = w; got = .None }
+    }
+    if js.worker_file_type(id) is .Some(wtype) {
+        let env_code: str = if wtype == "ignore" {
+            let raw_env = (try std.sys.Fs.read_text("${site.config.client()}/env.mjs")).ok() ?? ""
+            if raw_env.is_empty() { "" } else { client_values(site, raw_env) }
+        } else { "" }
+        let prefix = js.worker_file_prepend(site, wtype, env_code)
+        if !prefix.is_empty() {
+            let added = js.count_newlines(prefix)
+            let before_prepend = source.clone()
+            source = "$prefix$source"
+            got = .None
+            if mapped is .Json(m) {
+                let shifted = maps.shift_lines(m, added, file) catch { std.json.Bad { .. } => m.clone() }
+                mapped = .Json(shifted)
+            } else if mapped is .Missing {
+                let self_map = maps.of_itself(before_prepend, url.base_name(id).to_owned())
+                mapped = .Json(maps.shift_lines(self_map, added, file) catch { std.json.Bad { .. } => self_map })
+            }
+        }
     }
     if id == "${site.config.client()}/client.mjs" || id == "${site.config.client()}/env.mjs" { source = client_values(site, source); got = .None }
     else {
-        if is_code && !is_dep && source.contains("import.meta.url") && source.contains("new URL") { fail state.Unsupported { why: "`new URL(..., import.meta.url)` in ${url.base_name(file)}" } }
         if source.contains("process.env.NODE_ENV") {
             let m = site.definer.module(id, source, tools.How { transform: true, read: true, sourcemap: true, refresh: false, lang: .Js }, if mapped is .Json(before) { before } else { "" }) catch {
                 tools.Failed { .. } => fail state.Unsupported { why: "`process.env.NODE_ENV` in ${url.base_name(file)}" }
@@ -317,6 +347,14 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
             source = m.code.clone()
             if !(mapped is .Empty) { mapped = .Json(m.map.clone()) }
             got = .Some(move m)
+        }
+        if is_code && !is_dep {
+            if js.transform_worker_import_meta_url(site, id, source)? is .Some(next) { source = next; got = .None }
+            if js.transform_asset_import_meta_url(site, id, source, mut files)? is .Some(next) { source = next; got = .None }
+            if js.transform_dynamic_import_vars(site, id, source) is .Some(next) { source = next; got = .None }
+            let glob_rules: Vec<js.GlobRule> = []
+            if js.transform_import_meta_glob(site, id, source, mut glob_rules)? is .Some(next) { source = next; got = .None }
+            state.State.set_globs(id, glob_rules)
         }
     }
     let code = source.clone()
