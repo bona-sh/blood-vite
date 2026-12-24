@@ -19,10 +19,19 @@ pub struct Site {
     cli: conf.Cli
 }
 
-/// `replaceDefine` of `vite:client-inject`
+/// `replaceDefine` of `vite:client-inject` (plus `process.env.TSS_*` when TanStack Start is active).
 pub fn definer(c: conf.Config) -> tools.Transformer needs { tools.Native } fails { tools.Failed } {
     let value = text.quote(c.define.find("process.env.NODE_ENV") ?? text.quote(c.node_env))
-    tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"tsconfig\":false,\"define\":{\"process.env.NODE_ENV\":$value,\"global.process.env.NODE_ENV\":$value,\"globalThis.process.env.NODE_ENV\":$value}}")?
+    let extra: str = ""
+    if !c.tanstack_start.is_empty() {
+        for i in 0..c.define.names.len() {
+            let k: view str = c.define.names[i]
+            if k.starts_with("process.env.TSS_") {
+                extra.push(",${text.quote(k)}:${text.quote(c.define.values[i])}")
+            }
+        }
+    }
+    tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"tsconfig\":false,\"define\":{\"process.env.NODE_ENV\":$value,\"global.process.env.NODE_ENV\":$value,\"globalThis.process.env.NODE_ENV\":$value$extra}}")?
 }
 
 /// Not built here. Nothing is answered: Node takes over the whole server.
@@ -132,6 +141,10 @@ pub shareable service State {
     fn failed_tailwind(id: str, file: str)
     /// Invalidates all registered Tailwind stylesheets in memory.
     fn invalidate_tailwind()
+    /// Increments the TanStack Start SSR module generation counter on file edits.
+    fn bump_tanstack_gen() -> u64
+    /// Current TanStack Start SSR module generation counter.
+    fn tanstack_gen() -> u64
     /// A page cannot take the change of a module. Which one it is, and nothing when it said so before.
     fn refuse(asked: str) -> Option<Refused>
     fn update_importers(module: u64, short: str, first: str) -> graph.Effect
@@ -262,6 +275,8 @@ priv struct Data {
     /// Modules that are built now, and what happened so far
     building: u64
     stirs: u64
+    /// Generation counter for TanStack Start SSR worker module invalidation.
+    tanstack_gen: u64
 }
 
 priv fn Data.is_dep(d: Data, id: str) -> bool { !d.deps_dir.is_empty() && id.starts_with(d.deps_dir) }
@@ -309,7 +324,7 @@ priv fn nothing_yet() -> Data {
     Data {
         graph: graph.Graph.new(), tailwind_sheets: Map.new(), waiting: Map.new(), urgent: [], warm: [], warm_queued: Set.new(), urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
         replies: [], sockets: 0, kept: .None, error: .None, error_at: 0, publics: Set.new(), outside: Set.new(), to_watch: [], line: "", lines: 0, config: .None, over: false, leaving: false
-        book: deps.Book {}, deps_dir: "", stamp: "", batch: 1, parked: [], found_at: .None, scanned: false, building: 0, stirs: 0
+        book: deps.Book {}, deps_dir: "", stamp: "", batch: 1, parked: [], found_at: .None, scanned: false, building: 0, stirs: 0, tanstack_gen: 0
     }
 }
 
@@ -460,6 +475,12 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         std.sync.Shared.with_mutex(data) { mut d => {
             for key in d.tailwind_sheets.keys_view() { d.graph.invalidate_id(key) }
         } }
+    }
+    fn bump_tanstack_gen() -> u64 {
+        std.sync.Shared.with_mutex(data) { mut d => { d.tanstack_gen += 1; d.tanstack_gen } }
+    }
+    fn tanstack_gen() -> u64 {
+        std.sync.Shared.with_mutex(data) { mut d => d.tanstack_gen }
     }
     fn refuse(asked: str) -> Option<Refused> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.refuse(asked) is .Some(i) { Option.Some(Refused { module: i, file: d.graph.modules[i].file.clone() }) } else { Option.None } } }
     fn update_importers(module: u64, short: str, first: str) -> graph.Effect { std.sync.Shared.with_mutex(data) { mut d => d.graph.update_importers(module, short, first) } }

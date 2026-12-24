@@ -87,6 +87,7 @@ priv fn may_import(package: str, name: str) -> bool {
         "@vitejs/plugin-react" => name == "default"
         "@tailwindcss/vite" => name == "default"
         "vite-tsconfig-paths" => name == "default"
+        "@tanstack/react-start/plugin/vite" => name == "tanstackStart"
         "vitest/config" => name == "defineConfig"
         "path" | "node:path" => name == "default" || name == "*" || name == "resolve" || name == "join" || name == "dirname"
         "url" | "node:url" => name == "default" || name == "*" || name == "fileURLToPath" || name == "URL"
@@ -127,7 +128,7 @@ priv fn Reader.import(mut r: Reader, s: std.json.Value) fails { Unproven } {
     let list = child(s, "specifiers")?
     if list.len() == 0 { fail no("`$package`, which can do anything", s) }
     // `import { type A } from "x"` may be an import that runs `x`: that is for the tsconfig to say.
-    let known: Vec<str> = ["vite", "vitest/config", "@vitejs/plugin-react", "@tailwindcss/vite", "vite-tsconfig-paths", "path", "node:path", "url", "node:url", "process", "node:process"]
+    let known: Vec<str> = ["vite", "vitest/config", "@vitejs/plugin-react", "@tailwindcss/vite", "vite-tsconfig-paths", "@tanstack/react-start/plugin/vite", "path", "node:path", "url", "node:url", "process", "node:process"]
     if !known.contains(package) { fail no("`$package`", s) }
     for i in 0..list.len() {
         let .Some(one) = list.at_view(i) else { continue }
@@ -479,8 +480,11 @@ priv fn Reader.called(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env, 
         let .Some(a) = args.at_view(0) else { fail no("`defineConfig`", n) }
         return r.value(a)?
     }
-    if name == "@vitejs/plugin-react.default" || name == "@tailwindcss/vite.default" || name == "vite-tsconfig-paths.default" {
-        let pkg = if name == "@vitejs/plugin-react.default" { "@vitejs/plugin-react" } else if name == "@tailwindcss/vite.default" { "@tailwindcss/vite" } else { "vite-tsconfig-paths" }
+    if name == "@vitejs/plugin-react.default" || name == "@tailwindcss/vite.default" || name == "vite-tsconfig-paths.default" || name == "@tanstack/react-start/plugin/vite.tanstackStart" {
+        let pkg = if name == "@vitejs/plugin-react.default" { "@vitejs/plugin-react" }
+            else if name == "@tailwindcss/vite.default" { "@tailwindcss/vite" }
+            else if name == "vite-tsconfig-paths.default" { "vite-tsconfig-paths" }
+            else { "@tanstack/react-start/plugin/vite" }
         let options: Vec<Val> = []
         for i in 0..args.len() { if args.at_view(i) is .Some(a) { options.push(r.value(a)?) } }
         return .Plugin { package: pkg, options }

@@ -1,0 +1,92 @@
+namespace tanstack
+
+test "is_server_only_file catches server-only modules and sourcemaps" {
+    assert is_server_only_file("/project/src/server/secret.server.ts")
+    assert is_server_only_file("/project/src/server/secret.server.tsx")
+    assert is_server_only_file("/project/src/server/secret.server.js")
+    assert is_server_only_file("/project/src/server/secret.server.ts?import")
+    assert is_server_only_file("/project/src/server/secret.server.ts.map")
+    assert !is_server_only_file("/project/src/server/secret.ts")
+    assert !is_server_only_file("/project/src/routes/index.tsx")
+}
+
+test "dev_function_id matches TanStack Start base64url JSON encoding" {
+    let id = dev_function_id("/app/src/server/secret.ts", "/app", "deriveSecretToken_createServerFn_handler")
+    let decoded_bytes = std.enc.base64_decode_vec(std.bytes.of_str(id).view_of(), .UrlNoPad) catch { _ => { assert false; return } }
+    let decoded = std.text.from_utf8_lossy(decoded_bytes.view_of())
+    assert decoded == "{\"file\":\"/src/server/secret.ts?tss-serverfn-split\",\"export\":\"deriveSecretToken_createServerFn_handler\"}"
+}
+
+test "transform_client strips createServerFn handler body and dead server import" {
+    provide { tools.Native } {
+        let src = "import { createServerFn } from '@tanstack/react-start'\nimport { deriveFromSecret } from './secret.server'\n\nexport const deriveSecretToken = createServerFn({ method: 'POST' }).handler(async () => {\n  return deriveFromSecret()\n})\n"
+        let out = transform_client("/app/src/server/secret.ts", src, "/app") ?? { assert false; return }
+        assert out.contains("import { createClientRpc } from \"@tanstack/react-start/client-rpc\";")
+        assert out.contains("import { createServerFn } from '@tanstack/react-start'")
+        assert out.contains("export const deriveSecretToken = createServerFn({ method: 'POST' }).handler(createClientRpc(\"")
+        assert !out.contains("deriveFromSecret")
+        assert !out.contains("secret.server")
+        assert !out.contains("async () =>")
+    }
+}
+
+test "transform_client eliminates transitive local secrets used only in handler" {
+    provide { tools.Native } {
+        let src = "import { createServerFn } from '@tanstack/react-start'\nimport { readDb, sharedFormat } from './db.server'\n\nconst SECRET_TOKEN = 'SERVER_ONLY_SECRET_999'\nfunction buildSecret() { return readDb(SECRET_TOKEN) }\nexport const publicLabel = sharedFormat('ok')\n\nexport const getSecret = createServerFn({ method: 'GET' }).handler(async () => {\n  return buildSecret()\n})\n"
+        let out = transform_client("/app/src/server/data.ts", src, "/app") ?? { assert false; return }
+        assert !out.contains("SERVER_ONLY_SECRET_999")
+        assert !out.contains("SECRET_TOKEN")
+        assert !out.contains("buildSecret")
+        assert !out.contains("readDb")
+        assert out.contains("sharedFormat")
+        assert out.contains("publicLabel")
+        assert out.contains("createClientRpc(")
+    }
+}
+
+test "transform_client strips route server handlers and preserves client route code" {
+    provide { tools.Native } {
+        let src = "import { createFileRoute } from '@tanstack/react-router'\nimport { secretApiKey } from '../server/secret.server'\n\nexport const Route = createFileRoute('/api/health')({\n  server: {\n    handlers: {\n      GET: async () => Response.json({ key: secretApiKey }),\n    },\n  },\n})\n"
+        let out = transform_client("/app/src/routes/api.health.ts", src, "/app") ?? { assert false; return }
+        assert !out.contains("secretApiKey")
+        assert !out.contains("secret.server")
+        assert !out.contains("handlers")
+        assert out.contains("export const Route = createFileRoute('/api/health')(")
+    }
+}
+
+test "transform_client strips createServerOnlyFn and keeps side-effect CSS imports" {
+    provide { tools.Native } {
+        let src = "import { createServerOnlyFn } from '@tanstack/react-start'\nimport { secret } from './secret.server'\nimport './styles.css'\n\nexport const onlyOnServer = createServerOnlyFn(() => secret + 'SERVER_ONLY_SECRET_999')\nexport const keepMe = 42\n"
+        let out = transform_client("/app/src/util.ts", src, "/app") ?? { assert false; return }
+        assert !out.contains("SERVER_ONLY_SECRET_999")
+        assert !out.contains("secret.server")
+        assert out.contains("import './styles.css'")
+        assert out.contains("createServerOnlyFn() functions can only be called on the server!")
+        assert out.contains("export const keepMe = 42")
+    }
+}
+
+test "transform_client strips createIsomorphicFn server branch in @tanstack/start-client-core" {
+    provide { tools.Native } {
+        let src = "import { getStartContext } from \"@tanstack/start-storage-context\";\nimport { createIsomorphicFn } from \"@tanstack/start-fn-stubs\";\nconst getStartOptions = createIsomorphicFn().client(() => window.__TSS_START_OPTIONS__).server(() => getStartContext().startOptions);\nexport { getStartOptions };\n"
+        let out = transform_client("/app/node_modules/@tanstack/start-client-core/dist/esm/getStartOptions.js", src, "/app") ?? { assert false; return }
+        assert !out.contains("start-storage-context")
+        assert !out.contains("getStartContext")
+        assert !out.contains("createIsomorphicFn")
+        assert out.contains("window.__TSS_START_OPTIONS__")
+    }
+}
+
+test "transform_client injects route HMR anchor for tsx route files and leaves non-route modules untouched" {
+    provide { tools.Native } {
+        let route_src = "import { useState } from 'react'\nimport { createFileRoute } from '@tanstack/react-router'\nexport const Route = createFileRoute('/')({ component: () => <div>Hi</div> })\n"
+        let out = transform_client("/app/src/routes/index.tsx", route_src, "/app") ?? { assert false; return }
+        assert out.contains("TSRFastRefreshAnchor")
+        assert out.contains("__TSR_REACT_REFRESH__")
+        assert out.contains("handleRouteUpdate")
+
+        let plain_src = "import { useState } from 'react'\nexport function Button() { return <button /> }\n"
+        assert transform_client("/app/src/components/Button.tsx", plain_src, "/app").is_none()
+    }
+}

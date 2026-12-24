@@ -82,9 +82,15 @@ priv fn say_once(t: term.Term, line: str) needs { state.State, std.sys.Stdio, st
     t.info("${t.stamp(.Info)} $line${if t.clears && times > 0 { t.yellow(" (x${times + 1})") } else { "" }}")
 }
 
-priv fn changed(site: state.Site, kind: watch.Kind, file: str) needs { state.State, tools.Native, std.sys.Stdio, std.sys.Clock } {
+priv fn changed(site: state.Site, kind: watch.Kind, file: str) needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let c = site.config
     let t = site.term
+    if !c.tanstack_start.is_empty() && url.is_in(c.root, file) && !url.in_node_modules(file) {
+        if kind != .Update && file.starts_with("${c.root}/src/routes/") {
+            let _ = tanstack.sync_route_tree(c.root)
+        }
+        let _ = state.State.bump_tanstack_gen()
+    }
     if file.ends_with("/tsconfig.json") {
         say_once(t, "changed tsconfig file detected: $file - Clearing cache and forcing full-reload to ensure TypeScript is compiled with updated config values.")
         site.transformer.clear()

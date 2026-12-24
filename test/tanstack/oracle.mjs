@@ -7,15 +7,16 @@
 //
 //   node test/tanstack/oracle.mjs
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { startCommand } from "../native.mjs";
-import { assertOurs, dependencies, hasNative, isNativeCommand, nativeProgram, realVites, repoRoot } from "../package.mjs";
+import { program, startCommand } from "../native.mjs";
+import { assertOurs, dependencies, hasNative, isNativeCommand, NATIVE_PACKAGE, realVites, repoRoot } from "../package.mjs";
 import { launchBrowser, VITE_VERSION } from "../templates/projects.mjs";
 
 const exec = promisify(execFile);
@@ -301,6 +302,9 @@ async function runBrowserAndSecuritySuite(browser, origin, projectDir, label) {
       "/src/server/secret.ts.map",
       "/src/routes/index.tsx",
       "/src/routes/index.tsx.map",
+      ...(label === "blood-vite"
+        ? ["/src/server/secret.server.ts", "/src/server/secret.server.ts?import", "/src/server/secret.server.ts.map"]
+        : []),
     ];
     let directProbesChecked = 0;
     for (const probePath of directProbes) {
@@ -362,7 +366,208 @@ async function runDeadServerSanityCheck() {
   return port;
 }
 
+function childPidsOf(ppid) {
+  try {
+    const out = execFileSync("ps", ["-axo", "pid=,ppid=,args="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const rows = [];
+    for (const line of out.split("\n")) {
+      const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
+      if (m && Number(m[2]) === ppid) rows.push({ pid: Number(m[1]), args: m[3] });
+    }
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function listeningPortsOf(pid) {
+  try {
+    const out = execFileSync("lsof", ["-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:LISTEN"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return out ? out.split("\n").slice(1) : [];
+  } catch {
+    return [];
+  }
+}
+
+function treeRssMb(rootPid) {
+  try {
+    const out = execFileSync("ps", ["-axo", "pid=,ppid=,rss="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const childrenByParent = new Map();
+    const rssByPid = new Map();
+    for (const line of out.split("\n")) {
+      const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)$/);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      const ppid = Number(m[2]);
+      const rss = Number(m[3]);
+      rssByPid.set(pid, rss);
+      if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
+      childrenByParent.get(ppid).push(pid);
+    }
+    let totalKb = 0;
+    const queue = [rootPid];
+    const seen = new Set();
+    while (queue.length) {
+      const p = queue.shift();
+      if (seen.has(p)) continue;
+      seen.add(p);
+      totalKb += rssByPid.get(p) ?? 0;
+      for (const c of childrenByParent.get(p) ?? []) queue.push(c);
+    }
+    return totalKb / 1024;
+  } catch {
+    return 0;
+  }
+}
+
+async function waitForPidExit(pid, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true;
+    await new Promise((ok) => setTimeout(ok, 25));
+  }
+  return !isPidAlive(pid);
+}
+
+async function runOrphanReapCheck(bloodBin, bloodDir) {
+  const installedNative = hasNative ? path.join(bloodDir, "node_modules", NATIVE_PACKAGE, "bin/blood-vite") : undefined;
+  const srv = await startCommand(bloodBin, bloodDir, {
+    args: ["--port", "0"],
+    native: installedNative,
+  });
+  let workerPids = [];
+  try {
+    const res = await fetch(`${srv.origin}/`);
+    assert.equal(res.status, 200, "orphan check: SSR GET / failed");
+    await res.text();
+    const children = childPidsOf(srv.child.pid);
+    workerPids = children.filter((c) => c.args.includes("tanstack-ssr-worker.mjs")).map((c) => c.pid);
+    assert.ok(workerPids.length >= 1, "orphan check: expected persistent tanstack-ssr-worker.mjs child");
+    for (const wpid of workerPids) {
+      const listening = listeningPortsOf(wpid);
+      assert.equal(listening.length, 0, `SSR worker pid=${wpid} unexpectedly bound TCP listening ports: ${listening.join("; ")}`);
+    }
+  } finally {
+    await srv.stop("SIGKILL");
+  }
+  for (const wpid of workerPids) {
+    const exited = await waitForPidExit(wpid, 3000);
+    assert.ok(exited, `ORPHAN LEAK: tanstack-ssr-worker.mjs pid=${wpid} survived SIGKILL of blood-vite!`);
+  }
+  return workerPids.length;
+}
+
+async function measureEngine(label, bin, dir, browser, isBlood) {
+  const installedNative = isBlood && hasNative ? path.join(dir, "node_modules", NATIVE_PACKAGE, "bin/blood-vite") : undefined;
+  const startAndFirstSsr = async (cold) => {
+    if (cold) resetFixtureFiles(dir);
+    const t0 = performance.now();
+    const srv = await startCommand(bin, dir, {
+      args: ["--port", "0"],
+      native: installedNative,
+    });
+    const res = await fetch(`${srv.origin}/`);
+    assert.equal(res.status, 200, `${label}: SSR GET / failed (${res.status})`);
+    await res.text();
+    const bootToSsrMs = performance.now() - t0;
+    return { srv, bootToSsrMs };
+  };
+
+  // Cold boot to first SSR 200.
+  const cold = await startAndFirstSsr(true);
+  await cold.srv.stop("SIGTERM");
+
+  // Warm boot to first SSR 200 + Chromium render/hydration/RPC + HMR + RSS.
+  const warm = await startAndFirstSsr(false);
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      const tRender0 = performance.now();
+      await page.goto(`${warm.srv.origin}/`, { waitUntil: "networkidle" });
+      await page.waitForSelector('[data-testid="rpc-btn"]');
+      await page.click('[data-testid="rpc-btn"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="rpc-result"]')?.textContent?.trim() === "ok-derived:22",
+        { timeout: 10_000 },
+      );
+      const chromiumRenderAndRpcMs = performance.now() - tRender0;
+
+      // TSX HMR latency.
+      const indexFile = path.join(dir, "src/routes/index.tsx");
+      const origIndex = fs.readFileSync(indexFile, "utf8");
+      const tTsx0 = performance.now();
+      fs.writeFileSync(indexFile, origIndex.replace("TanStack Start Oracle Home", "TanStack Start Bench HMR"));
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="home-heading"]')?.textContent?.trim() === "TanStack Start Bench HMR",
+        { timeout: 10_000 },
+      );
+      const tsxHmrMs = performance.now() - tTsx0;
+      fs.writeFileSync(indexFile, origIndex);
+
+      // CSS HMR latency.
+      const cssFile = path.join(dir, "src/styles.css");
+      const origCss = fs.readFileSync(cssFile, "utf8");
+      const tCss0 = performance.now();
+      fs.writeFileSync(cssFile, origCss.replace("rgb(20, 40, 60)", "rgb(10, 120, 90)"));
+      await page.waitForFunction(
+        () => getComputedStyle(document.querySelector('[data-testid="home-heading"]')).color === "rgb(10, 120, 90)",
+        { timeout: 10_000 },
+      );
+      const cssHmrMs = performance.now() - tCss0;
+      fs.writeFileSync(cssFile, origCss);
+
+      const peakRssMb = treeRssMb(warm.srv.child.pid);
+      return {
+        label,
+        coldBootSsrMs: cold.bootToSsrMs,
+        warmBootSsrMs: warm.bootToSsrMs,
+        chromiumRenderAndRpcMs,
+        tsxHmrMs,
+        cssHmrMs,
+        peakRssMb,
+      };
+    } finally {
+      await context.close();
+    }
+  } finally {
+    await warm.srv.stop("SIGTERM");
+  }
+}
+
+async function runBenchmark(viteDir, bloodDir, browser) {
+  const viteBin = path.join(viteDir, "node_modules/.bin/vite");
+  const bloodBin = path.join(bloodDir, "node_modules/.bin/vite");
+  console.log("\nRunning paired TanStack Start benchmark (blood-vite native vs real Vite 8.4.5)...");
+  const viteRes = await measureEngine("real-vite-8.4.5", viteBin, viteDir, browser, false);
+  const bloodRes = await measureEngine("blood-vite-native", bloodBin, bloodDir, browser, true);
+
+  const fmt = (n) => `${n.toFixed(1)}`;
+  const ratio = (v, b) => (b > 0 ? `${(v / b).toFixed(2)}x` : "n/a");
+  console.log("\n| Metric | Real Vite 8.4.5 | blood-vite (native) | Speedup / Ratio |");
+  console.log("|---|---:|---:|---:|");
+  console.log(`| Cold boot -> first SSR 200 (ms) | ${fmt(viteRes.coldBootSsrMs)} | ${fmt(bloodRes.coldBootSsrMs)} | ${ratio(viteRes.coldBootSsrMs, bloodRes.coldBootSsrMs)} |`);
+  console.log(`| Warm boot -> first SSR 200 (ms) | ${fmt(viteRes.warmBootSsrMs)} | ${fmt(bloodRes.warmBootSsrMs)} | ${ratio(viteRes.warmBootSsrMs, bloodRes.warmBootSsrMs)} |`);
+  console.log(`| Chromium render + hydration + RPC (ms) | ${fmt(viteRes.chromiumRenderAndRpcMs)} | ${fmt(bloodRes.chromiumRenderAndRpcMs)} | ${ratio(viteRes.chromiumRenderAndRpcMs, bloodRes.chromiumRenderAndRpcMs)} |`);
+  console.log(`| TSX HMR edit -> DOM update (ms) | ${fmt(viteRes.tsxHmrMs)} | ${fmt(bloodRes.tsxHmrMs)} | ${ratio(viteRes.tsxHmrMs, bloodRes.tsxHmrMs)} |`);
+  console.log(`| CSS HMR edit -> style update (ms) | ${fmt(viteRes.cssHmrMs)} | ${fmt(bloodRes.cssHmrMs)} | ${ratio(viteRes.cssHmrMs, bloodRes.cssHmrMs)} |`);
+  console.log(`| Process-tree RSS after workload (MB) | ${fmt(viteRes.peakRssMb)} | ${fmt(bloodRes.peakRssMb)} | ${ratio(viteRes.peakRssMb, bloodRes.peakRssMb)} |`);
+}
+
 async function main() {
+  const benchOnly = process.argv.includes("--bench");
   console.log("Preparing pinned TanStack Start fixture (real Vite 8.4.5 + blood-vite)...");
   const { viteDir, bloodDir } = await prepareProjects();
   const browser = await launchBrowser();
@@ -370,6 +575,11 @@ async function main() {
   let viteServer;
   let bloodServer;
   try {
+    if (benchOnly) {
+      await runBenchmark(viteDir, bloodDir, browser);
+      return;
+    }
+
     const viteBin = path.join(viteDir, "node_modules/.bin/vite");
     const bloodBin = path.join(bloodDir, "node_modules/.bin/vite");
 
@@ -377,20 +587,21 @@ async function main() {
     viteServer = await startCommand(viteBin, viteDir, { args: ["--port", "0"] });
 
     console.log("Starting blood-vite + TanStack Start (under test)...");
+    const installedNative = hasNative ? path.join(bloodDir, "node_modules", NATIVE_PACKAGE, "bin/blood-vite") : undefined;
     bloodServer = await startCommand(bloodBin, bloodDir, {
       args: ["--port", "0"],
-      native: hasNative ? nativeProgram() : undefined,
+      native: installedNative,
     });
 
-    // Engine proof for blood-vite (BLOOD_VITE_ENGINE_LOG + OS ps/lsof verification).
-    const who = bloodServer.who();
-    const events = bloodServer.events();
-    if (who.wrong) {
-      throw new Error(`blood-vite engine proof failed: ${who.wrong} (events=${JSON.stringify(events)})`);
+    // Engine proof for blood-vite BEFORE traffic: native server active, Blood owns the port, 0 Node dev server!
+    const whoInitial = bloodServer.who({ allowTanstackSsrWorker: true });
+    const eventsInitial = bloodServer.events();
+    if (whoInitial.wrong) {
+      throw new Error(`blood-vite engine proof failed: ${whoInitial.wrong} (events=${JSON.stringify(eventsInitial)})`);
     }
-    const engineMode = who.node ? "fallback" : "native";
-    const engineReason = who.node ?? "native server active";
-    console.log(`Engine proof (blood-vite): mode=${engineMode}, reason=${JSON.stringify(engineReason)}, pid=${bloodServer.child.pid}, port=${bloodServer.port}`);
+    assert.equal(whoInitial.node, null, `blood-vite fell back to Node instead of native ownership: ${whoInitial.node}`);
+    assert.ok(fs.existsSync(path.join(bloodDir, "src/routeTree.gen.ts")), "blood-vite did not natively generate src/routeTree.gen.ts on startup");
+    console.log(`Engine proof (blood-vite): mode=native, pid=${bloodServer.child.pid}, port=${bloodServer.port}, routeTree.gen.ts=generated`);
 
     // 1. Differential HTTP / SSR / API / 404 checks.
     const viteHttp = await probeHttp(viteServer.origin);
@@ -427,6 +638,31 @@ async function main() {
     console.log(
       `Security leak gate (${SECRET_SENTINEL}): PASS — control inspected ${viteBrowser.security.inspectedBrowserResponses} browser responses + ${viteBrowser.security.directProbesChecked} direct probes + ${viteBrowser.security.inlineSourceMapsChecked} inline sourcemaps (0 leaks); blood-vite inspected ${bloodBrowser.security.inspectedBrowserResponses} browser responses + ${bloodBrowser.security.directProbesChecked} direct probes + ${bloodBrowser.security.inlineSourceMapsChecked} inline sourcemaps (0 leaks)`,
     );
+
+    // Verify blood-vite STILL owns the port natively after full SSR + Chromium + RPC + HMR workload,
+    // and that the SSR worker binds ZERO TCP listening ports.
+    const whoAfter = bloodServer.who({ allowTanstackSsrWorker: true });
+    if (whoAfter.wrong) {
+      throw new Error(`blood-vite post-workload engine proof failed: ${whoAfter.wrong}`);
+    }
+    assert.equal(whoAfter.node, null, `blood-vite unexpectedly fell back to Node mid-run: ${whoAfter.node}`);
+    const procInfo = program(bloodServer.child.pid, bloodServer.port);
+    assert.deepEqual(procInfo.listens, [bloodServer.child.pid], `expected only blood-vite pid=${bloodServer.child.pid} listening on port ${bloodServer.port}, got ${procInfo.listens}`);
+    const workerChildren = childPidsOf(bloodServer.child.pid).filter((c) => c.args.includes("tanstack-ssr-worker.mjs"));
+    for (const w of workerChildren) {
+      assert.equal(listeningPortsOf(w.pid).length, 0, `SSR worker pid=${w.pid} bound a TCP listening port`);
+    }
+
+    // Stop blood-vite with SIGTERM and verify 0 orphan worker processes.
+    await bloodServer.stop("SIGTERM");
+    bloodServer = null;
+    for (const w of workerChildren) {
+      const exited = await waitForPidExit(w.pid, 3000);
+      assert.ok(exited, `ORPHAN LEAK: tanstack-ssr-worker.mjs pid=${w.pid} survived SIGTERM`);
+    }
+    // Also verify SIGKILL orphan reaping!
+    const reaped = await runOrphanReapCheck(bloodBin, bloodDir);
+    console.log(`Worker lifecycle & orphan check: PASS (0 listening ports on worker, 0 orphans on SIGTERM & SIGKILL, reaped ${reaped} worker)`);
 
     // 3. Dead-server negative sanity check.
     const deadPort = await runDeadServerSanityCheck();

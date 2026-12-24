@@ -109,6 +109,13 @@ priv fn text_of(bytes: Vec<u8>) -> str {
 
 priv fn without_bom(s: str) -> str { if s.starts_with("\u{feff}") { s[3..].clone() } else { s.clone() } }
 
+/// Strips trailing `//# sourceMappingURL=...` comment lines from excluded `node_modules` ESM packages.
+priv fn strip_source_mapping_url(s: str) -> str {
+    let .Some(at) = text.rfind(s, "//# sourceMappingURL=") else { return s.clone() }
+    let end = text.find(s, "\n", at) ?? s.len()
+    "${s[0..at]}${s[end..]}"
+}
+
 priv fn not_there(site: state.Site, asked: str, id: str) -> Missing needs { state.State, std.sys.Fs } {
     let public = resolve.is_public(site, asked)
     let by = if state.State.importer_of(id) is .Some(i) { " in $i" } else { "" }
@@ -269,6 +276,12 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         source = react.runtime(site.config) ?? { fail not_there(site, asked, id) }
     } else if id == "\0${react.PREAMBLE}" {
         source = react.preamble()
+    } else if !site.config.tanstack_start.is_empty() && id == tanstack.DEV_CLIENT_ENTRY_VIRTUAL {
+        source = tanstack.dev_client_entry_code(site.config)
+        mapped = .Empty
+    } else if !site.config.tanstack_start.is_empty() && id == tanstack.PLUGIN_ADAPTERS_VIRTUAL {
+        source = tanstack.plugin_adapters_code()
+        mapped = .Empty
     } else if id == js.DYNAMIC_IMPORT_HELPER_ID {
         source = js.DYNAMIC_IMPORT_HELPER_CODE
     } else if id == js.WASM_HELPER_ID {
@@ -332,6 +345,9 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     }
     let has_input_map = false
     if is_code && !is_dep && !is_wasm_mod {
+        if !site.config.tanstack_start.is_empty() && tanstack.is_server_only_file(file) {
+            fail Denied { path: file }
+        }
         if file.ends_with(".json5") { fail state.Unsupported { why: "a JSON file (${url.base_name(file)})" } }
         if file.ends_with(".cts") || file.ends_with(".cjs") { fail state.Unsupported { why: "a ${url.extension(file)} file" } }
         if source.contains("sourceMappingURL=") && !url.is_in(site.config.client(), file) {
@@ -347,6 +363,11 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
                 .Err(maps.MapError { message, .. }) => {
                     site.term.warn("${site.term.stamp(.Warn)} ${site.term.dim("(client)")} ${site.term.yellow("Failed to load source map for $file.\n$message")}")
                 }
+            }
+        }
+        if !site.config.tanstack_start.is_empty() && !id.starts_with("\0") {
+            if tanstack.transform_client(file, source, site.config.root) is .Some(stripped) {
+                source = stripped
             }
         }
     }
@@ -401,7 +422,7 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     }
     if id == "${site.config.client()}/client.mjs" || id == "${site.config.client()}/env.mjs" { source = client_values(site, source); got = .None }
     else {
-        if source.contains("process.env.NODE_ENV") {
+        if source.contains("process.env.NODE_ENV") || (!site.config.tanstack_start.is_empty() && source.contains("process.env.TSS_")) {
             let m = site.definer.module(id, source, tools.How { transform: true, read: true, sourcemap: true, refresh: false, lang: .Js }, if mapped is .Json(before) { before } else { "" }) catch {
                 tools.Failed { .. } => fail state.Unsupported { why: "`process.env.NODE_ENV` in ${url.base_name(file)}" }
             }

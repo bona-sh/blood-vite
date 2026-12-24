@@ -43,6 +43,7 @@ pub fn main() -> u8 {
             }
             .Dev(cli) => {
                 let config = conf.load(cli, cwd) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
+                if !config.tanstack_start.is_empty() { let _ = tanstack.sync_route_tree(config.root) }
                 if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("print") {
                     let site = site_of(cli, config, cwd, term.Term.new(.Silent, false), 0, "") catch { tools.Failed { .. } => return hand_over(args, config.root, "these options", .None) }
                     let seen = deps.survey(site, std.u64.MAX / 2)
@@ -126,6 +127,7 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
     let moved = false
     // One round for each configuration.
     let ended = loop {
+        if !c.tanstack_start.is_empty() { let _ = tanstack.sync_route_tree(c.root) }
         let site = site_of(cli, c, cwd, t, l.port, l.name) catch { tools.Failed { problems, .. } => break not_started(t, problems) }
         if lock is .Some(mine) { let held = mine.clone(); held.publish(c, .Some((l.local.clone(), l.network.clone()))); lock = .Some(held) }
         // Better now than in front of a page, bounded to a few ms so large projects start immediately.
@@ -154,7 +156,8 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
             let poller = std.sys.Poll.open()?
             let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
             let (tw_node, tw_script) = tailwind.resolve_worker(c)
-            provide { state.Live(move waker), tailwind.Live(tw_node, tw_script) } {
+            let (ts_node, ts_script) = tanstack.resolve_ssr_worker(c)
+            provide { state.Live(move waker), tailwind.Live(tw_node, tw_script), tanstack.SsrLive(ts_node, ts_script) } {
                 let publics: Set<str> = Set.new()
                 if !c.public_dir.is_empty() { list_public(c.public_dir, "", 0, mut publics) }
                 for p in publics.items() { state.State.put_public(p, true) }
@@ -203,7 +206,7 @@ priv fn talk(queue: std.sync.Mutex<std.sys.Poller>, listeners: [i32], signals: s
 }
 
 /// The threads that work, the one that talks and this one, which watches the files, until it is over.
-priv fn run(site: state.Site, move begin: deps.Begin, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { tailwind.Worker, state.State, http.Desk, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+priv fn run(site: state.Site, move begin: deps.Begin, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { tailwind.Worker, tanstack.SsrWorker, state.State, http.Desk, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let n = std.num.clamp(std.tasks.Tasks.width(), 2, 8)
     let queue = std.sync.Mutex.new(move poller)
     let cold = deps.open(site, move begin)

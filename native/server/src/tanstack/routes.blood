@@ -1266,3 +1266,47 @@ priv fn generated_to_json(g: Generated) -> str {
     out.push_str("],\"code\":${text.quote(g.code)}}")
     text.of(move out)
 }
+
+/// Generates or updates `<root>/src/routeTree.gen.ts` from `<root>/src/routes/` natively.
+/// Only writes to disk when the generated content actually differs from the existing file.
+/// Returns `true` if `src/routeTree.gen.ts` was written/updated.
+pub fn sync_route_tree(root: str) -> bool needs { std.sys.Fs } {
+    let routes_dir = "$root/src/routes"
+    if !conf.is_dir(routes_dir) { return false }
+    let gen_tree = "$root/src/routeTree.gen.ts"
+    let opts = Options {
+        routes_dir: routes_dir.clone()
+        generated_route_tree: gen_tree.clone()
+    }
+    let generated = scan_and_generate(routes_dir, opts) catch {
+        RouteError { .. } => return false
+        std.sys.IoError { .. } => return false
+    }
+    let existing = (try std.sys.Fs.read_text(gen_tree)).ok() ?? ""
+    if existing == generated.code { return false }
+    (try std.sys.Fs.write_atomic(gen_tree, std.bytes.of_str(generated.code))).is_ok()
+}
+
+/// Maps TanStack Router route IDs (`"__root__"`, `"/"`, `"/posts/$postId"`, ...) to their
+/// absolute source file paths under `<root>/src/routes/`.
+pub fn route_file_map(root: str) -> Map<str, str> needs { std.sys.Fs } {
+    let out: Map<str, str> = Map.new()
+    let routes_dir = "$root/src/routes"
+    if !conf.is_dir(routes_dir) { return out }
+    let gen_tree = "$root/src/routeTree.gen.ts"
+    let opts = Options {
+        routes_dir: routes_dir.clone()
+        generated_route_tree: gen_tree.clone()
+    }
+    let generated = scan_and_generate(routes_dir, opts) catch {
+        RouteError { .. } => return out
+        std.sys.IoError { .. } => return out
+    }
+    out.insert("__root__", "$routes_dir/${generated.root_file_path}")
+    for r in generated.routes {
+        if !r.is_virtual && !r.file_path.is_empty() {
+            out.insert(r.id.clone(), "$routes_dir/${r.file_path}")
+        }
+    }
+    out
+}
