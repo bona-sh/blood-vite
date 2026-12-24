@@ -201,7 +201,7 @@ priv fn Scan.look_at(mut s: Scan, spec: str, importer: str, kind: tools.Asked) n
         }
         return
     }
-    if file.ends_with(".json") || file.ends_with(".json5") { s.strange = "a JSON file (${url.base_name(file)})" }
+    if file.ends_with(".json5") { s.strange = "a JSON file (${url.base_name(file)})" }
     else if file.ends_with(".wasm") { s.strange = "a .wasm file" }
     else { for end in LANGUAGES { if file.ends_with(end) { s.strange = "a $end file" } } }
 }
