@@ -82,9 +82,12 @@ pub struct Loop {
     priv sockets: u64
     /// Too many files are open: no new connection until one ends.
     priv full: bool
+    /// Pages that were sent and did not open their WebSocket yet, and when the last one was sent.
+    priv pages: u64
+    priv page_at: u64
 }
 
-pub fn Loop.new() -> Loop { Loop { conns: [], free: [], next: 1, open: 0, sockets: 0, full: false } }
+pub fn Loop.new() -> Loop { Loop { conns: [], free: [], next: 1, open: 0, sockets: 0, full: false, pages: 0, page_at: 0 } }
 
 priv const LISTENERS: u64 = 1048576
 pub const WAKE: u64 = 2097152
@@ -98,10 +101,15 @@ priv const HEAD_TIME: u64 = 60000000000
 priv const PIECE: u64 = 262144
 /// A connection that has more than this waiting is not read from.
 priv const INPUT: u64 = 262144
+/// How long the end waits for a page to open its WebSocket, and how long after it did.
+priv const PAGE_TIME: u64 = 3000000000
+priv const CALM: u64 = 50000000
 /// macOS lets a program have 256 files open, and the workers need some.
 pub const MAX_CONNS: u64 = 200
 
-/// Serves until a signal or a `Stop`. The listeners stay open, every connection is closed.
+/// Serves until a signal or a `Stop`. The listeners stay open, every connection is closed. A page that
+/// was just sent gets the time to open its WebSocket before a `Stop`: when that closes, the page knows
+/// that it has to load itself again.
 pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signals: std.sys.SignalWatcher) -> End needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
     for i in 0..listeners.len() {
         std.sys.Poll.register(mut poller, listeners[i], std.sys.Token { raw: LISTENERS + i }, std.sys.Interest.of(.Readable))?
@@ -111,8 +119,11 @@ pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signa
     }
     let events: Vec<std.sys.PollEvent> = []
     let swept = std.sys.Clock.now()
+    // What a `Stop` said, and when it is done.
+    let why: Option<str> = .None
+    let stop_at: u64 = 0
     let end = loop {
-        std.sys.Poll.wait(mut poller, mut events, .Some(if l.open > l.sockets || l.full { SECOND } else { SECOND * 60 }))?
+        std.sys.Poll.wait(mut poller, mut events, .Some(if why.is_some() { CALM / 5 } else if l.open > l.sockets || l.full { SECOND } else { SECOND * 60 }))?
         let stop: Option<End> = .None
         let accept = false
         for e in events {
@@ -137,12 +148,19 @@ pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signa
         for r in move Desk.replies() {
             let Reply { conn, what } = move r
             match move what {
-                .Stop(why) => { stop = .Some(End.Stopped(why)) }
+                .Stop(said) => {
+                    if why.is_none() { stop_at = l.page_at + PAGE_TIME; why = .Some(said) }
+                }
                 .Text(message) => l.send_text(mut poller, conn, message)
                 .Answer(a) => l.answer(mut poller, conn, a)
             }
         }
         if stop is .Some(_) { break stop }
+        if why is .Some(said) {
+            let time = std.sys.Clock.now()
+            if l.pages == 0 { stop_at = std.num.min(stop_at, time + CALM) }
+            if time >= stop_at { break Option.Some(End.Stopped(said.clone())) }
+        }
         if accept { for i in 0..listeners.len() { l.accept(mut poller, listeners, i) } }
         let now = std.sys.Clock.now()
         if now - swept > SECOND {
@@ -417,7 +435,14 @@ priv fn Loop.answer(mut l: Loop, mut poller: std.sys.Poller, id: u64, a: Answer)
         l.conns[i].file_left = p.len
     }
     l.conns[i].busy = false
+    if a.is_page {
+        let now = std.sys.Clock.now()
+        if now > l.page_at + PAGE_TIME { l.pages = 0 }
+        l.page_at = now
+        l.pages += 1
+    }
     if a.then == .Socket {
+        if l.pages > 0 { l.pages -= 1 }
         l.conns[i].socket = true
         l.sockets += 1
         Desk.sockets(l.sockets)

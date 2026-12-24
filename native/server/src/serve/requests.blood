@@ -46,7 +46,8 @@ priv fn module(site: state.Site, asked: str, from: Option<From>) -> Got needs { 
 priv fn warm(site: state.Site, asked: str) needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let t = site.term
     try { let _ = module(site, asked, .None)? } catch {
-        state.Unsupported { why } => state.State.stop(why)
+        // The page asks for it, or it is not needed.
+        state.Unsupported { .. } => ()
         // Only what a page asks for is checked.
         Denied { path } => t.error("$path may not be loaded")
         Missing { message } => t.error("${t.stamp(.Error)} ${t.dim("(client)")} Pre-transform error: $message")
@@ -57,6 +58,22 @@ priv fn warm(site: state.Site, asked: str) needs { state.State, tools.Native, st
     }
 }
 
+/// The answer to a request that made the server hand over: never something to work with. A page asks
+/// again by itself when Node is there.
+priv fn moving(r: http.Request) -> http.Answer {
+    let a = http.Answer { status: 503, then: .Close }
+    a.with("Cache-Control", "no-store")
+    a.with("Retry-After", "2")
+    if is_document(r.value("sec-fetch-dest").to_owned()) {
+        a.with("Content-Type", "text/html")
+        a.body = std.bytes.of_str("<!doctype html><title>Vite</title><script>const again = () => setTimeout(() => fetch(location.href, { headers: { accept: 'text/x-vite-ping' } }).then(() => location.reload(), again), 200); again()</script>\n")
+    } else {
+        a.with("Content-Type", "text/plain")
+        a.body = std.bytes.of_str("The dev server is being given to Node. Ask again in a moment.\n")
+    }
+    a
+}
+
 /// Does everything that there is to do, until the server ends.
 pub fn work(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     while state.State.next() is .Some(job) {
@@ -64,7 +81,10 @@ pub fn work(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, std
             .Http { conn, request } => {
                 if request.upgrade { handshake(site, conn, request); continue }
                 try { if answer(site, conn, request)? is .Some(a) { state.State.answer(conn, a.clone()) } } catch {
-                    state.Unsupported { why } => state.State.stop(why)
+                    state.Unsupported { why } => {
+                        state.State.answer(conn, moving(request))
+                        state.State.stop(why)
+                    }
                 }
             }
             .Message { conn, message } => page_says(site, conn, message)
@@ -314,5 +334,7 @@ priv fn page(site: state.Site, r: http.Request, vary: Vec<http.Header>, path: st
     let bytes = (try std.sys.Fs.read(full)).ok() ?? { return .None }
     let made = html.transform(site, path, r.target, full, std.text.from_utf8_lossy(bytes.view_of()))?
     for u in made.warm { state.State.later(.Warm(u.clone())) }
-    .Some(send(site, r, vary, made.html, "text/html", text.etag(std.bytes.of_str(made.html)), "no-cache"))
+    let a = send(site, r, vary, made.html, "text/html", text.etag(std.bytes.of_str(made.html)), "no-cache")
+    a.is_page = is_document(r.value("sec-fetch-dest").to_owned())
+    .Some(move a)
 }

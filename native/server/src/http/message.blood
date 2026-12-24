@@ -178,6 +178,8 @@ pub struct Answer {
     part: Option<Part> = .None
     length: Length = .Added
     then: Then = .Next
+    /// A page whose client will open a WebSocket soon.
+    is_page: bool = false
 }
 
 pub fn Answer.with(mut a: Answer, name: str, value: str) { a.headers.push(Header { name: name.clone(), value: value.clone() }) }
