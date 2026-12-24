@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Sends hostile requests over a raw socket (fetch() would clean them up first) to a dev server
-// of real Vite 8.4.5 and to one of the packed blood-vite. Every check runs against both, and
-// the two must also give the same answer, so blood-vite is neither weaker nor stricter.
+// of real Vite 8.4.5, to the Node engine of the packed blood-vite, and to what its command `vite`
+// starts, which is the native program. Every check runs against all, and they must also give the same
+// answer, so blood-vite is neither weaker nor stricter. The native program gives the project to Node when
+// a check asks for something that it does not have. Then the check ran on Node, which is said, and the
+// next one gets a new server. A check has to be on the side that `native` says.
 //
 //   node test/security.test.mjs
 //
@@ -15,7 +18,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { setup } from "./conformance/setup.mjs";
-import { bloodEvidence, installAsVite } from "./package.mjs";
+import { startCommand } from "./native.mjs";
+import { bloodEvidence, hasNative, installAsVite, NATIVE_PACKAGE } from "./package.mjs";
 
 const evidence = bloodEvidence();
 process.env.BLOOD_EVIDENCE = evidence.file;
@@ -84,6 +88,38 @@ for (const [name, dir] of Object.entries(PACKAGES)) {
   };
 }
 
+// The same as a user has it: a file with the options, and the command.
+class Command {
+  constructor(files, config) {
+    this.root = path.join(tmp, `command-${Object.keys(config).length}`, "app");
+    for (const [file, text] of Object.entries({ ...files, "vite.config.js": `export default ${JSON.stringify({ server: { host: "127.0.0.1", ...config } })}\n` })) {
+      fs.mkdirSync(path.dirname(path.join(this.root, file)), { recursive: true });
+      fs.writeFileSync(path.join(this.root, file), text);
+    }
+    fs.symlinkSync(secret, path.join(this.root, "leak.txt"));
+  }
+  async start() {
+    const modules = path.dirname(PACKAGES["blood-vite"]);
+    this.server = await startCommand(path.join(modules, ".bin/vite"), this.root, { native: path.join(modules, NATIVE_PACKAGE, "bin/blood-vite") });
+    this.port = this.server.port;
+  }
+  /** Who was it until now, after every answer that a check waited for? A new server when it is not the native program any more. */
+  async served() {
+    const { node, wrong } = this.server.who();
+    if (wrong) failed.push(`who served is not clear: ${wrong}`);
+    if (node) {
+      await this.server.stop();
+      await this.start();
+    }
+    return node;
+  }
+}
+if (hasNative) {
+  const plain = new Command(FILES, {});
+  await plain.start();
+  servers["the command"] = { root: plain.root, plain };
+}
+
 /** Sends `parts` as they are, `gap` ms apart. Answers what came back until the server hangs up. */
 function raw(port, parts, gap = 0) {
   return new Promise((ok, fail) => {
@@ -110,17 +146,40 @@ function raw(port, parts, gap = 0) {
     socket.setTimeout(3000, () => (data ? done() : (socket.destroy(), fail(new Error("no answer in 3 s")))));
   });
 }
-const request = (port, target, { method = "GET", host = `localhost:${port}`, headers = [] } = {}) =>
+// 503 is the answer while the project goes to Node. A page asks again.
+const request = async (...args) => {
+  for (const until = Date.now() + 15_000; ; await new Promise((ok) => setTimeout(ok, 50))) {
+    try {
+      const r = await requestOnce(...args);
+      if (r.status !== 503 || Date.now() > until) return r;
+    } catch (e) {
+      if (!/ECONNREFUSED|ECONNRESET/.test(e.code) || Date.now() > until) throw e;
+    }
+  }
+};
+const requestOnce = (port, target, { method = "GET", host = `localhost:${port}`, headers = [] } = {}) =>
   raw(port, `${[`${method} ${target} HTTP/1.1`, `Host: ${host}`, "Connection: close", ...headers].join("\r\n")}\r\n\r\n`);
 
 let passed = 0;
 const failed = [];
-/** Runs `body` on both servers. What it returns must be the same for both. */
-async function check(name, body) {
+const sides = { native: 0, Node: 0 };
+/**
+ * Runs `body` on all servers. What it returns must be the same for all. `native`: true when the native
+ * program has to answer, a pattern when Node has to and why, null when there is nothing to ask a command.
+ */
+async function check(name, body, native = true) {
   const answers = {};
+  let by = "";
   for (const [target, server] of Object.entries(servers)) {
+    if (target === "the command" && native === null) continue;
     try {
       answers[target] = await body(server);
+      if (target === "the command") {
+        const node = await server.plain.served();
+        sides[node ? "Node" : "native"]++;
+        by = node ? `   (the command: Node, because of ${node})` : "   (the command: native)";
+        assert.ok(node ? native instanceof RegExp && native.test(node) : native === true, `was answered by ${node ? `Node because of ${node}` : "the native program"}, expected ${native}`);
+      }
     } catch (e) {
       failed.push(`${name} [${target}]: ${e.message}`);
       console.log(`  FAIL ${name} [${target}]: ${e.message}`);
@@ -128,12 +187,12 @@ async function check(name, body) {
     }
   }
   try {
-    assert.deepEqual(answers["blood-vite"], answers.Vite);
+    for (const [target, answer] of Object.entries(answers)) assert.deepEqual(answer, answers.Vite, target);
     passed++;
-    console.log(`  ok   ${name}`);
+    console.log(`  ok   ${name}${by}`);
   } catch (e) {
     failed.push(`${name}: blood-vite answers other than Vite`);
-    console.log(`  FAIL ${name}: blood-vite answers other than Vite\n${e.message}`);
+    console.log(`  FAIL ${name}: blood-vite answers other than Vite\n${e.message}\n${JSON.stringify(answers, null, 1).slice(0, 3000)}`);
   }
 }
 const noLeak = (r, target) => assert.ok(!r.all.includes("TOP_SECRET"), `${target} leaked a secret`);
@@ -177,7 +236,7 @@ await check("server.fs.deny takes glob patterns", async ({ custom: { port } }) =
   const r = await request(port, "/secret-1.txt");
   noLeak(r, "/secret-1.txt");
   assert.equal(r.status, 403);
-});
+}, null);
 
 await check("only local pages may read answers (CORS, CVE-2025-24010)", async ({ plain: { port } }) => {
   const allowed = {};
@@ -245,7 +304,7 @@ await check("invalid JSON is an error and never runs as code", async ({ plain: {
   const good = await request(port, "/src/good.json?import");
   assert.equal(good.status, 200);
   assert.match(good.body, /export default/);
-});
+}, /a JSON file/);
 
 await check("odd sources do not hang or stop the server", async ({ plain: { port } }) => {
   const statuses = {};
@@ -266,7 +325,7 @@ await check("HEAD answers with headers only", async ({ plain: { port } }) => {
 
 await check("envPrefix '' is refused, it would expose every variable", async ({ vite, root }) => {
   await assert.rejects(vite.resolveConfig({ root, configFile: false, envPrefix: "" }, "serve"), /unexpected exposure/);
-});
+}, null);
 
 await check("server.proxy only talks to its target, also with a body in two parts", async ({ custom: { port } }) => {
   assert.equal((await request(port, "/api/ping")).body.includes("backend:GET:/ping:"), true);
@@ -275,7 +334,7 @@ await check("server.proxy only talks to its target, also with a body in two part
   assert.ok(odd.all.includes("backend:GET://127.0.0.1:1/evil:"), odd.all);
   const post = await raw(port, [`POST /api/echo HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello`, " world"], 40);
   assert.ok(post.all.includes("backend:POST:/echo:hello world"), post.all);
-});
+}, null);
 
 await check("what the old server refused and Vite allows", async ({ plain }) => {
   // Vite: only the path of a link is checked, not where it leads.
@@ -283,14 +342,14 @@ await check("what the old server refused and Vite allows", async ({ plain }) => 
   // Vite: a backslash is a slash.
   assert.equal((await request(plain.port, "/src\\main.ts")).status, 200);
   // Vite: server.fs is about requests, code of the server itself may load any file.
-  assert.match((await plain.ssrLoadModule(`/@fs${secret}?raw`)).default, /TOP_SECRET/);
+  if (plain.ssrLoadModule) assert.match((await plain.ssrLoadModule(`/@fs${secret}?raw`)).default, /TOP_SECRET/);
 });
 
-for (const { plain, custom } of Object.values(servers)) await Promise.all([plain.close(), custom.close()]);
+for (const { plain, custom } of Object.values(servers)) await Promise.all(custom ? [plain.close(), custom.close()] : [plain.server.stop()]);
 backend.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 const usedBlood = [...evidence.read().values()].flat().includes("scan");
 evidence.remove();
 if (!usedBlood) failed.push("blood-vite answered without using Blood");
-console.log(failed.length ? `\n${failed.length} FAILED:\n  ${failed.join("\n  ")}` : `\nAll ${passed} checks pass on Vite and on blood-vite, with the same answers.`);
+console.log(failed.length ? `\n${failed.length} FAILED:\n  ${failed.join("\n  ")}` : `\nAll ${passed} checks pass on Vite and on blood-vite, with the same answers. The command was asked in ${sides.native + sides.Node}: the native program answered ${sides.native}, Node ${sides.Node}.`);
 process.exit(failed.length ? 1 : 0);
