@@ -8,50 +8,32 @@
 //   node scripts/build.mjs --worker   only packages/blood-vite-worker
 //
 // Edits in the working copy (.engine/vite) that are not saved yet are built too, and listed.
-// Needs git, Node, blood, clang, wasm-ld (or BLOOD_WASM_LD) and wasm-opt.
+// Needs git, Node and blood. What else the wasm needs is downloaded once, see wasm.mjs.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { prepare, repoRoot, workDir, workVite } from "./engine.mjs";
+import { buildWasm } from "./wasm.mjs";
 
 const flags = process.argv.slice(2);
 const unknown = flags.filter((f) => !["--fast", "--worker"].includes(f));
 if (unknown.length) throw new Error(`unknown flag: ${unknown.join(" ")}`);
 
-const run = (cmd, args, cwd = repoRoot, env = {}) => {
+const run = (cmd, args, cwd) => {
   console.log(`> ${[path.basename(cmd), ...args].join(" ")}`);
-  execFileSync(cmd, args, { cwd, stdio: "inherit", env: { ...process.env, ...env } });
+  execFileSync(cmd, args, { cwd, stdio: "inherit" });
 };
 
-const wasmLd = [
-  process.env.BLOOD_WASM_LD,
-  "/opt/homebrew/bin/wasm-ld",
-  "/opt/homebrew/opt/lld/bin/wasm-ld",
-].find((p) => p && fs.existsSync(p)) || "wasm-ld";
-
-function buildWasm(pkg, out) {
-  const raw = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "blood-vite-wasm-")), "raw.wasm");
-  try {
-    run("blood", ["build", pkg, "--release", "--opt", "3", "--lto", "thin", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", raw], repoRoot, { BLOOD_WASM_LD: wasmLd });
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-    run("wasm-opt", ["--all-features", "-Oz", raw, "-o", out]);
-    fs.chmodSync(out, 0o644);
-  } finally {
-    fs.rmSync(path.dirname(raw), { recursive: true, force: true });
-  }
-}
-
 if (flags.includes("--worker")) {
-  buildWasm("vite_wasm", path.join(repoRoot, "packages/blood-vite-worker/dist/blood_vite.wasm"));
+  await buildWasm("vite_wasm", path.join(repoRoot, "packages/blood-vite-worker/dist/blood_vite.wasm"));
   process.exit(0);
 }
 
 const edited = prepare();
 if (edited.length) console.log(`Building edits that are not saved in engine/ yet:\n  ${edited.join("\n  ")}`);
 
-buildWasm("vite_engine", path.join(workVite, "blood/engine.wasm"));
+await buildWasm("vite_engine", path.join(workVite, "blood/engine.wasm"));
 
 const bin = (name) => [workVite, workDir].map((d) => path.join(d, "node_modules/.bin", name)).find((f) => fs.existsSync(f)) || name;
 const license = fs.readFileSync(path.join(workVite, "LICENSE.md"));
