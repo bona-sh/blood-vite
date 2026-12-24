@@ -1,0 +1,1452 @@
+{
+ "load: document": {
+  "request": "GET /",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/html",
+   "etag": "of the body",
+   "vary": "Origin, Sec-Fetch-Dest"
+  },
+  "body": "<!doctype html>\n<html lang=\"en\">\n  <head>\n    <script type=\"module\">import { injectIntoGlobalHook } from \"/@react-refresh\";\ninjectIntoGlobalHook(window);\nwindow.$RefreshReg$ = () => {};\nwindow.$RefreshSig$ = () => (type) => type;</script>\n\n    <script type=\"module\" src=\"/@vite/client\"></script>\n\n    <meta charset=\"UTF-8\" />\n    <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n    <title>scaffold</title>\n  </head>\n  <body>\n    <div id=\"root\"></div>\n    <script type=\"module\" src=\"/src/main.tsx\"></script>\n  </body>\n</html>\n"
+ },
+ "load: /@react-refresh": {
+  "request": "GET /@react-refresh",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": {
+   "bytes": 22546,
+   "sha1": "9N5EPWxjtqkP3WodhupuvdTvCMQ=",
+   "starts": "import { injectQuery as __vite__injectQuery } from \"/@vite/client\";/* global window */\n/* oxlint-disable eqeqeq, prefer-const, no-empty-function, no-unused-vars, typescript/no-implied-eval */\n\n/*! Copyright (c) Meta Platforms, Inc. and affiliates. **/\n/**\n * This is simplified pure-js version of htt"
+  },
+  "map": {
+   "version": 3,
+   "sources": [
+    "@react-refresh"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": {
+    "bytes": 48939,
+    "sha1": "2j32dEu64+JOQEnUfS2X5PfmR+Y="
+   }
+  }
+ },
+ "load: /@vite/client": {
+  "request": "GET /@vite/client",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": {
+   "bytes": 42561,
+   "sha1": "Fa92Ks1HBJSI337hX5Rc+QQ9GVc=",
+   "starts": "import \"/node_modules/vite/dist/client/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id "
+  },
+  "map": {
+   "version": 3,
+   "sources": [
+    "client"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": {
+    "lines": 1331
+   }
+  }
+ },
+ "load: /favicon.svg": {
+  "request": "GET /favicon.svg",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "image/svg+xml",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin"
+  },
+  "body": "= <root>/public/favicon.svg"
+ },
+ "load: /src/main.tsx": {
+  "request": "GET /src/main.tsx",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "const StrictMode = __vite__cjsImport0_react[\"StrictMode\"];const createRoot = __vite__cjsImport1_reactDom_client[\"createRoot\"];const _jsxDEV = __vite__cjsImport4_react_jsxDevRuntime[\"jsxDEV\"];import __vite__cjsImport0_react from \"/node_modules/.vite/deps/react.js?v=<v>\";\nimport __vite__cjsImport1_reactDom_client from \"/node_modules/.vite/deps/react-dom_client.js?v=<v>\";\nimport \"/src/index.css\";\nimport App from \"/src/App.tsx\";\nvar _jsxFileName = \"<root>/src/main.tsx\";\nimport __vite__cjsImport4_react_jsxDevRuntime from \"/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>\";\ncreateRoot(document.getElementById(\"root\")).render(/* @__PURE__ */ _jsxDEV(StrictMode, { children: /* @__PURE__ */ _jsxDEV(App, {}, void 0, false, {\n\tfileName: _jsxFileName,\n\tlineNumber: 8,\n\tcolumnNumber: 5\n}, this) }, void 0, false, {\n\tfileName: _jsxFileName,\n\tlineNumber: 7,\n\tcolumnNumber: 3\n}, this));\n",
+  "map": {
+   "mappings": "AAAA,SAAS,kBAAkB;AAC3B,SAAS,kBAAkB;AAC3B,OAAO;AACP,OAAO,SAAS;;;AAEhB,WAAW,SAAS,eAAe,MAAM,CAAE,CAAC,CAAC,OAC3C,wBAAC,YAAD,YACE,wBAAC,KAAD,CAAM;;;;SACI;;;;QACd",
+   "names": [],
+   "sources": [
+    "main.tsx"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/main.tsx"
+   ]
+  }
+ },
+ "load: /node_modules/.vite/deps/react-dom_client.js?v=<v>": {
+  "request": "GET /node_modules/.vite/deps/react-dom_client.js?v=<v>",
+  "status": 200,
+  "headers": {
+   "cache-control": "max-age=31536000,immutable",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": {
+   "bytes": 911729,
+   "sha1": "bFm2NGldahH2j/WTZ6jNbcK8ac0=",
+   "starts": "import { n as __commonJSMin, t as require_react } from \"/node_modules/.vite/deps/react-DgVJeC5g.js?v=<v>\";\nimport { t as require_react_dom } from \"/node_modules/.vite/deps/react-dom-CFuoV50Q.js?v=<v>\";\n// node_modules/scheduler/cjs/scheduler.development.js\n/**\n* @license React\n* scheduler.developmen"
+  },
+  "map": {
+   "version": 3,
+   "file": "react-dom_client.js",
+   "names": [],
+   "sources": [
+    "../../scheduler/cjs/scheduler.development.js",
+    "../../scheduler/index.js",
+    "../../react-dom/cjs/react-dom-client.development.js",
+    "../../react-dom/client.js"
+   ],
+   "sourcesContent": [
+    "= <root>/node_modules/scheduler/cjs/scheduler.development.js",
+    "= <root>/node_modules/scheduler/index.js",
+    "= <root>/node_modules/react-dom/cjs/react-dom-client.development.js",
+    "= <root>/node_modules/react-dom/client.js"
+   ],
+   "mappings": {
+    "bytes": 426326,
+    "sha1": "BnCboDTRd68o6+W9Pmrbh3NMeQQ="
+   },
+   "x_google_ignoreList": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "ignoreList": [
+    0,
+    1,
+    2,
+    3
+   ]
+  }
+ },
+ "load: /node_modules/.vite/deps/react.js?v=<v>": {
+  "request": "GET /node_modules/.vite/deps/react.js?v=<v>",
+  "status": 200,
+  "headers": {
+   "cache-control": "max-age=31536000,immutable",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "import { t as require_react } from \"/node_modules/.vite/deps/react-DgVJeC5g.js?v=<v>\";\nexport default require_react();\n",
+  "map": {
+   "version": 3,
+   "sources": [
+    "react.js?v=<v>"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,EAAE,CAAC,aAAa,CAAC,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,YAAY,CAAC,CAAC,IAAI,CAAC,IAAI,CAAC,KAAK,CAAC,QAAQ,CAAC,EAAE,CAAC,CAAC,CAAC,QAAQ,CAAC;AAC1F,MAAM,CAAC,OAAO,CAAC,aAAa,CAAC,CAAC;"
+  }
+ },
+ "load: /node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>": {
+  "request": "GET /node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>",
+  "status": 200,
+  "headers": {
+   "cache-control": "max-age=31536000,immutable",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "import { n as __commonJSMin, t as require_react } from \"/node_modules/.vite/deps/react-DgVJeC5g.js?v=<v>\";\n// node_modules/react/cjs/react-jsx-dev-runtime.development.js\n/**\n* @license React\n* react-jsx-dev-runtime.development.js\n*\n* Copyright (c) Meta Platforms, Inc. and affiliates.\n*\n* This source code is licensed under the MIT license found in the\n* LICENSE file in the root directory of this source tree.\n*/\nvar require_react_jsx_dev_runtime_development = /* @__PURE__ */ __commonJSMin(((exports) => {\n\t(function() {\n\t\tfunction getComponentNameFromType(type) {\n\t\t\tif (null == type) return null;\n\t\t\tif (\"function\" === typeof type) return type.$$typeof === REACT_CLIENT_REFERENCE ? null : type.displayName || type.name || null;\n\t\t\tif (\"string\" === typeof type) return type;\n\t\t\tswitch (type) {\n\t\t\t\tcase REACT_FRAGMENT_TYPE: return \"Fragment\";\n\t\t\t\tcase REACT_PROFILER_TYPE: return \"Profiler\";\n\t\t\t\tcase REACT_STRICT_MODE_TYPE: return \"StrictMode\";\n\t\t\t\tcase REACT_SUSPENSE_TYPE: return \"Suspense\";\n\t\t\t\tcase REACT_SUSPENSE_LIST_TYPE: return \"SuspenseList\";\n\t\t\t\tcase REACT_ACTIVITY_TYPE: return \"Activity\";\n\t\t\t\tcase REACT_VIEW_TRANSITION_TYPE: return \"ViewTransition\";\n\t\t\t}\n\t\t\tif (\"object\" === typeof type) switch (\"number\" === typeof type.tag && console.error(\"Received an unexpected object in getComponentNameFromType(). This is likely a bug in React. Please file an issue.\"), type.$$typeof) {\n\t\t\t\tcase REACT_PORTAL_TYPE: return \"Portal\";\n\t\t\t\tcase REACT_CONTEXT_TYPE: return type.displayName || \"Context\";\n\t\t\t\tcase REACT_CONSUMER_TYPE: return (type._context.displayName || \"Context\") + \".Consumer\";\n\t\t\t\tcase REACT_FORWARD_REF_TYPE:\n\t\t\t\t\tvar innerType = type.render;\n\t\t\t\t\ttype = type.displayName;\n\t\t\t\t\ttype || (type = innerType.displayName || innerType.name || \"\", type = \"\" !== type ? \"ForwardRef(\" + type + \")\" : \"ForwardRef\");\n\t\t\t\t\treturn type;\n\t\t\t\tcase REACT_MEMO_TYPE: return innerType = type.displayName || null, null !== innerType ? innerType : getComponentNameFromType(type.type) || \"Memo\";\n\t\t\t\tcase REACT_LAZY_TYPE:\n\t\t\t\t\tinnerType = type._payload;\n\t\t\t\t\ttype = type._init;\n\t\t\t\t\ttry {\n\t\t\t\t\t\treturn getComponentNameFromType(type(innerType));\n\t\t\t\t\t} catch (x) {}\n\t\t\t}\n\t\t\treturn null;\n\t\t}\n\t\tfunction testStringCoercion(value) {\n\t\t\treturn \"\" + value;\n\t\t}\n\t\tfunction checkKeyStringCoercion(value) {\n\t\t\ttry {\n\t\t\t\ttestStringCoercion(value);\n\t\t\t\tvar JSCompiler_inline_result = !1;\n\t\t\t} catch (e) {\n\t\t\t\tJSCompiler_inline_result = !0;\n\t\t\t}\n\t\t\tif (JSCompiler_inline_result) {\n\t\t\t\tJSCompiler_inline_result = console;\n\t\t\t\tvar JSCompiler_temp_const = JSCompiler_inline_result.error;\n\t\t\t\tvar JSCompiler_inline_result$jscomp$0 = \"function\" === typeof Symbol && Symbol.toStringTag && value[Symbol.toStringTag] || value.constructor.name || \"Object\";\n\t\t\t\tJSCompiler_temp_const.call(JSCompiler_inline_result, \"The provided key is an unsupported type %s. This value must be coerced to a string before using it here.\", JSCompiler_inline_result$jscomp$0);\n\t\t\t\treturn testStringCoercion(value);\n\t\t\t}\n\t\t}\n\t\tfunction getTaskName(type) {\n\t\t\tif (type === REACT_FRAGMENT_TYPE) return \"<>\";\n\t\t\tif (\"object\" === typeof type && null !== type && type.$$typeof === REACT_LAZY_TYPE) return \"<...>\";\n\t\t\ttry {\n\t\t\t\tvar name = getComponentNameFromType(type);\n\t\t\t\treturn name ? \"<\" + name + \">\" : \"<...>\";\n\t\t\t} catch (x) {\n\t\t\t\treturn \"<...>\";\n\t\t\t}\n\t\t}\n\t\tfunction getOwner() {\n\t\t\tvar dispatcher = ReactSharedInternals.A;\n\t\t\treturn null === dispatcher ? null : dispatcher.getOwner();\n\t\t}\n\t\tfunction UnknownOwner() {\n\t\t\treturn Error(\"react-stack-top-frame\");\n\t\t}\n\t\tfunction hasValidKey(config) {\n\t\t\tif (hasOwnProperty.call(config, \"key\")) {\n\t\t\t\tvar getter = Object.getOwnPropertyDescriptor(config, \"key\").get;\n\t\t\t\tif (getter && getter.isReactWarning) return !1;\n\t\t\t}\n\t\t\treturn void 0 !== config.key;\n\t\t}\n\t\tfunction defineKeyPropWarningGetter(props, displayName) {\n\t\t\tfunction warnAboutAccessingKey() {\n\t\t\t\tspecialPropKeyWarningShown || (specialPropKeyWarningShown = !0, console.error(\"%s: `key` is not a prop. Trying to access it will result in `undefined` being returned. If you need to access the same value within the child component, you should pass it as a different prop. (https://react.dev/link/special-props)\", displayName));\n\t\t\t}\n\t\t\twarnAboutAccessingKey.isReactWarning = !0;\n\t\t\tObject.defineProperty(props, \"key\", {\n\t\t\t\tget: warnAboutAccessingKey,\n\t\t\t\tconfigurable: !0\n\t\t\t});\n\t\t}\n\t\tfunction elementRefGetterWithDeprecationWarning() {\n\t\t\tvar componentName = getComponentNameFromType(this.type);\n\t\t\tdidWarnAboutElementRef[componentName] || (didWarnAboutElementRef[componentName] = !0, console.error(\"Accessing element.ref was removed in React 19. ref is now a regular prop. It will be removed from the JSX Element type in a future release.\"));\n\t\t\tcomponentName = this.props.ref;\n\t\t\treturn void 0 !== componentName ? componentName : null;\n\t\t}\n\t\tfunction ReactElement(type, key, props, owner, debugStack, debugTask) {\n\t\t\tvar refProp = props.ref;\n\t\t\ttype = {\n\t\t\t\t$$typeof: REACT_ELEMENT_TYPE,\n\t\t\t\ttype,\n\t\t\t\tkey,\n\t\t\t\tprops,\n\t\t\t\t_owner: owner\n\t\t\t};\n\t\t\tnull !== (void 0 !== refProp ? refProp : null) ? Object.defineProperty(type, \"ref\", {\n\t\t\t\tenumerable: !1,\n\t\t\t\tget: elementRefGetterWithDeprecationWarning\n\t\t\t}) : Object.defineProperty(type, \"ref\", {\n\t\t\t\tenumerable: !1,\n\t\t\t\tvalue: null\n\t\t\t});\n\t\t\ttype._store = {};\n\t\t\tObject.defineProperty(type._store, \"validated\", {\n\t\t\t\tconfigurable: !1,\n\t\t\t\tenumerable: !1,\n\t\t\t\twritable: !0,\n\t\t\t\tvalue: 0\n\t\t\t});\n\t\t\tObject.defineProperty(type, \"_debugInfo\", {\n\t\t\t\tconfigurable: !1,\n\t\t\t\tenumerable: !1,\n\t\t\t\twritable: !0,\n\t\t\t\tvalue: null\n\t\t\t});\n\t\t\tObject.defineProperty(type, \"_debugStack\", {\n\t\t\t\tconfigurable: !1,\n\t\t\t\tenumerable: !1,\n\t\t\t\twritable: !0,\n\t\t\t\tvalue: debugStack\n\t\t\t});\n\t\t\tObject.defineProperty(type, \"_debugTask\", {\n\t\t\t\tconfigurable: !1,\n\t\t\t\tenumerable: !1,\n\t\t\t\twritable: !0,\n\t\t\t\tvalue: debugTask\n\t\t\t});\n\t\t\tObject.freeze && (Object.freeze(type.props), Object.freeze(type));\n\t\t\treturn type;\n\t\t}\n\t\tfunction jsxDEVImpl(type, config, maybeKey, isStaticChildren, debugStack, debugTask) {\n\t\t\tvar children = config.children;\n\t\t\tif (void 0 !== children) if (isStaticChildren) if (isArrayImpl(children)) {\n\t\t\t\tfor (isStaticChildren = 0; isStaticChildren < children.length; isStaticChildren++) validateChildKeys(children[isStaticChildren]);\n\t\t\t\tObject.freeze && Object.freeze(children);\n\t\t\t} else console.error(\"React.jsx: Static children should always be an array. You are likely explicitly calling React.jsxs or React.jsxDEV. Use the Babel transform instead.\");\n\t\t\telse validateChildKeys(children);\n\t\t\tif (hasOwnProperty.call(config, \"key\")) {\n\t\t\t\tchildren = getComponentNameFromType(type);\n\t\t\t\tvar keys = Object.keys(config).filter(function(k) {\n\t\t\t\t\treturn \"key\" !== k;\n\t\t\t\t});\n\t\t\t\tisStaticChildren = 0 < keys.length ? \"{key: someKey, \" + keys.join(\": ..., \") + \": ...}\" : \"{key: someKey}\";\n\t\t\t\tdidWarnAboutKeySpread[children + isStaticChildren] || (keys = 0 < keys.length ? \"{\" + keys.join(\": ..., \") + \": ...}\" : \"{}\", console.error(\"A props object containing a \\\"key\\\" prop is being spread into JSX:\\n  let props = %s;\\n  <%s {...props} />\\nReact keys must be passed directly to JSX without using spread:\\n  let props = %s;\\n  <%s key={someKey} {...props} />\", isStaticChildren, children, keys, children), didWarnAboutKeySpread[children + isStaticChildren] = !0);\n\t\t\t}\n\t\t\tchildren = null;\n\t\t\tvoid 0 !== maybeKey && (checkKeyStringCoercion(maybeKey), children = \"\" + maybeKey);\n\t\t\thasValidKey(config) && (checkKeyStringCoercion(config.key), children = \"\" + config.key);\n\t\t\tif (\"key\" in config) {\n\t\t\t\tmaybeKey = {};\n\t\t\t\tfor (var propName in config) \"key\" !== propName && (maybeKey[propName] = config[propName]);\n\t\t\t} else maybeKey = config;\n\t\t\tchildren && defineKeyPropWarningGetter(maybeKey, \"function\" === typeof type ? type.displayName || type.name || \"Unknown\" : type);\n\t\t\treturn ReactElement(type, children, maybeKey, getOwner(), debugStack, debugTask);\n\t\t}\n\t\tfunction validateChildKeys(node) {\n\t\t\tisValidElement(node) ? node._store && (node._store.validated = 1) : \"object\" === typeof node && null !== node && node.$$typeof === REACT_LAZY_TYPE && (\"fulfilled\" === node._payload.status ? isValidElement(node._payload.value) && node._payload.value._store && (node._payload.value._store.validated = 1) : node._store && (node._store.validated = 1));\n\t\t}\n\t\tfunction isValidElement(object) {\n\t\t\treturn \"object\" === typeof object && null !== object && object.$$typeof === REACT_ELEMENT_TYPE;\n\t\t}\n\t\tvar React = require_react(), REACT_ELEMENT_TYPE = Symbol.for(\"react.transitional.element\"), REACT_PORTAL_TYPE = Symbol.for(\"react.portal\"), REACT_FRAGMENT_TYPE = Symbol.for(\"react.fragment\"), REACT_STRICT_MODE_TYPE = Symbol.for(\"react.strict_mode\"), REACT_PROFILER_TYPE = Symbol.for(\"react.profiler\"), REACT_CONSUMER_TYPE = Symbol.for(\"react.consumer\"), REACT_CONTEXT_TYPE = Symbol.for(\"react.context\"), REACT_FORWARD_REF_TYPE = Symbol.for(\"react.forward_ref\"), REACT_SUSPENSE_TYPE = Symbol.for(\"react.suspense\"), REACT_SUSPENSE_LIST_TYPE = Symbol.for(\"react.suspense_list\"), REACT_MEMO_TYPE = Symbol.for(\"react.memo\"), REACT_LAZY_TYPE = Symbol.for(\"react.lazy\"), REACT_ACTIVITY_TYPE = Symbol.for(\"react.activity\"), REACT_VIEW_TRANSITION_TYPE = Symbol.for(\"react.view_transition\"), REACT_CLIENT_REFERENCE = Symbol.for(\"react.client.reference\"), ReactSharedInternals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, hasOwnProperty = Object.prototype.hasOwnProperty, isArrayImpl = Array.isArray, createTask = console.createTask ? console.createTask : function() {\n\t\t\treturn null;\n\t\t};\n\t\tReact = { react_stack_bottom_frame: function(callStackForError) {\n\t\t\treturn callStackForError();\n\t\t} };\n\t\tvar specialPropKeyWarningShown;\n\t\tvar didWarnAboutElementRef = {};\n\t\tvar unknownOwnerDebugStack = React.react_stack_bottom_frame.bind(React, UnknownOwner)();\n\t\tvar unknownOwnerDebugTask = createTask(getTaskName(UnknownOwner));\n\t\tvar didWarnAboutKeySpread = {};\n\t\texports.Fragment = REACT_FRAGMENT_TYPE;\n\t\texports.jsxDEV = function(type, config, maybeKey, isStaticChildren) {\n\t\t\tvar trackActualOwner = 1e4 > ReactSharedInternals.recentlyCreatedOwnerStacks++;\n\t\t\tif (trackActualOwner) {\n\t\t\t\tvar previousStackTraceLimit = Error.stackTraceLimit;\n\t\t\t\tError.stackTraceLimit = 10;\n\t\t\t\tvar debugStackDEV = Error(\"react-stack-top-frame\");\n\t\t\t\tError.stackTraceLimit = previousStackTraceLimit;\n\t\t\t} else debugStackDEV = unknownOwnerDebugStack;\n\t\t\treturn jsxDEVImpl(type, config, maybeKey, isStaticChildren, debugStackDEV, trackActualOwner ? createTask(getTaskName(type)) : unknownOwnerDebugTask);\n\t\t};\n\t})();\n}));\n// node_modules/react/jsx-dev-runtime.js\nvar require_jsx_dev_runtime = /* @__PURE__ */ __commonJSMin(((exports, module) => {\n\tmodule.exports = require_react_jsx_dev_runtime_development();\n}));\nexport default require_jsx_dev_runtime();\n",
+  "map": {
+   "version": 3,
+   "file": "react_jsx-dev-runtime.js",
+   "names": [],
+   "sources": [
+    "../../react/cjs/react-jsx-dev-runtime.development.js",
+    "../../react/jsx-dev-runtime.js"
+   ],
+   "sourcesContent": [
+    "= <root>/node_modules/react/cjs/react-jsx-dev-runtime.development.js",
+    "= <root>/node_modules/react/jsx-dev-runtime.js"
+   ],
+   "mappings": {
+    "bytes": 5230,
+    "sha1": "Kqnc42g4qfvvh2YHPWJfhn2KOwI="
+   },
+   "x_google_ignoreList": [
+    0,
+    1
+   ],
+   "ignoreList": [
+    0,
+    1
+   ]
+  }
+ },
+ "load: /node_modules/vite/dist/client/env.mjs": {
+  "request": "GET /node_modules/vite/dist/client/env.mjs",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "// src/client/env.ts\nconst context = (() => {\n\tif (typeof globalThis !== \"undefined\") return globalThis;\n\telse if (typeof self !== \"undefined\") return self;\n\telse if (typeof window !== \"undefined\") return window;\n\telse return Function(\"return this\")();\n})();\nconst defines = {};\nObject.keys(defines).forEach((key) => {\n\tconst segments = key.split(\".\");\n\tlet target = context;\n\tfor (let i = 0; i < segments.length; i++) {\n\t\tconst segment = segments[i];\n\t\tif (i === segments.length - 1) target[segment] = defines[key];\n\t\telse target = target[segment] || (target[segment] = {});\n\t}\n});\n",
+  "map": {
+   "version": 3,
+   "sources": [
+    "env.mjs"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,GAAG,CAAC;AAClB,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AACvB,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,UAAU,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,UAAU;AACzD,CAAC,IAAI,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,IAAI;AAClD,CAAC,IAAI,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,MAAM;AACtD,CAAC,IAAI,CAAC,MAAM,CAAC,QAAQ,CAAC,CAAC,MAAM,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC;AACtC,CAAC,CAAC,CAAC,CAAC;AACJ,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC;AAClB,MAAM,CAAC,IAAI,CAAC,OAAO,CAAC,CAAC,OAAO,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,CAAC;AACtC,CAAC,KAAK,CAAC,QAAQ,CAAC,CAAC,CAAC,GAAG,CAAC,KAAK,CAAC,CAAC,CAAC,CAAC,CAAC;AAChC,CAAC,GAAG,CAAC,MAAM,CAAC,CAAC,CAAC,OAAO;AACrB,CAAC,GAAG,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AAC3C,CAAC,CAAC,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,QAAQ,CAAC,CAAC,CAAC;AAC7B,CAAC,CAAC,EAAE,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,OAAO,CAAC,GAAG,CAAC;AAC/D,CAAC,CAAC,IAAI,CAAC,MAAM,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AACzD,CAAC;AACD,CAAC,CAAC;"
+  }
+ },
+ "load: /src/App.tsx": {
+  "request": "GET /src/App.tsx",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/src/App.tsx\");const useState = __vite__cjsImport0_react[\"useState\"];const _jsxDEV = __vite__cjsImport5_react_jsxDevRuntime[\"jsxDEV\"]; const _Fragment = __vite__cjsImport5_react_jsxDevRuntime[\"Fragment\"];import __vite__cjsImport0_react from \"/node_modules/.vite/deps/react.js?v=<v>\";\nimport heroImg from \"/src/assets/hero.png?import\";\nimport reactLogo from \"/src/assets/react.svg?import\";\nimport viteLogo from \"/src/assets/vite.svg?import\";\nimport \"/src/App.css\";\nvar _jsxFileName = \"<root>/src/App.tsx\";\nimport __vite__cjsImport5_react_jsxDevRuntime from \"/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>\";\nvar _s = $RefreshSig$();\nfunction App() {\n\t_s();\n\tconst [count, setCount] = useState(0);\n\treturn /* @__PURE__ */ _jsxDEV(_Fragment, { children: [\n\t\t/* @__PURE__ */ _jsxDEV(\"section\", {\n\t\t\tid: \"center\",\n\t\t\tchildren: [\n\t\t\t\t/* @__PURE__ */ _jsxDEV(\"div\", {\n\t\t\t\t\tclassName: \"hero\",\n\t\t\t\t\tchildren: [\n\t\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"img\", {\n\t\t\t\t\t\t\tsrc: heroImg,\n\t\t\t\t\t\t\tclassName: \"base\",\n\t\t\t\t\t\t\twidth: \"170\",\n\t\t\t\t\t\t\theight: \"179\",\n\t\t\t\t\t\t\talt: \"\"\n\t\t\t\t\t\t}, void 0, false, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 14,\n\t\t\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t\t\t}, this),\n\t\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"img\", {\n\t\t\t\t\t\t\tsrc: reactLogo,\n\t\t\t\t\t\t\tclassName: \"framework\",\n\t\t\t\t\t\t\talt: \"React logo\"\n\t\t\t\t\t\t}, void 0, false, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 15,\n\t\t\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t\t\t}, this),\n\t\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"img\", {\n\t\t\t\t\t\t\tsrc: viteLogo,\n\t\t\t\t\t\t\tclassName: \"vite\",\n\t\t\t\t\t\t\talt: \"Vite logo\"\n\t\t\t\t\t\t}, void 0, false, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 16,\n\t\t\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t\t\t}, this)\n\t\t\t\t\t]\n\t\t\t\t}, void 0, true, {\n\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\tlineNumber: 13,\n\t\t\t\t\tcolumnNumber: 9\n\t\t\t\t}, this),\n\t\t\t\t/* @__PURE__ */ _jsxDEV(\"div\", { children: [/* @__PURE__ */ _jsxDEV(\"h1\", { children: \"Get started\" }, void 0, false, {\n\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\tlineNumber: 19,\n\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t}, this), /* @__PURE__ */ _jsxDEV(\"p\", { children: [\n\t\t\t\t\t\"Edit \",\n\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"code\", { children: \"src/App.tsx\" }, void 0, false, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 21,\n\t\t\t\t\t\tcolumnNumber: 18\n\t\t\t\t\t}, this),\n\t\t\t\t\t\" and save to test \",\n\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"code\", { children: \"HMR\" }, void 0, false, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 21,\n\t\t\t\t\t\tcolumnNumber: 60\n\t\t\t\t\t}, this)\n\t\t\t\t] }, void 0, true, {\n\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\tlineNumber: 20,\n\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t}, this)] }, void 0, true, {\n\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\tlineNumber: 18,\n\t\t\t\t\tcolumnNumber: 9\n\t\t\t\t}, this),\n\t\t\t\t/* @__PURE__ */ _jsxDEV(\"button\", {\n\t\t\t\t\ttype: \"button\",\n\t\t\t\t\tclassName: \"counter\",\n\t\t\t\t\tonClick: () => setCount((count) => count + 1),\n\t\t\t\t\tchildren: [\"Count is \", count]\n\t\t\t\t}, void 0, true, {\n\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\tlineNumber: 24,\n\t\t\t\t\tcolumnNumber: 9\n\t\t\t\t}, this)\n\t\t\t]\n\t\t}, void 0, true, {\n\t\t\tfileName: _jsxFileName,\n\t\t\tlineNumber: 12,\n\t\t\tcolumnNumber: 7\n\t\t}, this),\n\t\t/* @__PURE__ */ _jsxDEV(\"div\", { className: \"ticks\" }, void 0, false, {\n\t\t\tfileName: _jsxFileName,\n\t\t\tlineNumber: 33,\n\t\t\tcolumnNumber: 7\n\t\t}, this),\n\t\t/* @__PURE__ */ _jsxDEV(\"section\", {\n\t\t\tid: \"next-steps\",\n\t\t\tchildren: [/* @__PURE__ */ _jsxDEV(\"div\", {\n\t\t\t\tid: \"docs\",\n\t\t\t\tchildren: [\n\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"svg\", {\n\t\t\t\t\t\tclassName: \"icon\",\n\t\t\t\t\t\trole: \"presentation\",\n\t\t\t\t\t\t\"aria-hidden\": \"true\",\n\t\t\t\t\t\tchildren: /* @__PURE__ */ _jsxDEV(\"use\", { href: \"/icons.svg#documentation-icon\" }, void 0, false, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 38,\n\t\t\t\t\t\t\tcolumnNumber: 13\n\t\t\t\t\t\t}, this)\n\t\t\t\t\t}, void 0, false, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 37,\n\t\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t\t}, this),\n\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"h2\", { children: \"Documentation\" }, void 0, false, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 40,\n\t\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t\t}, this),\n\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"p\", { children: \"Your questions, answered\" }, void 0, false, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 41,\n\t\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t\t}, this),\n\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"ul\", { children: [/* @__PURE__ */ _jsxDEV(\"li\", { children: /* @__PURE__ */ _jsxDEV(\"a\", {\n\t\t\t\t\t\thref: \"https://vite.dev/\",\n\t\t\t\t\t\ttarget: \"_blank\",\n\t\t\t\t\t\tchildren: [/* @__PURE__ */ _jsxDEV(\"img\", {\n\t\t\t\t\t\t\tclassName: \"logo\",\n\t\t\t\t\t\t\tsrc: viteLogo,\n\t\t\t\t\t\t\talt: \"\"\n\t\t\t\t\t\t}, void 0, false, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 45,\n\t\t\t\t\t\t\tcolumnNumber: 17\n\t\t\t\t\t\t}, this), \"Explore Vite\"]\n\t\t\t\t\t}, void 0, true, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 44,\n\t\t\t\t\t\tcolumnNumber: 15\n\t\t\t\t\t}, this) }, void 0, false, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 43,\n\t\t\t\t\t\tcolumnNumber: 13\n\t\t\t\t\t}, this), /* @__PURE__ */ _jsxDEV(\"li\", { children: /* @__PURE__ */ _jsxDEV(\"a\", {\n\t\t\t\t\t\thref: \"https://react.dev/\",\n\t\t\t\t\t\ttarget: \"_blank\",\n\t\t\t\t\t\tchildren: [/* @__PURE__ */ _jsxDEV(\"img\", {\n\t\t\t\t\t\t\tclassName: \"button-icon\",\n\t\t\t\t\t\t\tsrc: reactLogo,\n\t\t\t\t\t\t\talt: \"\"\n\t\t\t\t\t\t}, void 0, false, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 51,\n\t\t\t\t\t\t\tcolumnNumber: 17\n\t\t\t\t\t\t}, this), \"Learn more\"]\n\t\t\t\t\t}, void 0, true, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 50,\n\t\t\t\t\t\tcolumnNumber: 15\n\t\t\t\t\t}, this) }, void 0, false, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 49,\n\t\t\t\t\t\tcolumnNumber: 13\n\t\t\t\t\t}, this)] }, void 0, true, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 42,\n\t\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t\t}, this)\n\t\t\t\t]\n\t\t\t}, void 0, true, {\n\t\t\t\tfileName: _jsxFileName,\n\t\t\t\tlineNumber: 36,\n\t\t\t\tcolumnNumber: 9\n\t\t\t}, this), /* @__PURE__ */ _jsxDEV(\"div\", {\n\t\t\t\tid: \"social\",\n\t\t\t\tchildren: [\n\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"svg\", {\n\t\t\t\t\t\tclassName: \"icon\",\n\t\t\t\t\t\trole: \"presentation\",\n\t\t\t\t\t\t\"aria-hidden\": \"true\",\n\t\t\t\t\t\tchildren: /* @__PURE__ */ _jsxDEV(\"use\", { href: \"/icons.svg#social-icon\" }, void 0, false, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 59,\n\t\t\t\t\t\t\tcolumnNumber: 13\n\t\t\t\t\t\t}, this)\n\t\t\t\t\t}, void 0, false, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 58,\n\t\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t\t}, this),\n\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"h2\", { children: \"Connect with us\" }, void 0, false, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 61,\n\t\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t\t}, this),\n\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"p\", { children: \"Join the Vite community\" }, void 0, false, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 62,\n\t\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t\t}, this),\n\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"ul\", { children: [\n\t\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"li\", { children: /* @__PURE__ */ _jsxDEV(\"a\", {\n\t\t\t\t\t\t\thref: \"https://github.com/vitejs/vite\",\n\t\t\t\t\t\t\ttarget: \"_blank\",\n\t\t\t\t\t\t\tchildren: [/* @__PURE__ */ _jsxDEV(\"svg\", {\n\t\t\t\t\t\t\t\tclassName: \"button-icon\",\n\t\t\t\t\t\t\t\trole: \"presentation\",\n\t\t\t\t\t\t\t\t\"aria-hidden\": \"true\",\n\t\t\t\t\t\t\t\tchildren: /* @__PURE__ */ _jsxDEV(\"use\", { href: \"/icons.svg#github-icon\" }, void 0, false, {\n\t\t\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\t\t\tlineNumber: 71,\n\t\t\t\t\t\t\t\t\tcolumnNumber: 19\n\t\t\t\t\t\t\t\t}, this)\n\t\t\t\t\t\t\t}, void 0, false, {\n\t\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\t\tlineNumber: 66,\n\t\t\t\t\t\t\t\tcolumnNumber: 17\n\t\t\t\t\t\t\t}, this), \"GitHub\"]\n\t\t\t\t\t\t}, void 0, true, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 65,\n\t\t\t\t\t\t\tcolumnNumber: 15\n\t\t\t\t\t\t}, this) }, void 0, false, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 64,\n\t\t\t\t\t\t\tcolumnNumber: 13\n\t\t\t\t\t\t}, this),\n\t\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"li\", { children: /* @__PURE__ */ _jsxDEV(\"a\", {\n\t\t\t\t\t\t\thref: \"https://chat.vite.dev/\",\n\t\t\t\t\t\t\ttarget: \"_blank\",\n\t\t\t\t\t\t\tchildren: [/* @__PURE__ */ _jsxDEV(\"svg\", {\n\t\t\t\t\t\t\t\tclassName: \"button-icon\",\n\t\t\t\t\t\t\t\trole: \"presentation\",\n\t\t\t\t\t\t\t\t\"aria-hidden\": \"true\",\n\t\t\t\t\t\t\t\tchildren: /* @__PURE__ */ _jsxDEV(\"use\", { href: \"/icons.svg#discord-icon\" }, void 0, false, {\n\t\t\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\t\t\tlineNumber: 83,\n\t\t\t\t\t\t\t\t\tcolumnNumber: 19\n\t\t\t\t\t\t\t\t}, this)\n\t\t\t\t\t\t\t}, void 0, false, {\n\t\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\t\tlineNumber: 78,\n\t\t\t\t\t\t\t\tcolumnNumber: 17\n\t\t\t\t\t\t\t}, this), \"Discord\"]\n\t\t\t\t\t\t}, void 0, true, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 77,\n\t\t\t\t\t\t\tcolumnNumber: 15\n\t\t\t\t\t\t}, this) }, void 0, false, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 76,\n\t\t\t\t\t\t\tcolumnNumber: 13\n\t\t\t\t\t\t}, this),\n\t\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"li\", { children: /* @__PURE__ */ _jsxDEV(\"a\", {\n\t\t\t\t\t\t\thref: \"https://x.com/vite_js\",\n\t\t\t\t\t\t\ttarget: \"_blank\",\n\t\t\t\t\t\t\tchildren: [/* @__PURE__ */ _jsxDEV(\"svg\", {\n\t\t\t\t\t\t\t\tclassName: \"button-icon\",\n\t\t\t\t\t\t\t\trole: \"presentation\",\n\t\t\t\t\t\t\t\t\"aria-hidden\": \"true\",\n\t\t\t\t\t\t\t\tchildren: /* @__PURE__ */ _jsxDEV(\"use\", { href: \"/icons.svg#x-icon\" }, void 0, false, {\n\t\t\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\t\t\tlineNumber: 95,\n\t\t\t\t\t\t\t\t\tcolumnNumber: 19\n\t\t\t\t\t\t\t\t}, this)\n\t\t\t\t\t\t\t}, void 0, false, {\n\t\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\t\tlineNumber: 90,\n\t\t\t\t\t\t\t\tcolumnNumber: 17\n\t\t\t\t\t\t\t}, this), \"X.com\"]\n\t\t\t\t\t\t}, void 0, true, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 89,\n\t\t\t\t\t\t\tcolumnNumber: 15\n\t\t\t\t\t\t}, this) }, void 0, false, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 88,\n\t\t\t\t\t\t\tcolumnNumber: 13\n\t\t\t\t\t\t}, this),\n\t\t\t\t\t\t/* @__PURE__ */ _jsxDEV(\"li\", { children: /* @__PURE__ */ _jsxDEV(\"a\", {\n\t\t\t\t\t\t\thref: \"https://bsky.app/profile/vite.dev\",\n\t\t\t\t\t\t\ttarget: \"_blank\",\n\t\t\t\t\t\t\tchildren: [/* @__PURE__ */ _jsxDEV(\"svg\", {\n\t\t\t\t\t\t\t\tclassName: \"button-icon\",\n\t\t\t\t\t\t\t\trole: \"presentation\",\n\t\t\t\t\t\t\t\t\"aria-hidden\": \"true\",\n\t\t\t\t\t\t\t\tchildren: /* @__PURE__ */ _jsxDEV(\"use\", { href: \"/icons.svg#bluesky-icon\" }, void 0, false, {\n\t\t\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\t\t\tlineNumber: 107,\n\t\t\t\t\t\t\t\t\tcolumnNumber: 19\n\t\t\t\t\t\t\t\t}, this)\n\t\t\t\t\t\t\t}, void 0, false, {\n\t\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\t\tlineNumber: 102,\n\t\t\t\t\t\t\t\tcolumnNumber: 17\n\t\t\t\t\t\t\t}, this), \"Bluesky\"]\n\t\t\t\t\t\t}, void 0, true, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 101,\n\t\t\t\t\t\t\tcolumnNumber: 15\n\t\t\t\t\t\t}, this) }, void 0, false, {\n\t\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\t\tlineNumber: 100,\n\t\t\t\t\t\t\tcolumnNumber: 13\n\t\t\t\t\t\t}, this)\n\t\t\t\t\t] }, void 0, true, {\n\t\t\t\t\t\tfileName: _jsxFileName,\n\t\t\t\t\t\tlineNumber: 63,\n\t\t\t\t\t\tcolumnNumber: 11\n\t\t\t\t\t}, this)\n\t\t\t\t]\n\t\t\t}, void 0, true, {\n\t\t\t\tfileName: _jsxFileName,\n\t\t\t\tlineNumber: 57,\n\t\t\t\tcolumnNumber: 9\n\t\t\t}, this)]\n\t\t}, void 0, true, {\n\t\t\tfileName: _jsxFileName,\n\t\t\tlineNumber: 35,\n\t\t\tcolumnNumber: 7\n\t\t}, this),\n\t\t/* @__PURE__ */ _jsxDEV(\"div\", { className: \"ticks\" }, void 0, false, {\n\t\t\tfileName: _jsxFileName,\n\t\t\tlineNumber: 116,\n\t\t\tcolumnNumber: 7\n\t\t}, this),\n\t\t/* @__PURE__ */ _jsxDEV(\"section\", { id: \"spacer\" }, void 0, false, {\n\t\t\tfileName: _jsxFileName,\n\t\t\tlineNumber: 117,\n\t\t\tcolumnNumber: 7\n\t\t}, this)\n\t] }, void 0, true, {\n\t\tfileName: _jsxFileName,\n\t\tlineNumber: 11,\n\t\tcolumnNumber: 5\n\t}, this);\n}\n_s(App, \"oDgYfYHkD9Wkv4hrAPCkI/ev3YU=\");\n_c = App;\nexport default App;\nvar _c;\n$RefreshReg$(_c, \"App\");\nimport * as RefreshRuntime from \"/@react-refresh\";\nconst inWebWorker = typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope;\nimport * as __vite_react_currentExports from \"/src/App.tsx\";\nif (import.meta.hot && !inWebWorker) {\n  if (!window.$RefreshReg$) {\n    throw new Error(\n      \"@vitejs/plugin-react can't detect preamble. Something is wrong.\"\n    );\n  }\n\n  const currentExports = __vite_react_currentExports;\n  queueMicrotask(() => {\n    RefreshRuntime.registerExportsForReactRefresh(\"<root>/src/App.tsx\", currentExports);\n    import.meta.hot.accept((nextExports) => {\n      if (!nextExports) return;\n      const invalidateMessage = RefreshRuntime.validateRefreshBoundaryAndEnqueueUpdate(\"<root>/src/App.tsx\", currentExports, nextExports);\n      if (invalidateMessage) import.meta.hot.invalidate(invalidateMessage);\n    });\n  });\n}\nfunction $RefreshReg$(type, id) { return RefreshRuntime.register(type, \"<root>/src/App.tsx\" + ' ' + id); }\nfunction $RefreshSig$() { return RefreshRuntime.createSignatureFunctionForTransform(); }\n",
+  "map": {
+   "mappings": "AAAA,SAAS,gBAAgB;AACzB,OAAO,aAAa;AACpB,OAAO,eAAe;AACtB,OAAO,cAAc;AACrB,OAAO;;;;AAEP,SAAS,MAAM;;CACb,MAAM,CAAC,OAAO,YAAY,SAAS,CAAC;CAEpC,OACE;EACE,wBAAC,WAAD;GAAS,IAAG;aAAZ;IACE,wBAAC,OAAD;KAAK,WAAU;eAAf;MACE,wBAAC,OAAD;OAAK,KAAK;OAAS,WAAU;OAAO,OAAM;OAAM,QAAO;OAAM,KAAI;MAAI;;;;;MACrE,wBAAC,OAAD;OAAK,KAAK;OAAW,WAAU;OAAY,KAAI;MAAc;;;;;MAC7D,wBAAC,OAAD;OAAK,KAAK;OAAU,WAAU;OAAO,KAAI;MAAa;;;;;KACnD;;;;;;IACL,wBAAC,OAAD,aACE,wBAAC,MAAD,YAAI,cAAe;;;;cACnB,wBAAC,KAAD;KAAG;KACI,wBAAC,QAAD,YAAM,cAAiB;;;;;KAAC;KAAkB,wBAAC,QAAD,YAAM,MAAS;;;;;IAC7D;;;;YACA;;;;;IACL,wBAAC,UAAD;KACE,MAAK;KACL,WAAU;KACV,eAAe,UAAU,UAAU,QAAQ,CAAC;eAH9C,CAIC,aACW,KACJ;;;;;;GACD;;;;;;EAET,wBAAC,OAAD,EAAK,WAAU,QAAa;;;;;EAE5B,wBAAC,WAAD;GAAS,IAAG;aAAZ,CACE,wBAAC,OAAD;IAAK,IAAG;cAAR;KACE,wBAAC,OAAD;MAAK,WAAU;MAAO,MAAK;MAAe,eAAY;gBACpD,wBAAC,OAAD,EAAK,MAAK,gCAAqC;;;;;KAC5C;;;;;KACL,wBAAC,MAAD,YAAI,gBAAiB;;;;;KACrB,wBAAC,KAAD,YAAG,2BAA2B;;;;;KAC9B,wBAAC,MAAD,aACE,wBAAC,MAAD,YACE,wBAAC,KAAD;MAAG,MAAK;MAAoB,QAAO;gBAAnC,CACE,wBAAC,OAAD;OAAK,WAAU;OAAO,KAAK;OAAU,KAAI;MAAI;;;;gBAAC,cAE7C;;;;;cACD;;;;eACJ,wBAAC,MAAD,YACE,wBAAC,KAAD;MAAG,MAAK;MAAqB,QAAO;gBAApC,CACE,wBAAC,OAAD;OAAK,WAAU;OAAc,KAAK;OAAW,KAAI;MAAI;;;;gBAAC,YAErD;;;;;cACD;;;;aACF;;;;;IACD;;;;;aACL,wBAAC,OAAD;IAAK,IAAG;cAAR;KACE,wBAAC,OAAD;MAAK,WAAU;MAAO,MAAK;MAAe,eAAY;gBACpD,wBAAC,OAAD,EAAK,MAAK,yBAA8B;;;;;KACrC;;;;;KACL,wBAAC,MAAD,YAAI,kBAAmB;;;;;KACvB,wBAAC,KAAD,YAAG,0BAA0B;;;;;KAC7B,wBAAC,MAAD;MACE,wBAAC,MAAD,YACE,wBAAC,KAAD;OAAG,MAAK;OAAiC,QAAO;iBAAhD,CACE,wBAAC,OAAD;QACE,WAAU;QACV,MAAK;QACL,eAAY;kBAEZ,wBAAC,OAAD,EAAK,MAAK,yBAA8B;;;;;OACrC;;;;iBAAC,QAEL;;;;;eACD;;;;;MACJ,wBAAC,MAAD,YACE,wBAAC,KAAD;OAAG,MAAK;OAAyB,QAAO;iBAAxC,CACE,wBAAC,OAAD;QACE,WAAU;QACV,MAAK;QACL,eAAY;kBAEZ,wBAAC,OAAD,EAAK,MAAK,0BAA+B;;;;;OACtC;;;;iBAAC,SAEL;;;;;eACD;;;;;MACJ,wBAAC,MAAD,YACE,wBAAC,KAAD;OAAG,MAAK;OAAwB,QAAO;iBAAvC,CACE,wBAAC,OAAD;QACE,WAAU;QACV,MAAK;QACL,eAAY;kBAEZ,wBAAC,OAAD,EAAK,MAAK,oBAAyB;;;;;OAChC;;;;iBAAC,OAEL;;;;;eACD;;;;;MACJ,wBAAC,MAAD,YACE,wBAAC,KAAD;OAAG,MAAK;OAAoC,QAAO;iBAAnD,CACE,wBAAC,OAAD;QACE,WAAU;QACV,MAAK;QACL,eAAY;kBAEZ,wBAAC,OAAD,EAAK,MAAK,0BAA+B;;;;;OACtC;;;;iBAAC,SAEL;;;;;eACD;;;;;KACF;;;;;IACD;;;;;WACE;;;;;;EAET,wBAAC,OAAD,EAAK,WAAU,QAAa;;;;;EAC5B,wBAAC,WAAD,EAAS,IAAG,SAAkB;;;;;CAC9B;;;;;AAEN;AAjHA,sCAiHA;;AAEA,eAAe",
+   "names": [],
+   "sources": [
+    "App.tsx"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/App.tsx"
+   ]
+  }
+ },
+ "load: /src/index.css": {
+  "request": "GET /src/index.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/src/index.css\");import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\"\nconst __vite__id = \"<root>/src/index.css\"\nconst __vite__css = \":root {\\n  --text: #6b6375;\\n  --text-h: #08060d;\\n  --bg: #fff;\\n  --border: #e5e4e7;\\n  --code-bg: #f4f3ec;\\n  --accent: #aa3bff;\\n  --accent-bg: rgba(170, 59, 255, 0.1);\\n  --accent-border: rgba(170, 59, 255, 0.5);\\n  --social-bg: rgba(244, 243, 236, 0.5);\\n  --shadow:\\n    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;\\n\\n  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;\\n  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;\\n  --mono: ui-monospace, Consolas, monospace;\\n\\n  font: 18px/145% var(--sans);\\n  letter-spacing: 0.18px;\\n  color-scheme: light dark;\\n  color: var(--text);\\n  background: var(--bg);\\n  font-synthesis: none;\\n  text-rendering: optimizeLegibility;\\n  -webkit-font-smoothing: antialiased;\\n  -moz-osx-font-smoothing: grayscale;\\n\\n  @media (max-width: 1024px) {\\n    font-size: 16px;\\n  }\\n}\\n\\n@media (prefers-color-scheme: dark) {\\n  :root {\\n    --text: #9ca3af;\\n    --text-h: #f3f4f6;\\n    --bg: #16171d;\\n    --border: #2e303a;\\n    --code-bg: #1f2028;\\n    --accent: #c084fc;\\n    --accent-bg: rgba(192, 132, 252, 0.15);\\n    --accent-border: rgba(192, 132, 252, 0.5);\\n    --social-bg: rgba(47, 48, 58, 0.5);\\n    --shadow:\\n      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;\\n  }\\n\\n  #social .button-icon {\\n    filter: invert(1) brightness(2);\\n  }\\n}\\n\\n#root {\\n  width: 1126px;\\n  max-width: 100%;\\n  margin: 0 auto;\\n  text-align: center;\\n  border-inline: 1px solid var(--border);\\n  min-height: 100svh;\\n  display: flex;\\n  flex-direction: column;\\n  box-sizing: border-box;\\n}\\n\\nbody {\\n  margin: 0;\\n}\\n\\nh1,\\nh2 {\\n  font-family: var(--heading);\\n  font-weight: 500;\\n  color: var(--text-h);\\n}\\n\\nh1 {\\n  font-size: 56px;\\n  letter-spacing: -1.68px;\\n  margin: 32px 0;\\n  @media (max-width: 1024px) {\\n    font-size: 36px;\\n    margin: 20px 0;\\n  }\\n}\\nh2 {\\n  font-size: 24px;\\n  line-height: 118%;\\n  letter-spacing: -0.24px;\\n  margin: 0 0 8px;\\n  @media (max-width: 1024px) {\\n    font-size: 20px;\\n  }\\n}\\np {\\n  margin: 0;\\n}\\n\\ncode,\\n.counter {\\n  font-family: var(--mono);\\n  display: inline-flex;\\n  border-radius: 4px;\\n  color: var(--text-h);\\n}\\n\\ncode {\\n  font-size: 15px;\\n  line-height: 135%;\\n  padding: 4px 8px;\\n  background: var(--code-bg);\\n}\\n\"\n__vite__updateStyle(__vite__id, __vite__css)\nimport.meta.hot.accept()\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
+ },
+ "load: /node_modules/.vite/deps/react-DgVJeC5g.js?v=<v>": {
+  "request": "GET /node_modules/.vite/deps/react-DgVJeC5g.js?v=<v>",
+  "status": 200,
+  "headers": {
+   "cache-control": "max-age=31536000,immutable",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "= <root>/node_modules/.vite/deps/react-DgVJeC5g.js",
+  "map": {
+   "version": 3,
+   "file": "react-DgVJeC5g.js",
+   "names": [],
+   "sources": [
+    "../../react/cjs/react.development.js",
+    "../../react/index.js"
+   ],
+   "sourcesContent": [
+    "= <root>/node_modules/react/cjs/react.development.js",
+    "= <root>/node_modules/react/index.js"
+   ],
+   "mappings": {
+    "bytes": 20288,
+    "sha1": "gAeIG1QccGzPvw6wJ9vBnE5Hl2I="
+   },
+   "x_google_ignoreList": [
+    0,
+    1
+   ],
+   "ignoreList": [
+    0,
+    1
+   ]
+  }
+ },
+ "load: /node_modules/.vite/deps/react-dom-CFuoV50Q.js?v=<v>": {
+  "request": "GET /node_modules/.vite/deps/react-dom-CFuoV50Q.js?v=<v>",
+  "status": 200,
+  "headers": {
+   "cache-control": "max-age=31536000,immutable",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "import { n as __commonJSMin, t as require_react } from \"/node_modules/.vite/deps/react-DgVJeC5g.js?v=<v>\";\n// node_modules/react-dom/cjs/react-dom.development.js\n/**\n* @license React\n* react-dom.development.js\n*\n* Copyright (c) Meta Platforms, Inc. and affiliates.\n*\n* This source code is licensed under the MIT license found in the\n* LICENSE file in the root directory of this source tree.\n*/\nvar require_react_dom_development = /* @__PURE__ */ __commonJSMin(((exports) => {\n\t(function() {\n\t\tfunction noop() {}\n\t\tfunction testStringCoercion(value) {\n\t\t\treturn \"\" + value;\n\t\t}\n\t\tfunction createPortal$1(children, containerInfo, implementation) {\n\t\t\tvar key = 3 < arguments.length && void 0 !== arguments[3] ? arguments[3] : null;\n\t\t\tif (null == key) key = null;\n\t\t\telse if (key === REACT_OPTIMISTIC_KEY) key = REACT_OPTIMISTIC_KEY;\n\t\t\telse {\n\t\t\t\ttry {\n\t\t\t\t\ttestStringCoercion(key);\n\t\t\t\t\tvar JSCompiler_inline_result = !1;\n\t\t\t\t} catch (e) {\n\t\t\t\t\tJSCompiler_inline_result = !0;\n\t\t\t\t}\n\t\t\t\tJSCompiler_inline_result && (console.error(\"The provided key is an unsupported type %s. This value must be coerced to a string before using it here.\", \"function\" === typeof Symbol && Symbol.toStringTag && key[Symbol.toStringTag] || key.constructor.name || \"Object\"), testStringCoercion(key));\n\t\t\t\tkey = \"\" + key;\n\t\t\t}\n\t\t\treturn {\n\t\t\t\t$$typeof: REACT_PORTAL_TYPE,\n\t\t\t\tkey,\n\t\t\t\tchildren,\n\t\t\t\tcontainerInfo,\n\t\t\t\timplementation\n\t\t\t};\n\t\t}\n\t\tfunction getCrossOriginStringAs(as, input) {\n\t\t\tif (\"font\" === as) return \"\";\n\t\t\tif (\"string\" === typeof input) return \"use-credentials\" === input ? input : \"\";\n\t\t}\n\t\tfunction getValueDescriptorExpectingObjectForWarning(thing) {\n\t\t\treturn null === thing ? \"`null`\" : void 0 === thing ? \"`undefined`\" : \"\" === thing ? \"an empty string\" : \"something with type \\\"\" + typeof thing + \"\\\"\";\n\t\t}\n\t\tfunction getValueDescriptorExpectingEnumForWarning(thing) {\n\t\t\treturn null === thing ? \"`null`\" : void 0 === thing ? \"`undefined`\" : \"\" === thing ? \"an empty string\" : \"string\" === typeof thing ? JSON.stringify(thing) : \"number\" === typeof thing ? \"`\" + thing + \"`\" : \"something with type \\\"\" + typeof thing + \"\\\"\";\n\t\t}\n\t\tfunction resolveDispatcher() {\n\t\t\tvar dispatcher = ReactSharedInternals.H;\n\t\t\tnull === dispatcher && console.error(\"Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:\\n1. You might have mismatching versions of React and the renderer (such as React DOM)\\n2. You might be breaking the Rules of Hooks\\n3. You might have more than one copy of React in the same app\\nSee https://react.dev/link/invalid-hook-call for tips about how to debug and fix this problem.\");\n\t\t\treturn dispatcher;\n\t\t}\n\t\t\"undefined\" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ && \"function\" === typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStart && __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStart(Error());\n\t\tvar React = require_react(), Internals = {\n\t\t\td: {\n\t\t\t\tf: noop,\n\t\t\t\tr: function() {\n\t\t\t\t\tthrow Error(\"Invalid form element. requestFormReset must be passed a form that was rendered by React.\");\n\t\t\t\t},\n\t\t\t\tD: noop,\n\t\t\t\tC: noop,\n\t\t\t\tL: noop,\n\t\t\t\tm: noop,\n\t\t\t\tX: noop,\n\t\t\t\tS: noop,\n\t\t\t\tM: noop\n\t\t\t},\n\t\t\tp: 0,\n\t\t\tfindDOMNode: null\n\t\t}, REACT_PORTAL_TYPE = Symbol.for(\"react.portal\"), REACT_RECOVERABLE_TYPE = Symbol.for(\"react.recoverable\"), REACT_OPTIMISTIC_KEY = Symbol.for(\"react.optimistic_key\"), ReactSharedInternals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;\n\t\t\"function\" === typeof Map && null != Map.prototype && \"function\" === typeof Map.prototype.forEach && \"function\" === typeof Set && null != Set.prototype && \"function\" === typeof Set.prototype.clear && \"function\" === typeof Set.prototype.forEach || console.error(\"React depends on Map and Set built-in types. Make sure that you load a polyfill in older browsers. https://reactjs.org/link/react-polyfills\");\n\t\texports.__DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE = Internals;\n\t\texports.browser = function(reason) {\n\t\t\treturn {\n\t\t\t\t$$typeof: REACT_RECOVERABLE_TYPE,\n\t\t\t\t_reason: reason\n\t\t\t};\n\t\t};\n\t\texports.createPortal = function(children, container) {\n\t\t\tvar key = 2 < arguments.length && void 0 !== arguments[2] ? arguments[2] : null;\n\t\t\tif (!container || 1 !== container.nodeType && 9 !== container.nodeType && 11 !== container.nodeType) throw Error(\"Target container is not a DOM element.\");\n\t\t\treturn createPortal$1(children, container, null, key);\n\t\t};\n\t\texports.flushSync = function(fn) {\n\t\t\tvar previousTransition = ReactSharedInternals.T, previousUpdatePriority = Internals.p;\n\t\t\ttry {\n\t\t\t\tif (ReactSharedInternals.T = null, Internals.p = 2, fn) return fn();\n\t\t\t} finally {\n\t\t\t\tReactSharedInternals.T = previousTransition, Internals.p = previousUpdatePriority, Internals.d.f() && console.error(\"flushSync was called from inside a lifecycle method. React cannot flush when React is already rendering. Consider moving this call to a scheduler task or micro task.\");\n\t\t\t}\n\t\t};\n\t\texports.preconnect = function(href, options) {\n\t\t\t\"string\" === typeof href && href ? null != options && \"object\" !== typeof options ? console.error(\"ReactDOM.preconnect(): Expected the `options` argument (second) to be an object but encountered %s instead. The only supported option at this time is `crossOrigin` which accepts a string.\", getValueDescriptorExpectingEnumForWarning(options)) : null != options && \"string\" !== typeof options.crossOrigin && console.error(\"ReactDOM.preconnect(): Expected the `crossOrigin` option (second argument) to be a string but encountered %s instead. Try removing this option or passing a string value instead.\", getValueDescriptorExpectingObjectForWarning(options.crossOrigin)) : console.error(\"ReactDOM.preconnect(): Expected the `href` argument (first) to be a non-empty string but encountered %s instead.\", getValueDescriptorExpectingObjectForWarning(href));\n\t\t\t\"string\" === typeof href && (options ? (options = options.crossOrigin, options = \"string\" === typeof options ? \"use-credentials\" === options ? options : \"\" : void 0) : options = null, Internals.d.C(href, options));\n\t\t};\n\t\texports.prefetchDNS = function(href) {\n\t\t\tif (\"string\" !== typeof href || !href) console.error(\"ReactDOM.prefetchDNS(): Expected the `href` argument (first) to be a non-empty string but encountered %s instead.\", getValueDescriptorExpectingObjectForWarning(href));\n\t\t\telse if (1 < arguments.length) {\n\t\t\t\tvar options = arguments[1];\n\t\t\t\t\"object\" === typeof options && options.hasOwnProperty(\"crossOrigin\") ? console.error(\"ReactDOM.prefetchDNS(): Expected only one argument, `href`, but encountered %s as a second argument instead. This argument is reserved for future options and is currently disallowed. It looks like the you are attempting to set a crossOrigin property for this DNS lookup hint. Browsers do not perform DNS queries using CORS and setting this attribute on the resource hint has no effect. Try calling ReactDOM.prefetchDNS() with just a single string argument, `href`.\", getValueDescriptorExpectingEnumForWarning(options)) : console.error(\"ReactDOM.prefetchDNS(): Expected only one argument, `href`, but encountered %s as a second argument instead. This argument is reserved for future options and is currently disallowed. Try calling ReactDOM.prefetchDNS() with just a single string argument, `href`.\", getValueDescriptorExpectingEnumForWarning(options));\n\t\t\t}\n\t\t\t\"string\" === typeof href && Internals.d.D(href);\n\t\t};\n\t\texports.preinit = function(href, options) {\n\t\t\t\"string\" === typeof href && href ? null == options || \"object\" !== typeof options ? console.error(\"ReactDOM.preinit(): Expected the `options` argument (second) to be an object with an `as` property describing the type of resource to be preinitialized but encountered %s instead.\", getValueDescriptorExpectingEnumForWarning(options)) : \"style\" !== options.as && \"script\" !== options.as && console.error(\"ReactDOM.preinit(): Expected the `as` property in the `options` argument (second) to contain a valid value describing the type of resource to be preinitialized but encountered %s instead. Valid values for `as` are \\\"style\\\" and \\\"script\\\".\", getValueDescriptorExpectingEnumForWarning(options.as)) : console.error(\"ReactDOM.preinit(): Expected the `href` argument (first) to be a non-empty string but encountered %s instead.\", getValueDescriptorExpectingObjectForWarning(href));\n\t\t\tif (\"string\" === typeof href && options && \"string\" === typeof options.as) {\n\t\t\t\tvar as = options.as, crossOrigin = getCrossOriginStringAs(as, options.crossOrigin), integrity = \"string\" === typeof options.integrity ? options.integrity : void 0, fetchPriority = \"string\" === typeof options.fetchPriority ? options.fetchPriority : void 0;\n\t\t\t\t\"style\" === as ? Internals.d.S(href, \"string\" === typeof options.precedence ? options.precedence : void 0, {\n\t\t\t\t\tcrossOrigin,\n\t\t\t\t\tintegrity,\n\t\t\t\t\tfetchPriority\n\t\t\t\t}) : \"script\" === as && Internals.d.X(href, {\n\t\t\t\t\tcrossOrigin,\n\t\t\t\t\tintegrity,\n\t\t\t\t\tfetchPriority,\n\t\t\t\t\tnonce: \"string\" === typeof options.nonce ? options.nonce : void 0\n\t\t\t\t});\n\t\t\t}\n\t\t};\n\t\texports.preinitModule = function(href, options) {\n\t\t\tvar encountered = \"\";\n\t\t\t\"string\" === typeof href && href || (encountered += \" The `href` argument encountered was \" + getValueDescriptorExpectingObjectForWarning(href) + \".\");\n\t\t\tvoid 0 !== options && \"object\" !== typeof options ? encountered += \" The `options` argument encountered was \" + getValueDescriptorExpectingObjectForWarning(options) + \".\" : options && \"as\" in options && \"script\" !== options.as && (encountered += \" The `as` option encountered was \" + getValueDescriptorExpectingEnumForWarning(options.as) + \".\");\n\t\t\tif (encountered) console.error(\"ReactDOM.preinitModule(): Expected up to two arguments, a non-empty `href` string and, optionally, an `options` object with a valid `as` property.%s\", encountered);\n\t\t\telse switch (encountered = options && \"string\" === typeof options.as ? options.as : \"script\", encountered) {\n\t\t\t\tcase \"script\": break;\n\t\t\t\tdefault: encountered = getValueDescriptorExpectingEnumForWarning(encountered), console.error(\"ReactDOM.preinitModule(): Currently the only supported \\\"as\\\" type for this function is \\\"script\\\" but received \\\"%s\\\" instead. This warning was generated for `href` \\\"%s\\\". In the future other module types will be supported, aligning with the import-attributes proposal. Learn more here: (https://github.com/tc39/proposal-import-attributes)\", encountered, href);\n\t\t\t}\n\t\t\tif (\"string\" === typeof href) if (\"object\" === typeof options && null !== options) {\n\t\t\t\tif (null == options.as || \"script\" === options.as) encountered = getCrossOriginStringAs(options.as, options.crossOrigin), Internals.d.M(href, {\n\t\t\t\t\tcrossOrigin: encountered,\n\t\t\t\t\tintegrity: \"string\" === typeof options.integrity ? options.integrity : void 0,\n\t\t\t\t\tnonce: \"string\" === typeof options.nonce ? options.nonce : void 0,\n\t\t\t\t\tfetchPriority: \"string\" === typeof options.fetchPriority ? options.fetchPriority : void 0\n\t\t\t\t});\n\t\t\t} else options ?? Internals.d.M(href);\n\t\t};\n\t\texports.preload = function(href, options) {\n\t\t\tvar encountered = \"\";\n\t\t\t\"string\" === typeof href && href || (encountered += \" The `href` argument encountered was \" + getValueDescriptorExpectingObjectForWarning(href) + \".\");\n\t\t\tnull == options || \"object\" !== typeof options ? encountered += \" The `options` argument encountered was \" + getValueDescriptorExpectingObjectForWarning(options) + \".\" : \"string\" === typeof options.as && options.as || (encountered += \" The `as` option encountered was \" + getValueDescriptorExpectingObjectForWarning(options.as) + \".\");\n\t\t\tencountered && console.error(\"ReactDOM.preload(): Expected two arguments, a non-empty `href` string and an `options` object with an `as` property valid for a `<link rel=\\\"preload\\\" as=\\\"...\\\" />` tag.%s\", encountered);\n\t\t\tif (\"string\" === typeof href && \"object\" === typeof options && null !== options && \"string\" === typeof options.as) {\n\t\t\t\tencountered = options.as;\n\t\t\t\tvar crossOrigin = getCrossOriginStringAs(encountered, options.crossOrigin);\n\t\t\t\tInternals.d.L(href, encountered, {\n\t\t\t\t\tcrossOrigin,\n\t\t\t\t\tintegrity: \"string\" === typeof options.integrity ? options.integrity : void 0,\n\t\t\t\t\tnonce: \"string\" === typeof options.nonce ? options.nonce : void 0,\n\t\t\t\t\ttype: \"string\" === typeof options.type ? options.type : void 0,\n\t\t\t\t\tfetchPriority: \"string\" === typeof options.fetchPriority ? options.fetchPriority : void 0,\n\t\t\t\t\treferrerPolicy: \"string\" === typeof options.referrerPolicy ? options.referrerPolicy : void 0,\n\t\t\t\t\timageSrcSet: \"string\" === typeof options.imageSrcSet ? options.imageSrcSet : void 0,\n\t\t\t\t\timageSizes: \"string\" === typeof options.imageSizes ? options.imageSizes : void 0,\n\t\t\t\t\tmedia: \"string\" === typeof options.media ? options.media : void 0\n\t\t\t\t});\n\t\t\t}\n\t\t};\n\t\texports.preloadModule = function(href, options) {\n\t\t\tvar encountered = \"\";\n\t\t\t\"string\" === typeof href && href || (encountered += \" The `href` argument encountered was \" + getValueDescriptorExpectingObjectForWarning(href) + \".\");\n\t\t\tvoid 0 !== options && \"object\" !== typeof options ? encountered += \" The `options` argument encountered was \" + getValueDescriptorExpectingObjectForWarning(options) + \".\" : options && \"as\" in options && \"string\" !== typeof options.as && (encountered += \" The `as` option encountered was \" + getValueDescriptorExpectingObjectForWarning(options.as) + \".\");\n\t\t\tencountered && console.error(\"ReactDOM.preloadModule(): Expected two arguments, a non-empty `href` string and, optionally, an `options` object with an `as` property valid for a `<link rel=\\\"modulepreload\\\" as=\\\"...\\\" />` tag.%s\", encountered);\n\t\t\t\"string\" === typeof href && (options ? (encountered = getCrossOriginStringAs(options.as, options.crossOrigin), Internals.d.m(href, {\n\t\t\t\tas: \"string\" === typeof options.as && \"script\" !== options.as ? options.as : void 0,\n\t\t\t\tcrossOrigin: encountered,\n\t\t\t\tintegrity: \"string\" === typeof options.integrity ? options.integrity : void 0,\n\t\t\t\tnonce: \"string\" === typeof options.nonce ? options.nonce : void 0,\n\t\t\t\tfetchPriority: \"string\" === typeof options.fetchPriority ? options.fetchPriority : void 0\n\t\t\t})) : Internals.d.m(href));\n\t\t};\n\t\texports.requestFormReset = function(form) {\n\t\t\tInternals.d.r(form);\n\t\t};\n\t\texports.unstable_batchedUpdates = function(fn, a) {\n\t\t\treturn fn(a);\n\t\t};\n\t\texports.useFormState = function(action, initialState, permalink) {\n\t\t\treturn resolveDispatcher().useFormState(action, initialState, permalink);\n\t\t};\n\t\texports.useFormStatus = function() {\n\t\t\treturn resolveDispatcher().useHostTransitionStatus();\n\t\t};\n\t\texports.version = \"19.3.1\";\n\t\t\"undefined\" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ && \"function\" === typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStop && __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStop(Error());\n\t})();\n}));\n// node_modules/react-dom/index.js\nvar require_react_dom = /* @__PURE__ */ __commonJSMin(((exports, module) => {\n\tmodule.exports = require_react_dom_development();\n}));\nexport { require_react_dom as t };\n",
+  "map": {
+   "version": 3,
+   "file": "react-dom-CFuoV50Q.js",
+   "names": [],
+   "sources": [
+    "../../react-dom/cjs/react-dom.development.js",
+    "../../react-dom/index.js"
+   ],
+   "sourcesContent": [
+    "= <root>/node_modules/react-dom/cjs/react-dom.development.js",
+    "= <root>/node_modules/react-dom/index.js"
+   ],
+   "mappings": {
+    "bytes": 5972,
+    "sha1": "ZH2kdj18wNMCziaPP8rCNywlbU4="
+   },
+   "x_google_ignoreList": [
+    0,
+    1
+   ],
+   "ignoreList": [
+    0,
+    1
+   ]
+  }
+ },
+ "load: /src/App.css": {
+  "request": "GET /src/App.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/src/App.css\");import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\"\nconst __vite__id = \"<root>/src/App.css\"\nconst __vite__css = \".counter {\\n  font-size: 16px;\\n  padding: 5px 10px;\\n  border-radius: 5px;\\n  color: var(--accent);\\n  background: var(--accent-bg);\\n  border: 2px solid transparent;\\n  transition: border-color 0.3s;\\n  margin-bottom: 24px;\\n\\n  &:hover {\\n    border-color: var(--accent-border);\\n  }\\n  &:focus-visible {\\n    outline: 2px solid var(--accent);\\n    outline-offset: 2px;\\n  }\\n}\\n\\n.hero {\\n  position: relative;\\n\\n  .base,\\n  .framework,\\n  .vite {\\n    inset-inline: 0;\\n    margin: 0 auto;\\n  }\\n\\n  .base {\\n    width: 170px;\\n    position: relative;\\n    z-index: 0;\\n  }\\n\\n  .framework,\\n  .vite {\\n    position: absolute;\\n  }\\n\\n  .framework {\\n    z-index: 1;\\n    top: 34px;\\n    height: 28px;\\n    transform: perspective(2000px) rotateZ(300deg) rotateX(44deg) rotateY(39deg)\\n      scale(1.4);\\n  }\\n\\n  .vite {\\n    z-index: 0;\\n    top: 107px;\\n    height: 26px;\\n    width: auto;\\n    transform: perspective(2000px) rotateZ(300deg) rotateX(40deg) rotateY(39deg)\\n      scale(0.8);\\n  }\\n}\\n\\n#center {\\n  display: flex;\\n  flex-direction: column;\\n  gap: 25px;\\n  place-content: center;\\n  place-items: center;\\n  flex-grow: 1;\\n\\n  @media (max-width: 1024px) {\\n    padding: 32px 20px 24px;\\n    gap: 18px;\\n  }\\n}\\n\\n#next-steps {\\n  display: flex;\\n  border-top: 1px solid var(--border);\\n  text-align: left;\\n\\n  & > div {\\n    flex: 1 1 0;\\n    padding: 32px;\\n    @media (max-width: 1024px) {\\n      padding: 24px 20px;\\n    }\\n  }\\n\\n  .icon {\\n    margin-bottom: 16px;\\n    width: 22px;\\n    height: 22px;\\n  }\\n\\n  @media (max-width: 1024px) {\\n    flex-direction: column;\\n    text-align: center;\\n  }\\n}\\n\\n#docs {\\n  border-right: 1px solid var(--border);\\n\\n  @media (max-width: 1024px) {\\n    border-right: none;\\n    border-bottom: 1px solid var(--border);\\n  }\\n}\\n\\n#next-steps ul {\\n  list-style: none;\\n  padding: 0;\\n  display: flex;\\n  gap: 8px;\\n  margin: 32px 0 0;\\n\\n  .logo {\\n    height: 18px;\\n  }\\n\\n  a {\\n    color: var(--text-h);\\n    font-size: 16px;\\n    border-radius: 6px;\\n    background: var(--social-bg);\\n    display: flex;\\n    padding: 6px 12px;\\n    align-items: center;\\n    gap: 8px;\\n    text-decoration: none;\\n    transition: box-shadow 0.3s;\\n\\n    &:hover {\\n      box-shadow: var(--shadow);\\n    }\\n    .button-icon {\\n      height: 18px;\\n      width: 18px;\\n    }\\n  }\\n\\n  @media (max-width: 1024px) {\\n    margin-top: 20px;\\n    flex-wrap: wrap;\\n    justify-content: center;\\n\\n    li {\\n      flex: 1 1 calc(50% - 8px);\\n    }\\n\\n    a {\\n      width: 100%;\\n      justify-content: center;\\n      box-sizing: border-box;\\n    }\\n  }\\n}\\n\\n#spacer {\\n  height: 88px;\\n  border-top: 1px solid var(--border);\\n  @media (max-width: 1024px) {\\n    height: 48px;\\n  }\\n}\\n\\n.ticks {\\n  position: relative;\\n  width: 100%;\\n\\n  &::before,\\n  &::after {\\n    content: '';\\n    position: absolute;\\n    top: -4.5px;\\n    border: 5px solid transparent;\\n  }\\n\\n  &::before {\\n    left: 0;\\n    border-left-color: var(--border);\\n  }\\n  &::after {\\n    right: 0;\\n    border-right-color: var(--border);\\n  }\\n}\\n\"\n__vite__updateStyle(__vite__id, __vite__css)\nimport.meta.hot.accept()\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
+ },
+ "load: /src/assets/hero.png?import": {
+  "request": "GET /src/assets/hero.png?import",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default \"/src/assets/hero.png\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "hero.png?import"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,IAAI,CAAC,GAAG"
+  }
+ },
+ "load: /src/assets/react.svg?import": {
+  "request": "GET /src/assets/react.svg?import",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default \"/src/assets/react.svg\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "react.svg?import"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,KAAK,CAAC,GAAG"
+  }
+ },
+ "load: /src/assets/vite.svg?import": {
+  "request": "GET /src/assets/vite.svg?import",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default \"/src/assets/vite.svg\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "vite.svg?import"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,IAAI,CAAC,GAAG"
+  }
+ },
+ "load: /src/assets/hero.png": {
+  "request": "GET /src/assets/hero.png",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "image/png",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin"
+  },
+  "body": {
+   "bytes": 13057,
+   "sha1": "ATyZLDByC/FWtivUyKJ2DnH+hCo="
+  }
+ },
+ "load: /src/assets/react.svg": {
+  "request": "GET /src/assets/react.svg",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "image/svg+xml",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/assets/react.svg"
+ },
+ "load: /src/assets/vite.svg": {
+  "request": "GET /src/assets/vite.svg",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "image/svg+xml",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/assets/vite.svg"
+ },
+ "the head of a transformed module, byte by byte": {
+  "sent": [
+   "GET /src/App.css HTTP/1.1",
+   "Host: localhost:<port>",
+   "",
+   ""
+  ],
+  "got": [
+   "HTTP/1.1 200 OK",
+   "Vary: Origin",
+   "Content-Type: text/javascript",
+   "Cache-Control: no-cache",
+   "Etag: <Etag>",
+   "Date: <Date>",
+   "Connection: keep-alive",
+   "Keep-Alive: timeout=5",
+   "Content-Length: 3584"
+  ]
+ },
+ "the head of a static file, byte by byte": {
+  "sent": [
+   "GET /favicon.svg HTTP/1.1",
+   "Host: localhost:<port>",
+   "",
+   ""
+  ],
+  "got": [
+   "HTTP/1.1 200 OK",
+   "Vary: Origin",
+   "Content-Length: 9522",
+   "Content-Type: image/svg+xml",
+   "Last-Modified: <Last-Modified>",
+   "ETag: <ETag>",
+   "Cache-Control: no-cache",
+   "Date: <Date>",
+   "Connection: keep-alive",
+   "Keep-Alive: timeout=5"
+  ]
+ },
+ "HTTP/1.1 without a Host": {
+  "sent": [
+   "GET / HTTP/1.1",
+   "",
+   ""
+  ],
+  "got": [
+   "HTTP/1.1 400 Bad Request",
+   "Connection: close",
+   "Date: <Date>",
+   "Transfer-Encoding: chunked"
+  ]
+ },
+ "a path that climbs out of the project": {
+  "sent": [
+   "GET /../../../../../../../../etc/passwd HTTP/1.1",
+   "Host: localhost:<port>",
+   "",
+   ""
+  ],
+  "got": [
+   "HTTP/1.1 200 OK",
+   "Vary: Origin",
+   "Content-Type: text/html",
+   "Cache-Control: no-cache",
+   "Etag: <Etag>",
+   "Date: <Date>",
+   "Connection: keep-alive",
+   "Keep-Alive: timeout=5",
+   "Content-Length: 615"
+  ]
+ },
+ "not HTTP": {
+  "sent": [
+   "hello",
+   "",
+   ""
+  ],
+  "got": [
+   "HTTP/1.1 400 Bad Request",
+   "Connection: close"
+  ]
+ },
+ "an Upgrade without a protocol": {
+  "sent": [
+   "GET / HTTP/1.1",
+   "Host: localhost:<port>",
+   "Connection: Upgrade",
+   "Upgrade: websocket",
+   "Sec-WebSocket-Version: 13",
+   "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+   "",
+   ""
+  ],
+  "got": null
+ },
+ "the page by name": {
+  "request": "GET /index.html",
+  "sameAs": "load: document"
+ },
+ "the page, no Accept": {
+  "request": "GET /",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/html",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "<!doctype html>\n<html lang=\"en\">\n  <head>\n    <script type=\"module\">import { injectIntoGlobalHook } from \"/@react-refresh\";\ninjectIntoGlobalHook(window);\nwindow.$RefreshReg$ = () => {};\nwindow.$RefreshSig$ = () => (type) => type;</script>\n\n    <script type=\"module\" src=\"/@vite/client\"></script>\n\n    <meta charset=\"UTF-8\" />\n    <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n    <title>scaffold</title>\n  </head>\n  <body>\n    <div id=\"root\"></div>\n    <script type=\"module\" src=\"/src/main.tsx\"></script>\n  </body>\n</html>\n"
+ },
+ "the page, Accept: */*": {
+  "request": "GET /",
+  "sameAs": "the page, no Accept"
+ },
+ "the page as an image": {
+  "request": "GET /",
+  "sameAs": "the page, no Accept"
+ },
+ "the page with a query": {
+  "request": "GET /?a=1&b",
+  "sameAs": "load: document"
+ },
+ "index.html as a script": {
+  "request": "GET /index.html",
+  "status": 500,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  },
+  "body": "\n        <!DOCTYPE html>\n        <html lang=\"en\">\n          <head>\n            <meta charset=\"UTF-8\" />\n            <title>Error</title>\n            <script type=\"module\">\n              const error = {\"message\":\"Failed to parse source for import analysis because the content contains invalid JS syntax. You may need to install appropriate plugins to handle the .html file format, or if it's an asset, add \\\"**/*.html\\\" to `assetsInclude` in your configuration.\",\"stack\":\"<stack>\",\"id\":\"<root>/index.html\",\"frame\":\"5  |      \\u003clink rel=\\\"icon\\\" type=\\\"image/svg+xml\\\" href=\\\"/favicon.svg\\\" />\\n6  |      \\u003cmeta name=\\\"viewport\\\" content=\\\"width=device-width, initial-scale=1.0\\\" />\\n7  |      \\u003ctitle>scaffold\\u003c/title>\\n   |                             ^\\n8  |    \\u003c/head>\\n9  |    \\u003cbody>\",\"plugin\":\"vite:import-analysis\",\"pluginCode\":\"\\u003c!doctype html>\\n\\u003chtml lang=\\\"en\\\">\\n  \\u003chead>\\n    \\u003cmeta charset=\\\"UTF-8\\\" />\\n    \\u003clink rel=\\\"icon\\\" type=\\\"image/svg+xml\\\" href=\\\"/favicon.svg\\\" />\\n    \\u003cmeta name=\\\"viewport\\\" content=\\\"width=device-width, initial-scale=1.0\\\" />\\n    \\u003ctitle>scaffold\\u003c/title>\\n  \\u003c/head>\\n  \\u003cbody>\\n    \\u003cdiv id=\\\"root\\\">\\u003c/div>\\n    \\u003cscript type=\\\"module\\\" src=\\\"/src/main.tsx\\\">\\u003c/script>\\n  \\u003c/body>\\n\\u003c/html>\\n\",\"loc\":{\"file\":\"<root>/index.html\",\"line\":7,\"column\":27}}\n              try {\n                const { ErrorOverlay } = await import(\"/@vite/client\")\n                document.body.appendChild(new ErrorOverlay(error))\n              } catch {\n                const h = (tag, text) => {\n                  const el = document.createElement(tag)\n                  el.textContent = text\n                  return el\n                }\n                document.body.appendChild(h('h1', 'Internal Server Error'))\n                document.body.appendChild(h('h2', error.message))\n                document.body.appendChild(h('pre', error.stack))\n                document.body.appendChild(h('p', '(Error overlay failed to load)'))\n              }\n            </script>\n          </head>\n          <body>\n          </body>\n        </html>\n      "
+ },
+ "a route of the app": {
+  "request": "GET /about/team",
+  "sameAs": "load: document"
+ },
+ "a route with a dot": {
+  "request": "GET /users/a.b",
+  "sameAs": "load: document"
+ },
+ "a missing script": {
+  "request": "GET /nope.js",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "a missing module": {
+  "request": "GET /src/nope.ts",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "a missing module with ?import": {
+  "request": "GET /src/nope.ts?import",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "a missing stylesheet": {
+  "request": "GET /nope.css",
+  "sameAs": "the page, no Accept"
+ },
+ "a missing image": {
+  "request": "GET /nope.png",
+  "sameAs": "the page, no Accept"
+ },
+ "a missing file, any Accept": {
+  "request": "GET /nope.png",
+  "sameAs": "the page, no Accept"
+ },
+ "favicon.ico": {
+  "request": "GET /favicon.ico",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "a folder": {
+  "request": "GET /src",
+  "sameAs": "load: document"
+ },
+ "a folder with a slash": {
+  "request": "GET /src/",
+  "sameAs": "load: document"
+ },
+ "a module opened in a tab": {
+  "request": "GET /src/App.tsx",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin, Sec-Fetch-Dest"
+  },
+  "body": "= <root>/src/App.tsx"
+ },
+ "a module without its extension": {
+  "request": "GET /src/App",
+  "sameAs": "load: /src/App.tsx"
+ },
+ "a module, no headers": {
+  "request": "GET /src/main.tsx",
+  "sameAs": "load: /src/main.tsx"
+ },
+ "a module with ?import": {
+  "request": "GET /src/main.tsx?import",
+  "sameAs": "load: /src/main.tsx"
+ },
+ "a module with ?t=": {
+  "request": "GET /src/main.tsx?t=<t1>",
+  "sameAs": "load: /src/main.tsx"
+ },
+ "a module with an unknown query": {
+  "request": "GET /src/main.tsx?foo",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "const StrictMode = __vite__cjsImport0_react[\"StrictMode\"];const createRoot = __vite__cjsImport1_reactDom_client[\"createRoot\"];const _jsxDEV = __vite__cjsImport4_react_jsxDevRuntime[\"jsxDEV\"];import __vite__cjsImport0_react from \"/node_modules/.vite/deps/react.js?v=<v>\";\nimport __vite__cjsImport1_reactDom_client from \"/node_modules/.vite/deps/react-dom_client.js?v=<v>\";\nimport \"/src/index.css\";\nimport App from \"/src/App.tsx\";\nvar _jsxFileName = \"<root>/src/main.tsx?foo\";\nimport __vite__cjsImport4_react_jsxDevRuntime from \"/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>\";\ncreateRoot(document.getElementById(\"root\")).render(/* @__PURE__ */ _jsxDEV(StrictMode, { children: /* @__PURE__ */ _jsxDEV(App, {}, void 0, false, {\n\tfileName: _jsxFileName,\n\tlineNumber: 8,\n\tcolumnNumber: 5\n}, this) }, void 0, false, {\n\tfileName: _jsxFileName,\n\tlineNumber: 7,\n\tcolumnNumber: 3\n}, this));\n",
+  "map": {
+   "mappings": "AAAA,SAAS,kBAAkB;AAC3B,SAAS,kBAAkB;AAC3B,OAAO;AACP,OAAO,SAAS;;;AAEhB,WAAW,SAAS,eAAe,MAAM,CAAE,CAAC,CAAC,OAC3C,wBAAC,YAAD,YACE,wBAAC,KAAD,CAAM;;;;SACI;;;;QACd",
+   "names": [],
+   "sources": [
+    "main.tsx?foo"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/main.tsx"
+   ]
+  }
+ },
+ "a module with ?raw": {
+  "request": "GET /src/main.tsx?raw",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "export default \"import { StrictMode } from 'react'\\nimport { createRoot } from 'react-dom/client'\\nimport './index.css'\\nimport App from './App.tsx'\\n\\ncreateRoot(document.getElementById('root')!).render(\\n  <StrictMode>\\n    <App />\\n  </StrictMode>,\\n)\\n\";\n"
+ },
+ "a module with ?url": {
+  "request": "GET /src/main.tsx?url",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default \"/src/main.tsx\";\n",
+  "map": {
+   "mappings": "AAAA,eAAe",
+   "names": [],
+   "sources": [
+    "main.tsx?url"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "export default \"/src/main.tsx\""
+   ]
+  }
+ },
+ "a module by /@fs/": {
+  "request": "GET /@fs<root>/src/main.tsx",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "const StrictMode = __vite__cjsImport0_react[\"StrictMode\"];const createRoot = __vite__cjsImport1_reactDom_client[\"createRoot\"];const _jsxDEV = __vite__cjsImport4_react_jsxDevRuntime[\"jsxDEV\"];import __vite__cjsImport0_react from \"/node_modules/.vite/deps/react.js?v=<v>\";\nimport __vite__cjsImport1_reactDom_client from \"/node_modules/.vite/deps/react-dom_client.js?v=<v>\";\nimport \"/src/index.css\";\nimport App from \"/src/App.tsx\";\nvar _jsxFileName = \"<root>/src/main.tsx\";\nimport __vite__cjsImport4_react_jsxDevRuntime from \"/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>\";\ncreateRoot(document.getElementById(\"root\")).render(/* @__PURE__ */ _jsxDEV(StrictMode, { children: /* @__PURE__ */ _jsxDEV(App, {}, void 0, false, {\n\tfileName: _jsxFileName,\n\tlineNumber: 8,\n\tcolumnNumber: 5\n}, this) }, void 0, false, {\n\tfileName: _jsxFileName,\n\tlineNumber: 7,\n\tcolumnNumber: 3\n}, this));\n",
+  "map": {
+   "mappings": "AAAA,SAAS,kBAAkB;AAC3B,SAAS,kBAAkB;AAC3B,OAAO;AACP,OAAO,SAAS;;;AAEhB,WAAW,SAAS,eAAe,MAAM,CAAE,CAAC,CAAC,OAC3C,wBAAC,YAAD,YACE,wBAAC,KAAD,CAAM;;;;SACI;;;;QACd",
+   "names": [],
+   "sources": [
+    "main.tsx"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "import { StrictMode } from 'react'\nimport { createRoot } from 'react-dom/client'\nimport './index.css'\nimport App from './App.tsx'\n\ncreateRoot(document.getElementById('root')!).render(\n  <StrictMode>\n    <App />\n  </StrictMode>,\n)\n"
+   ]
+  }
+ },
+ "a module by its path on disk": {
+  "request": "GET <root>/src/main.tsx",
+  "sameAs": "a module by /@fs/"
+ },
+ "the source map of a module": {
+  "request": "GET /src/App.tsx.map",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "application/json",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "{\"mappings\":\"AAAA,SAAS,gBAAgB;AACzB,OAAO,aAAa;AACpB,OAAO,eAAe;AACtB,OAAO,cAAc;AACrB,OAAO;;;;AAEP,SAAS,MAAM;;CACb,MAAM,CAAC,OAAO,YAAY,SAAS,CAAC;CAEpC,OACE;EACE,wBAAC,WAAD;GAAS,IAAG;aAAZ;IACE,wBAAC,OAAD;KAAK,WAAU;eAAf;MACE,wBAAC,OAAD;OAAK,KAAK;OAAS,WAAU;OAAO,OAAM;OAAM,QAAO;OAAM,KAAI;MAAI;;;;;MACrE,wBAAC,OAAD;OAAK,KAAK;OAAW,WAAU;OAAY,KAAI;MAAc;;;;;MAC7D,wBAAC,OAAD;OAAK,KAAK;OAAU,WAAU;OAAO,KAAI;MAAa;;;;;KACnD;;;;;;IACL,wBAAC,OAAD,aACE,wBAAC,MAAD,YAAI,cAAe;;;;cACnB,wBAAC,KAAD;KAAG;KACI,wBAAC,QAAD,YAAM,cAAiB;;;;;KAAC;KAAkB,wBAAC,QAAD,YAAM,MAAS;;;;;IAC7D;;;;YACA;;;;;IACL,wBAAC,UAAD;KACE,MAAK;KACL,WAAU;KACV,eAAe,UAAU,UAAU,QAAQ,CAAC;eAH9C,CAIC,aACW,KACJ;;;;;;GACD;;;;;;EAET,wBAAC,OAAD,EAAK,WAAU,QAAa;;;;;EAE5B,wBAAC,WAAD;GAAS,IAAG;aAAZ,CACE,wBAAC,OAAD;IAAK,IAAG;cAAR;KACE,wBAAC,OAAD;MAAK,WAAU;MAAO,MAAK;MAAe,eAAY;gBACpD,wBAAC,OAAD,EAAK,MAAK,gCAAqC;;;;;KAC5C;;;;;KACL,wBAAC,MAAD,YAAI,gBAAiB;;;;;KACrB,wBAAC,KAAD,YAAG,2BAA2B;;;;;KAC9B,wBAAC,MAAD,aACE,wBAAC,MAAD,YACE,wBAAC,KAAD;MAAG,MAAK;MAAoB,QAAO;gBAAnC,CACE,wBAAC,OAAD;OAAK,WAAU;OAAO,KAAK;OAAU,KAAI;MAAI;;;;gBAAC,cAE7C;;;;;cACD;;;;eACJ,wBAAC,MAAD,YACE,wBAAC,KAAD;MAAG,MAAK;MAAqB,QAAO;gBAApC,CACE,wBAAC,OAAD;OAAK,WAAU;OAAc,KAAK;OAAW,KAAI;MAAI;;;;gBAAC,YAErD;;;;;cACD;;;;aACF;;;;;IACD;;;;;aACL,wBAAC,OAAD;IAAK,IAAG;cAAR;KACE,wBAAC,OAAD;MAAK,WAAU;MAAO,MAAK;MAAe,eAAY;gBACpD,wBAAC,OAAD,EAAK,MAAK,yBAA8B;;;;;KACrC;;;;;KACL,wBAAC,MAAD,YAAI,kBAAmB;;;;;KACvB,wBAAC,KAAD,YAAG,0BAA0B;;;;;KAC7B,wBAAC,MAAD;MACE,wBAAC,MAAD,YACE,wBAAC,KAAD;OAAG,MAAK;OAAiC,QAAO;iBAAhD,CACE,wBAAC,OAAD;QACE,WAAU;QACV,MAAK;QACL,eAAY;kBAEZ,wBAAC,OAAD,EAAK,MAAK,yBAA8B;;;;;OACrC;;;;iBAAC,QAEL;;;;;eACD;;;;;MACJ,wBAAC,MAAD,YACE,wBAAC,KAAD;OAAG,MAAK;OAAyB,QAAO;iBAAxC,CACE,wBAAC,OAAD;QACE,WAAU;QACV,MAAK;QACL,eAAY;kBAEZ,wBAAC,OAAD,EAAK,MAAK,0BAA+B;;;;;OACtC;;;;iBAAC,SAEL;;;;;eACD;;;;;MACJ,wBAAC,MAAD,YACE,wBAAC,KAAD;OAAG,MAAK;OAAwB,QAAO;iBAAvC,CACE,wBAAC,OAAD;QACE,WAAU;QACV,MAAK;QACL,eAAY;kBAEZ,wBAAC,OAAD,EAAK,MAAK,oBAAyB;;;;;OAChC;;;;iBAAC,OAEL;;;;;eACD;;;;;MACJ,wBAAC,MAAD,YACE,wBAAC,KAAD;OAAG,MAAK;OAAoC,QAAO;iBAAnD,CACE,wBAAC,OAAD;QACE,WAAU;QACV,MAAK;QACL,eAAY;kBAEZ,wBAAC,OAAD,EAAK,MAAK,0BAA+B;;;;;OACtC;;;;iBAAC,SAEL;;;;;eACD;;;;;KACF;;;;;IACD;;;;;WACE;;;;;;EAET,wBAAC,OAAD,EAAK,WAAU,QAAa;;;;;EAC5B,wBAAC,WAAD,EAAS,IAAG,SAAkB;;;;;CAC9B;;;;;AAEN;AAjHA,sCAiHA;;AAEA,eAAe\",\"names\":[],\"sources\":[\"App.tsx\"],\"version\":3,\"sourcesContent\":[\"import { useState } from 'react'\\nimport heroImg from './assets/hero.png'\\nimport reactLogo from './assets/react.svg'\\nimport viteLogo from './assets/vite.svg'\\nimport './App.css'\\n\\nfunction App() {\\n  const [count, setCount] = useState(0)\\n\\n  return (\\n    <>\\n      <section id=\\\"center\\\">\\n        <div className=\\\"hero\\\">\\n          <img src={heroImg} className=\\\"base\\\" width=\\\"170\\\" height=\\\"179\\\" alt=\\\"\\\" />\\n          <img src={reactLogo} className=\\\"framework\\\" alt=\\\"React logo\\\" />\\n          <img src={viteLogo} className=\\\"vite\\\" alt=\\\"Vite logo\\\" />\\n        </div>\\n        <div>\\n          <h1>Get started</h1>\\n          <p>\\n            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>\\n          </p>\\n        </div>\\n        <button\\n          type=\\\"button\\\"\\n          className=\\\"counter\\\"\\n          onClick={() => setCount((count) => count + 1)}\\n        >\\n          Count is {count}\\n        </button>\\n      </section>\\n\\n      <div className=\\\"ticks\\\"></div>\\n\\n      <section id=\\\"next-steps\\\">\\n        <div id=\\\"docs\\\">\\n          <svg className=\\\"icon\\\" role=\\\"presentation\\\" aria-hidden=\\\"true\\\">\\n            <use href=\\\"/icons.svg#documentation-icon\\\"></use>\\n          </svg>\\n          <h2>Documentation</h2>\\n          <p>Your questions, answered</p>\\n          <ul>\\n            <li>\\n              <a href=\\\"https://vite.dev/\\\" target=\\\"_blank\\\">\\n                <img className=\\\"logo\\\" src={viteLogo} alt=\\\"\\\" />\\n                Explore Vite\\n              </a>\\n            </li>\\n            <li>\\n              <a href=\\\"https://react.dev/\\\" target=\\\"_blank\\\">\\n                <img className=\\\"button-icon\\\" src={reactLogo} alt=\\\"\\\" />\\n                Learn more\\n              </a>\\n            </li>\\n          </ul>\\n        </div>\\n        <div id=\\\"social\\\">\\n          <svg className=\\\"icon\\\" role=\\\"presentation\\\" aria-hidden=\\\"true\\\">\\n            <use href=\\\"/icons.svg#social-icon\\\"></use>\\n          </svg>\\n          <h2>Connect with us</h2>\\n          <p>Join the Vite community</p>\\n          <ul>\\n            <li>\\n              <a href=\\\"https://github.com/vitejs/vite\\\" target=\\\"_blank\\\">\\n                <svg\\n                  className=\\\"button-icon\\\"\\n                  role=\\\"presentation\\\"\\n                  aria-hidden=\\\"true\\\"\\n                >\\n                  <use href=\\\"/icons.svg#github-icon\\\"></use>\\n                </svg>\\n                GitHub\\n              </a>\\n            </li>\\n            <li>\\n              <a href=\\\"https://chat.vite.dev/\\\" target=\\\"_blank\\\">\\n                <svg\\n                  className=\\\"button-icon\\\"\\n                  role=\\\"presentation\\\"\\n                  aria-hidden=\\\"true\\\"\\n                >\\n                  <use href=\\\"/icons.svg#discord-icon\\\"></use>\\n                </svg>\\n                Discord\\n              </a>\\n            </li>\\n            <li>\\n              <a href=\\\"https://x.com/vite_js\\\" target=\\\"_blank\\\">\\n                <svg\\n                  className=\\\"button-icon\\\"\\n                  role=\\\"presentation\\\"\\n                  aria-hidden=\\\"true\\\"\\n                >\\n                  <use href=\\\"/icons.svg#x-icon\\\"></use>\\n                </svg>\\n                X.com\\n              </a>\\n            </li>\\n            <li>\\n              <a href=\\\"https://bsky.app/profile/vite.dev\\\" target=\\\"_blank\\\">\\n                <svg\\n                  className=\\\"button-icon\\\"\\n                  role=\\\"presentation\\\"\\n                  aria-hidden=\\\"true\\\"\\n                >\\n                  <use href=\\\"/icons.svg#bluesky-icon\\\"></use>\\n                </svg>\\n                Bluesky\\n              </a>\\n            </li>\\n          </ul>\\n        </div>\\n      </section>\\n\\n      <div className=\\\"ticks\\\"></div>\\n      <section id=\\\"spacer\\\"></section>\\n    </>\\n  )\\n}\\n\\nexport default App\\n\"]}"
+ },
+ "a stylesheet with ?direct": {
+  "request": "GET /src/index.css?direct",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/css",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/index.css"
+ },
+ "a stylesheet for <link>": {
+  "request": "GET /src/index.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/css",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/index.css"
+ },
+ "a stylesheet with ?inline": {
+  "request": "GET /src/index.css?inline",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "export default \":root {\\n  --text: #6b6375;\\n  --text-h: #08060d;\\n  --bg: #fff;\\n  --border: #e5e4e7;\\n  --code-bg: #f4f3ec;\\n  --accent: #aa3bff;\\n  --accent-bg: rgba(170, 59, 255, 0.1);\\n  --accent-border: rgba(170, 59, 255, 0.5);\\n  --social-bg: rgba(244, 243, 236, 0.5);\\n  --shadow:\\n    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;\\n\\n  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;\\n  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;\\n  --mono: ui-monospace, Consolas, monospace;\\n\\n  font: 18px/145% var(--sans);\\n  letter-spacing: 0.18px;\\n  color-scheme: light dark;\\n  color: var(--text);\\n  background: var(--bg);\\n  font-synthesis: none;\\n  text-rendering: optimizeLegibility;\\n  -webkit-font-smoothing: antialiased;\\n  -moz-osx-font-smoothing: grayscale;\\n\\n  @media (max-width: 1024px) {\\n    font-size: 16px;\\n  }\\n}\\n\\n@media (prefers-color-scheme: dark) {\\n  :root {\\n    --text: #9ca3af;\\n    --text-h: #f3f4f6;\\n    --bg: #16171d;\\n    --border: #2e303a;\\n    --code-bg: #1f2028;\\n    --accent: #c084fc;\\n    --accent-bg: rgba(192, 132, 252, 0.15);\\n    --accent-border: rgba(192, 132, 252, 0.5);\\n    --social-bg: rgba(47, 48, 58, 0.5);\\n    --shadow:\\n      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;\\n  }\\n\\n  #social .button-icon {\\n    filter: invert(1) brightness(2);\\n  }\\n}\\n\\n#root {\\n  width: 1126px;\\n  max-width: 100%;\\n  margin: 0 auto;\\n  text-align: center;\\n  border-inline: 1px solid var(--border);\\n  min-height: 100svh;\\n  display: flex;\\n  flex-direction: column;\\n  box-sizing: border-box;\\n}\\n\\nbody {\\n  margin: 0;\\n}\\n\\nh1,\\nh2 {\\n  font-family: var(--heading);\\n  font-weight: 500;\\n  color: var(--text-h);\\n}\\n\\nh1 {\\n  font-size: 56px;\\n  letter-spacing: -1.68px;\\n  margin: 32px 0;\\n  @media (max-width: 1024px) {\\n    font-size: 36px;\\n    margin: 20px 0;\\n  }\\n}\\nh2 {\\n  font-size: 24px;\\n  line-height: 118%;\\n  letter-spacing: -0.24px;\\n  margin: 0 0 8px;\\n  @media (max-width: 1024px) {\\n    font-size: 20px;\\n  }\\n}\\np {\\n  margin: 0;\\n}\\n\\ncode,\\n.counter {\\n  font-family: var(--mono);\\n  display: inline-flex;\\n  border-radius: 4px;\\n  color: var(--text-h);\\n}\\n\\ncode {\\n  font-size: 15px;\\n  line-height: 135%;\\n  padding: 4px 8px;\\n  background: var(--code-bg);\\n}\\n\""
+ },
+ "a stylesheet with ?raw": {
+  "request": "GET /src/index.css?raw",
+  "sameAs": "a stylesheet with ?inline"
+ },
+ "a stylesheet opened in a tab": {
+  "request": "GET /src/index.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/css",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin, Sec-Fetch-Dest"
+  },
+  "body": "= <root>/src/index.css"
+ },
+ "an asset": {
+  "request": "GET /src/assets/react.svg",
+  "sameAs": "load: /src/assets/react.svg"
+ },
+ "an asset with ?import": {
+  "request": "GET /src/assets/react.svg?import",
+  "sameAs": "load: /src/assets/react.svg?import"
+ },
+ "an asset with ?url": {
+  "request": "GET /src/assets/react.svg?url",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default \"/src/assets/react.svg\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "react.svg?url"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,KAAK,CAAC,GAAG"
+  }
+ },
+ "an asset with ?raw": {
+  "request": "GET /src/assets/vite.svg?raw",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "export default \"<svg xmlns=\\\"http://www.w3.org/2000/svg\\\" width=\\\"77\\\" height=\\\"47\\\" fill=\\\"none\\\" aria-labelledby=\\\"vite-logo-title\\\" viewBox=\\\"0 0 77 47\\\"><title id=\\\"vite-logo-title\\\">Vite</title><style>.parenthesis{fill:#000}@media (prefers-color-scheme:dark){.parenthesis{fill:#fff}}</style><path fill=\\\"#9135ff\\\" d=\\\"M40.151 45.71c-.663.844-2.02.374-2.02-.699V34.708a2.26 2.26 0 0 0-2.262-2.262H24.493c-.92 0-1.457-1.04-.92-1.788l7.479-10.471c1.07-1.498 0-3.578-1.842-3.578H15.443c-.92 0-1.456-1.04-.92-1.788l9.696-13.576c.213-.297.556-.474.92-.474h28.894c.92 0 1.456 1.04.92 1.788l-7.48 10.472c-1.07 1.497 0 3.578 1.842 3.578h11.376c.944 0 1.474 1.087.89 1.83L40.153 45.712z\\\"/><mask id=\\\"a\\\" width=\\\"48\\\" height=\\\"47\\\" x=\\\"14\\\" y=\\\"0\\\" maskUnits=\\\"userSpaceOnUse\\\" style=\\\"mask-type:alpha\\\"><path fill=\\\"#000\\\" d=\\\"M40.047 45.71c-.663.843-2.02.374-2.02-.699V34.708a2.26 2.26 0 0 0-2.262-2.262H24.389c-.92 0-1.457-1.04-.92-1.788l7.479-10.472c1.07-1.497 0-3.578-1.842-3.578H15.34c-.92 0-1.456-1.04-.92-1.788l9.696-13.575c.213-.297.556-.474.92-.474H53.93c.92 0 1.456 1.04.92 1.788L47.37 13.03c-1.07 1.498 0 3.578 1.842 3.578h11.376c.944 0 1.474 1.088.89 1.831L40.049 45.712z\\\"/></mask><g mask=\\\"url(#a)\\\"><g filter=\\\"url(#b)\\\"><ellipse cx=\\\"5.508\\\" cy=\\\"14.704\\\" fill=\\\"#eee6ff\\\" rx=\\\"5.508\\\" ry=\\\"14.704\\\" transform=\\\"rotate(269.814 20.96 11.29)scale(-1 1)\\\"/></g><g filter=\\\"url(#c)\\\"><ellipse cx=\\\"10.399\\\" cy=\\\"29.851\\\" fill=\\\"#eee6ff\\\" rx=\\\"10.399\\\" ry=\\\"29.851\\\" transform=\\\"rotate(89.814 -16.902 -8.275)scale(1 -1)\\\"/></g><g filter=\\\"url(#d)\\\"><ellipse cx=\\\"5.508\\\" cy=\\\"30.487\\\" fill=\\\"#8900ff\\\" rx=\\\"5.508\\\" ry=\\\"30.487\\\" transform=\\\"rotate(89.814 -19.197 -7.127)scale(1 -1)\\\"/></g><g filter=\\\"url(#e)\\\"><ellipse cx=\\\"5.508\\\" cy=\\\"30.599\\\" fill=\\\"#8900ff\\\" rx=\\\"5.508\\\" ry=\\\"30.599\\\" transform=\\\"rotate(89.814 -25.928 4.177)scale(1 -1)\\\"/></g><g filter=\\\"url(#f)\\\"><ellipse cx=\\\"5.508\\\" cy=\\\"30.599\\\" fill=\\\"#8900ff\\\" rx=\\\"5.508\\\" ry=\\\"30.599\\\" transform=\\\"rotate(89.814 -25.738 5.52)scale(1 -1)\\\"/></g><g filter=\\\"url(#g)\\\"><ellipse cx=\\\"14.072\\\" cy=\\\"22.078\\\" fill=\\\"#eee6ff\\\" rx=\\\"14.072\\\" ry=\\\"22.078\\\" transform=\\\"rotate(93.35 31.245 55.578)scale(-1 1)\\\"/></g><g filter=\\\"url(#h)\\\"><ellipse cx=\\\"3.47\\\" cy=\\\"21.501\\\" fill=\\\"#8900ff\\\" rx=\\\"3.47\\\" ry=\\\"21.501\\\" transform=\\\"rotate(89.009 35.419 55.202)scale(-1 1)\\\"/></g><g filter=\\\"url(#i)\\\"><ellipse cx=\\\"3.47\\\" cy=\\\"21.501\\\" fill=\\\"#8900ff\\\" rx=\\\"3.47\\\" ry=\\\"21.501\\\" transform=\\\"rotate(89.009 35.419 55.202)scale(-1 1)\\\"/></g><g filter=\\\"url(#j)\\\"><ellipse cx=\\\"14.592\\\" cy=\\\"9.743\\\" fill=\\\"#8900ff\\\" rx=\\\"4.407\\\" ry=\\\"29.108\\\" transform=\\\"rotate(39.51 14.592 9.743)\\\"/></g><g filter=\\\"url(#k)\\\"><ellipse cx=\\\"61.728\\\" cy=\\\"-5.321\\\" fill=\\\"#8900ff\\\" rx=\\\"4.407\\\" ry=\\\"29.108\\\" transform=\\\"rotate(37.892 61.728 -5.32)\\\"/></g><g filter=\\\"url(#l)\\\"><ellipse cx=\\\"55.618\\\" cy=\\\"7.104\\\" fill=\\\"#00c2ff\\\" rx=\\\"5.971\\\" ry=\\\"9.665\\\" transform=\\\"rotate(37.892 55.618 7.104)\\\"/></g><g filter=\\\"url(#m)\\\"><ellipse cx=\\\"12.326\\\" cy=\\\"39.103\\\" fill=\\\"#8900ff\\\" rx=\\\"4.407\\\" ry=\\\"29.108\\\" transform=\\\"rotate(37.892 12.326 39.103)\\\"/></g><g filter=\\\"url(#n)\\\"><ellipse cx=\\\"12.326\\\" cy=\\\"39.103\\\" fill=\\\"#8900ff\\\" rx=\\\"4.407\\\" ry=\\\"29.108\\\" transform=\\\"rotate(37.892 12.326 39.103)\\\"/></g><g filter=\\\"url(#o)\\\"><ellipse cx=\\\"49.857\\\" cy=\\\"30.678\\\" fill=\\\"#8900ff\\\" rx=\\\"4.407\\\" ry=\\\"29.108\\\" transform=\\\"rotate(37.892 49.857 30.678)\\\"/></g><g filter=\\\"url(#p)\\\"><ellipse cx=\\\"52.623\\\" cy=\\\"33.171\\\" fill=\\\"#00c2ff\\\" rx=\\\"5.971\\\" ry=\\\"15.297\\\" transform=\\\"rotate(37.892 52.623 33.17)\\\"/></g></g><path d=\\\"M6.919 0c-9.198 13.166-9.252 33.575 0 46.789h6.215c-9.25-13.214-9.196-33.623 0-46.789zm62.424 0h-6.215c9.198 13.166 9.252 33.575 0 46.789h6.215c9.25-13.214 9.196-33.623 0-46.789\\\" class=\\\"parenthesis\\\"/><defs><filter id=\\\"b\\\" width=\\\"60.045\\\" height=\\\"41.654\\\" x=\\\"-5.564\\\" y=\\\"16.92\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"7.659\\\"/></filter><filter id=\\\"c\\\" width=\\\"90.34\\\" height=\\\"51.437\\\" x=\\\"-40.407\\\" y=\\\"-6.762\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"7.659\\\"/></filter><filter id=\\\"d\\\" width=\\\"79.355\\\" height=\\\"29.4\\\" x=\\\"-35.435\\\" y=\\\"2.801\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter><filter id=\\\"e\\\" width=\\\"79.579\\\" height=\\\"29.4\\\" x=\\\"-30.84\\\" y=\\\"20.8\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter><filter id=\\\"f\\\" width=\\\"79.579\\\" height=\\\"29.4\\\" x=\\\"-29.307\\\" y=\\\"21.949\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter><filter id=\\\"g\\\" width=\\\"74.749\\\" height=\\\"58.852\\\" x=\\\"29.961\\\" y=\\\"-17.13\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"7.659\\\"/></filter><filter id=\\\"h\\\" width=\\\"61.377\\\" height=\\\"25.362\\\" x=\\\"37.754\\\" y=\\\"3.055\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter><filter id=\\\"i\\\" width=\\\"61.377\\\" height=\\\"25.362\\\" x=\\\"37.754\\\" y=\\\"3.055\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter><filter id=\\\"j\\\" width=\\\"56.045\\\" height=\\\"63.649\\\" x=\\\"-13.43\\\" y=\\\"-22.082\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter><filter id=\\\"k\\\" width=\\\"54.814\\\" height=\\\"64.646\\\" x=\\\"34.321\\\" y=\\\"-37.644\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter><filter id=\\\"l\\\" width=\\\"33.541\\\" height=\\\"35.313\\\" x=\\\"38.847\\\" y=\\\"-10.552\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter><filter id=\\\"m\\\" width=\\\"54.814\\\" height=\\\"64.646\\\" x=\\\"-15.081\\\" y=\\\"6.78\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter><filter id=\\\"n\\\" width=\\\"54.814\\\" height=\\\"64.646\\\" x=\\\"-15.081\\\" y=\\\"6.78\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter><filter id=\\\"o\\\" width=\\\"54.814\\\" height=\\\"64.646\\\" x=\\\"22.45\\\" y=\\\"-1.645\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter><filter id=\\\"p\\\" width=\\\"39.409\\\" height=\\\"43.623\\\" x=\\\"32.919\\\" y=\\\"11.36\\\" color-interpolation-filters=\\\"sRGB\\\" filterUnits=\\\"userSpaceOnUse\\\"><feFlood flood-opacity=\\\"0\\\" result=\\\"BackgroundImageFix\\\"/><feBlend in=\\\"SourceGraphic\\\" in2=\\\"BackgroundImageFix\\\" result=\\\"shape\\\"/><feGaussianBlur result=\\\"effect1_foregroundBlur_2002_17286\\\" stdDeviation=\\\"4.596\\\"/></filter></defs></svg>\\n\""
+ },
+ "an asset asked as a script": {
+  "request": "GET /src/assets/react.svg",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default \"/src/assets/react.svg\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "react.svg"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,KAAK,CAAC,GAAG"
+  }
+ },
+ "an asset with a version": {
+  "request": "GET /src/assets/react.svg?v=1",
+  "sameAs": "load: /src/assets/react.svg"
+ },
+ "a public file": {
+  "request": "GET /favicon.svg",
+  "sameAs": "load: /favicon.svg"
+ },
+ "a public file with a query": {
+  "request": "GET /favicon.svg?x=1",
+  "sameAs": "load: /favicon.svg"
+ },
+ "a public file with ?import": {
+  "request": "GET /favicon.svg?import",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "a public file by /public/": {
+  "request": "GET /public/favicon.svg",
+  "sameAs": "load: /favicon.svg"
+ },
+ "package.json": {
+  "request": "GET /package.json",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "application/json",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin"
+  },
+  "body": "= <root>/package.json"
+ },
+ "a pre-bundled file without a version": {
+  "request": "GET /node_modules/.vite/deps/react.js",
+  "status": 200,
+  "headers": {
+   "cache-control": "max-age=31536000,immutable",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "import { t as require_react } from \"/node_modules/.vite/deps/react-DgVJeC5g.js?v=<v>\";\nexport default require_react();\n",
+  "map": {
+   "version": 3,
+   "sources": [
+    "react.js"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,EAAE,CAAC,aAAa,CAAC,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,YAAY,CAAC,CAAC,IAAI,CAAC,IAAI,CAAC,KAAK,CAAC,QAAQ,CAAC,EAAE,CAAC,CAAC,CAAC,QAAQ,CAAC;AAC1F,MAAM,CAAC,OAAO,CAAC,aAAa,CAAC,CAAC;"
+  }
+ },
+ "a pre-bundled file with an old version": {
+  "request": "GET /node_modules/.vite/deps/react.js?v=<v>",
+  "status": "504 Outdated Optimize Dep",
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "a pre-bundled file that is not there": {
+  "request": "GET /node_modules/.vite/deps/gone.js?v=<v>",
+  "status": "504 Outdated Optimize Dep",
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "the source map of a pre-bundled file": {
+  "request": "GET /node_modules/.vite/deps/react.js.map",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "application/json",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "{\"version\":3,\"file\":\"<root>/node_modules/.vite/deps/react.js\",\"sources\":[],\"sourcesContent\":[],\"names\":[],\"mappings\":\";;;;;;;;;\"}"
+ },
+ "the source map of a pre-bundled file that is not there": {
+  "request": "GET /node_modules/.vite/deps/gone.js.map",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "application/json",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "{\"version\":3,\"file\":\"<root>/node_modules/.vite/deps/gone.js\",\"sources\":[],\"sourcesContent\":[],\"names\":[],\"mappings\":\";;;;;;;;;\"}"
+ },
+ "the metadata of pre-bundling": {
+  "request": "GET /node_modules/.vite/deps/_metadata.json",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "application/json",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin"
+  },
+  "body": "= <root>/node_modules/.vite/deps/_metadata.json"
+ },
+ "a dependency that is not pre-bundled": {
+  "request": "GET /node_modules/scheduler/index.js",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "\"use strict\";\nif (\"development\" === \"production\") {\n\tmodule.exports = require(\"./cjs/scheduler.production.js\");\n} else {\n\tmodule.exports = require(\"./cjs/scheduler.development.js\");\n}\n",
+  "map": {
+   "mappings": "AAAA;AAEA,sBAA6B,cAAc;CACzC,OAAO,UAAU,QAAQ,+BAA+B;AAC1D,OAAO;CACL,OAAO,UAAU,QAAQ,gCAAgC;AAC3D",
+   "names": [],
+   "sources": [
+    "index.js?v=<v>"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/node_modules/scheduler/index.js"
+   ],
+   "x_google_ignoreList": [
+    0
+   ],
+   "ignoreList": [
+    0
+   ]
+  }
+ },
+ "/@id/ with a package": {
+  "request": "GET /@id/react",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "import { t as require_react } from \"/node_modules/.vite/deps/react-DgVJeC5g.js?v=<v>\";\nexport default require_react();\n",
+  "map": {
+   "version": 3,
+   "sources": [
+    "react"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,EAAE,CAAC,aAAa,CAAC,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,YAAY,CAAC,CAAC,IAAI,CAAC,IAAI,CAAC,KAAK,CAAC,QAAQ,CAAC,EAAE,CAAC,CAAC,CAAC,QAAQ,CAAC;AAC1F,MAAM,CAAC,OAAO,CAAC,aAAa,CAAC,CAAC;"
+  }
+ },
+ "/@id/ with a virtual module nobody has": {
+  "request": "GET /@id/__x00__virtual:nobody",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "/@vite/env": {
+  "request": "GET /@vite/env",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "// src/client/env.ts\nconst context = (() => {\n\tif (typeof globalThis !== \"undefined\") return globalThis;\n\telse if (typeof self !== \"undefined\") return self;\n\telse if (typeof window !== \"undefined\") return window;\n\telse return Function(\"return this\")();\n})();\nconst defines = {};\nObject.keys(defines).forEach((key) => {\n\tconst segments = key.split(\".\");\n\tlet target = context;\n\tfor (let i = 0; i < segments.length; i++) {\n\t\tconst segment = segments[i];\n\t\tif (i === segments.length - 1) target[segment] = defines[key];\n\t\telse target = target[segment] || (target[segment] = {});\n\t}\n});\n",
+  "map": {
+   "version": 3,
+   "sources": [
+    "env"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,GAAG,CAAC;AAClB,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AACvB,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,UAAU,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,UAAU;AACzD,CAAC,IAAI,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,IAAI;AAClD,CAAC,IAAI,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,MAAM;AACtD,CAAC,IAAI,CAAC,MAAM,CAAC,QAAQ,CAAC,CAAC,MAAM,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC;AACtC,CAAC,CAAC,CAAC,CAAC;AACJ,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC;AAClB,MAAM,CAAC,IAAI,CAAC,OAAO,CAAC,CAAC,OAAO,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,CAAC;AACtC,CAAC,KAAK,CAAC,QAAQ,CAAC,CAAC,CAAC,GAAG,CAAC,KAAK,CAAC,CAAC,CAAC,CAAC,CAAC;AAChC,CAAC,GAAG,CAAC,MAAM,CAAC,CAAC,CAAC,OAAO;AACrB,CAAC,GAAG,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AAC3C,CAAC,CAAC,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,QAAQ,CAAC,CAAC,CAAC;AAC7B,CAAC,CAAC,EAAE,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,OAAO,CAAC,GAAG,CAAC;AAC/D,CAAC,CAAC,IAAI,CAAC,MAAM,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AACzD,CAAC;AACD,CAAC,CAAC;"
+  }
+ },
+ "/@react-refresh": {
+  "request": "GET /@react-refresh",
+  "sameAs": "load: /@react-refresh"
+ },
+ ".env.local": {
+  "request": "GET /.env.local",
+  "status": 403,
+  "headers": {
+   "transfer-encoding": "chunked",
+   "vary": "Origin"
+  },
+  "body": "\n    <body>\n      <h1>403 Restricted</h1>\n      <p>The request id &quot;<root>/.env.local&quot; is outside of Vite serving allow list.<br/><br/>- <root><br/><br/>Refer to docs https://vite.dev/config/server-options.html#server-fs-allow for configurations and more details.</p>\n      <style>\n        body {\n          padding: 1em 2em;\n        }\n      </style>\n    </body>\n  "
+ },
+ ".env.local with ?raw": {
+  "request": "GET /.env.local?raw",
+  "status": 403,
+  "headers": {
+   "transfer-encoding": "chunked",
+   "vary": "Origin"
+  },
+  "body": "\n    <body>\n      <h1>403 Restricted</h1>\n      <p>The request id &quot;<root>/.env.local?raw&quot; is outside of Vite serving allow list.<br/><br/>- <root><br/><br/>Refer to docs https://vite.dev/config/server-options.html#server-fs-allow for configurations and more details.</p>\n      <style>\n        body {\n          padding: 1em 2em;\n        }\n      </style>\n    </body>\n  "
+ },
+ ".env.local by /@fs/": {
+  "request": "GET /@fs<root>/.env.local",
+  "sameAs": ".env.local"
+ },
+ "a file outside the project": {
+  "request": "GET /@fs<home>/outside/secret.txt",
+  "status": 403,
+  "headers": {
+   "transfer-encoding": "chunked",
+   "vary": "Origin"
+  },
+  "body": "\n    <body>\n      <h1>403 Restricted</h1>\n      <p>The request id &quot;<home>/outside/secret.txt&quot; is outside of Vite serving allow list.<br/><br/>- <root><br/><br/>Refer to docs https://vite.dev/config/server-options.html#server-fs-allow for configurations and more details.</p>\n      <style>\n        body {\n          padding: 1em 2em;\n        }\n      </style>\n    </body>\n  "
+ },
+ "a file outside the project with ?raw": {
+  "request": "GET /@fs<home>/outside/secret.txt?raw",
+  "status": 403,
+  "headers": {
+   "transfer-encoding": "chunked",
+   "vary": "Origin"
+  },
+  "body": "\n    <body>\n      <h1>403 Restricted</h1>\n      <p>The request id &quot;<home>/outside/secret.txt?raw&quot; is outside of Vite serving allow list.<br/><br/>- <root><br/><br/>Refer to docs https://vite.dev/config/server-options.html#server-fs-allow for configurations and more details.</p>\n      <style>\n        body {\n          padding: 1em 2em;\n        }\n      </style>\n    </body>\n  "
+ },
+ "a file outside the project that is not there": {
+  "request": "GET /@fs<home>/outside/nope.txt",
+  "sameAs": "the page, no Accept"
+ },
+ "a bad escape": {
+  "request": "GET /%",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin, Sec-Fetch-Dest"
+  }
+ },
+ "a bad UTF-8 escape": {
+  "request": "GET /src/%E0%A4%A.ts",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "a # in the request": {
+  "request": "GET /src/main.tsx#x",
+  "status": 400,
+  "headers": {
+   "transfer-encoding": "chunked"
+  }
+ },
+ "two slashes": {
+  "request": "GET //src/main.tsx",
+  "sameAs": "load: /src/main.tsx"
+ },
+ "the ping of the client": {
+  "request": "GET /",
+  "status": 204,
+  "headers": {
+   "vary": "Origin"
+  }
+ },
+ "open in editor without a file": {
+  "request": "GET /__open-in-editor",
+  "status": 500,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  },
+  "body": "launch-editor-middleware: required query param \"file\" is missing."
+ },
+ "HEAD of the page": {
+  "request": "HEAD /",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-type": "text/html",
+   "etag": "of GET",
+   "vary": "Origin, Sec-Fetch-Dest"
+  }
+ },
+ "HEAD of a module": {
+  "request": "HEAD /src/App.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-type": "text/javascript",
+   "etag": "of GET",
+   "vary": "Origin"
+  }
+ },
+ "HEAD of a static file": {
+  "request": "HEAD /favicon.svg",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "9522",
+   "content-type": "image/svg+xml",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin"
+  }
+ },
+ "POST to the page": {
+  "request": "POST /",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin, Sec-Fetch-Dest"
+  }
+ },
+ "POST to a module": {
+  "request": "POST /src/App.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/css",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/App.css"
+ },
+ "POST to a static file": {
+  "request": "POST /favicon.svg",
+  "sameAs": "load: /favicon.svg"
+ },
+ "a static file, Range: bytes=0-9": {
+  "request": "GET /favicon.svg",
+  "status": 206,
+  "headers": {
+   "accept-ranges": "bytes",
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-range": "bytes 0-9/9522",
+   "content-type": "image/svg+xml",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin"
+  },
+  "body": "<svg xmlns"
+ },
+ "a static file, Range: bytes=9000-99999": {
+  "request": "GET /favicon.svg",
+  "status": 206,
+  "headers": {
+   "accept-ranges": "bytes",
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-range": "bytes 9000-9521/9522",
+   "content-type": "image/svg+xml",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin"
+  },
+  "body": "\"/><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"/><feGaussianBlur result=\"effect1_foregroundBlur_2002_17158\" stdDeviation=\"4.596\"/></filter><filter id=\"p\" width=\"39.409\" height=\"43.623\" x=\"18.713\" y=\"10.588\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"/><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"/><feGaussianBlur result=\"effect1_foregroundBlur_2002_17158\" stdDeviation=\"4.596\"/></filter></defs></svg>"
+ },
+ "a static file, Range: bytes=99999-": {
+  "request": "GET /favicon.svg",
+  "status": 416,
+  "headers": {
+   "content-length": "of the body",
+   "content-range": "bytes */9522",
+   "vary": "Origin"
+  }
+ },
+ "a module, Range: bytes=0-9": {
+  "request": "GET /src/App.css",
+  "sameAs": "load: /src/App.css"
+ },
+ "a module, gzip accepted": {
+  "request": "GET /src/App.css",
+  "sameAs": "load: /src/App.css"
+ },
+ "the etag of an imported stylesheet used for <link>": {
+  "request": "GET /src/App.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/css",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/App.css"
+ },
+ "Origin: http://localhost:3000": {
+  "request": "GET /src/App.css",
+  "status": 200,
+  "headers": {
+   "access-control-allow-origin": "http://localhost:3000",
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/src/App.css\");import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\"\nconst __vite__id = \"<root>/src/App.css\"\nconst __vite__css = \".counter {\\n  font-size: 16px;\\n  padding: 5px 10px;\\n  border-radius: 5px;\\n  color: var(--accent);\\n  background: var(--accent-bg);\\n  border: 2px solid transparent;\\n  transition: border-color 0.3s;\\n  margin-bottom: 24px;\\n\\n  &:hover {\\n    border-color: var(--accent-border);\\n  }\\n  &:focus-visible {\\n    outline: 2px solid var(--accent);\\n    outline-offset: 2px;\\n  }\\n}\\n\\n.hero {\\n  position: relative;\\n\\n  .base,\\n  .framework,\\n  .vite {\\n    inset-inline: 0;\\n    margin: 0 auto;\\n  }\\n\\n  .base {\\n    width: 170px;\\n    position: relative;\\n    z-index: 0;\\n  }\\n\\n  .framework,\\n  .vite {\\n    position: absolute;\\n  }\\n\\n  .framework {\\n    z-index: 1;\\n    top: 34px;\\n    height: 28px;\\n    transform: perspective(2000px) rotateZ(300deg) rotateX(44deg) rotateY(39deg)\\n      scale(1.4);\\n  }\\n\\n  .vite {\\n    z-index: 0;\\n    top: 107px;\\n    height: 26px;\\n    width: auto;\\n    transform: perspective(2000px) rotateZ(300deg) rotateX(40deg) rotateY(39deg)\\n      scale(0.8);\\n  }\\n}\\n\\n#center {\\n  display: flex;\\n  flex-direction: column;\\n  gap: 25px;\\n  place-content: center;\\n  place-items: center;\\n  flex-grow: 1;\\n\\n  @media (max-width: 1024px) {\\n    padding: 32px 20px 24px;\\n    gap: 18px;\\n  }\\n}\\n\\n#next-steps {\\n  display: flex;\\n  border-top: 1px solid var(--border);\\n  text-align: left;\\n\\n  & > div {\\n    flex: 1 1 0;\\n    padding: 32px;\\n    @media (max-width: 1024px) {\\n      padding: 24px 20px;\\n    }\\n  }\\n\\n  .icon {\\n    margin-bottom: 16px;\\n    width: 22px;\\n    height: 22px;\\n  }\\n\\n  @media (max-width: 1024px) {\\n    flex-direction: column;\\n    text-align: center;\\n  }\\n}\\n\\n#docs {\\n  border-right: 1px solid var(--border);\\n\\n  @media (max-width: 1024px) {\\n    border-right: none;\\n    border-bottom: 1px solid var(--border);\\n  }\\n}\\n\\n#next-steps ul {\\n  list-style: none;\\n  padding: 0;\\n  display: flex;\\n  gap: 8px;\\n  margin: 32px 0 0;\\n\\n  .logo {\\n    height: 18px;\\n  }\\n\\n  a {\\n    color: var(--text-h);\\n    font-size: 16px;\\n    border-radius: 6px;\\n    background: var(--social-bg);\\n    display: flex;\\n    padding: 6px 12px;\\n    align-items: center;\\n    gap: 8px;\\n    text-decoration: none;\\n    transition: box-shadow 0.3s;\\n\\n    &:hover {\\n      box-shadow: var(--shadow);\\n    }\\n    .button-icon {\\n      height: 18px;\\n      width: 18px;\\n    }\\n  }\\n\\n  @media (max-width: 1024px) {\\n    margin-top: 20px;\\n    flex-wrap: wrap;\\n    justify-content: center;\\n\\n    li {\\n      flex: 1 1 calc(50% - 8px);\\n    }\\n\\n    a {\\n      width: 100%;\\n      justify-content: center;\\n      box-sizing: border-box;\\n    }\\n  }\\n}\\n\\n#spacer {\\n  height: 88px;\\n  border-top: 1px solid var(--border);\\n  @media (max-width: 1024px) {\\n    height: 48px;\\n  }\\n}\\n\\n.ticks {\\n  position: relative;\\n  width: 100%;\\n\\n  &::before,\\n  &::after {\\n    content: '';\\n    position: absolute;\\n    top: -4.5px;\\n    border: 5px solid transparent;\\n  }\\n\\n  &::before {\\n    left: 0;\\n    border-left-color: var(--border);\\n  }\\n  &::after {\\n    right: 0;\\n    border-right-color: var(--border);\\n  }\\n}\\n\"\n__vite__updateStyle(__vite__id, __vite__css)\nimport.meta.hot.accept()\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
+ },
+ "preflight, Origin: http://localhost:3000": {
+  "request": "OPTIONS /src/App.css",
+  "status": 204,
+  "headers": {
+   "access-control-allow-headers": "x-custom",
+   "access-control-allow-methods": "GET,HEAD,PUT,PATCH,POST,DELETE",
+   "access-control-allow-origin": "http://localhost:3000",
+   "content-length": "of the body",
+   "vary": "Origin, Access-Control-Request-Headers"
+  }
+ },
+ "Origin: https://app.localhost": {
+  "request": "GET /src/App.css",
+  "status": 200,
+  "headers": {
+   "access-control-allow-origin": "https://app.localhost",
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/src/App.css\");import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\"\nconst __vite__id = \"<root>/src/App.css\"\nconst __vite__css = \".counter {\\n  font-size: 16px;\\n  padding: 5px 10px;\\n  border-radius: 5px;\\n  color: var(--accent);\\n  background: var(--accent-bg);\\n  border: 2px solid transparent;\\n  transition: border-color 0.3s;\\n  margin-bottom: 24px;\\n\\n  &:hover {\\n    border-color: var(--accent-border);\\n  }\\n  &:focus-visible {\\n    outline: 2px solid var(--accent);\\n    outline-offset: 2px;\\n  }\\n}\\n\\n.hero {\\n  position: relative;\\n\\n  .base,\\n  .framework,\\n  .vite {\\n    inset-inline: 0;\\n    margin: 0 auto;\\n  }\\n\\n  .base {\\n    width: 170px;\\n    position: relative;\\n    z-index: 0;\\n  }\\n\\n  .framework,\\n  .vite {\\n    position: absolute;\\n  }\\n\\n  .framework {\\n    z-index: 1;\\n    top: 34px;\\n    height: 28px;\\n    transform: perspective(2000px) rotateZ(300deg) rotateX(44deg) rotateY(39deg)\\n      scale(1.4);\\n  }\\n\\n  .vite {\\n    z-index: 0;\\n    top: 107px;\\n    height: 26px;\\n    width: auto;\\n    transform: perspective(2000px) rotateZ(300deg) rotateX(40deg) rotateY(39deg)\\n      scale(0.8);\\n  }\\n}\\n\\n#center {\\n  display: flex;\\n  flex-direction: column;\\n  gap: 25px;\\n  place-content: center;\\n  place-items: center;\\n  flex-grow: 1;\\n\\n  @media (max-width: 1024px) {\\n    padding: 32px 20px 24px;\\n    gap: 18px;\\n  }\\n}\\n\\n#next-steps {\\n  display: flex;\\n  border-top: 1px solid var(--border);\\n  text-align: left;\\n\\n  & > div {\\n    flex: 1 1 0;\\n    padding: 32px;\\n    @media (max-width: 1024px) {\\n      padding: 24px 20px;\\n    }\\n  }\\n\\n  .icon {\\n    margin-bottom: 16px;\\n    width: 22px;\\n    height: 22px;\\n  }\\n\\n  @media (max-width: 1024px) {\\n    flex-direction: column;\\n    text-align: center;\\n  }\\n}\\n\\n#docs {\\n  border-right: 1px solid var(--border);\\n\\n  @media (max-width: 1024px) {\\n    border-right: none;\\n    border-bottom: 1px solid var(--border);\\n  }\\n}\\n\\n#next-steps ul {\\n  list-style: none;\\n  padding: 0;\\n  display: flex;\\n  gap: 8px;\\n  margin: 32px 0 0;\\n\\n  .logo {\\n    height: 18px;\\n  }\\n\\n  a {\\n    color: var(--text-h);\\n    font-size: 16px;\\n    border-radius: 6px;\\n    background: var(--social-bg);\\n    display: flex;\\n    padding: 6px 12px;\\n    align-items: center;\\n    gap: 8px;\\n    text-decoration: none;\\n    transition: box-shadow 0.3s;\\n\\n    &:hover {\\n      box-shadow: var(--shadow);\\n    }\\n    .button-icon {\\n      height: 18px;\\n      width: 18px;\\n    }\\n  }\\n\\n  @media (max-width: 1024px) {\\n    margin-top: 20px;\\n    flex-wrap: wrap;\\n    justify-content: center;\\n\\n    li {\\n      flex: 1 1 calc(50% - 8px);\\n    }\\n\\n    a {\\n      width: 100%;\\n      justify-content: center;\\n      box-sizing: border-box;\\n    }\\n  }\\n}\\n\\n#spacer {\\n  height: 88px;\\n  border-top: 1px solid var(--border);\\n  @media (max-width: 1024px) {\\n    height: 48px;\\n  }\\n}\\n\\n.ticks {\\n  position: relative;\\n  width: 100%;\\n\\n  &::before,\\n  &::after {\\n    content: '';\\n    position: absolute;\\n    top: -4.5px;\\n    border: 5px solid transparent;\\n  }\\n\\n  &::before {\\n    left: 0;\\n    border-left-color: var(--border);\\n  }\\n  &::after {\\n    right: 0;\\n    border-right-color: var(--border);\\n  }\\n}\\n\"\n__vite__updateStyle(__vite__id, __vite__css)\nimport.meta.hot.accept()\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
+ },
+ "preflight, Origin: https://app.localhost": {
+  "request": "OPTIONS /src/App.css",
+  "status": 204,
+  "headers": {
+   "access-control-allow-headers": "x-custom",
+   "access-control-allow-methods": "GET,HEAD,PUT,PATCH,POST,DELETE",
+   "access-control-allow-origin": "https://app.localhost",
+   "content-length": "of the body",
+   "vary": "Origin, Access-Control-Request-Headers"
+  }
+ },
+ "Origin: http://127.0.0.1": {
+  "request": "GET /src/App.css",
+  "status": 200,
+  "headers": {
+   "access-control-allow-origin": "http://127.0.0.1",
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/src/App.css\");import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\"\nconst __vite__id = \"<root>/src/App.css\"\nconst __vite__css = \".counter {\\n  font-size: 16px;\\n  padding: 5px 10px;\\n  border-radius: 5px;\\n  color: var(--accent);\\n  background: var(--accent-bg);\\n  border: 2px solid transparent;\\n  transition: border-color 0.3s;\\n  margin-bottom: 24px;\\n\\n  &:hover {\\n    border-color: var(--accent-border);\\n  }\\n  &:focus-visible {\\n    outline: 2px solid var(--accent);\\n    outline-offset: 2px;\\n  }\\n}\\n\\n.hero {\\n  position: relative;\\n\\n  .base,\\n  .framework,\\n  .vite {\\n    inset-inline: 0;\\n    margin: 0 auto;\\n  }\\n\\n  .base {\\n    width: 170px;\\n    position: relative;\\n    z-index: 0;\\n  }\\n\\n  .framework,\\n  .vite {\\n    position: absolute;\\n  }\\n\\n  .framework {\\n    z-index: 1;\\n    top: 34px;\\n    height: 28px;\\n    transform: perspective(2000px) rotateZ(300deg) rotateX(44deg) rotateY(39deg)\\n      scale(1.4);\\n  }\\n\\n  .vite {\\n    z-index: 0;\\n    top: 107px;\\n    height: 26px;\\n    width: auto;\\n    transform: perspective(2000px) rotateZ(300deg) rotateX(40deg) rotateY(39deg)\\n      scale(0.8);\\n  }\\n}\\n\\n#center {\\n  display: flex;\\n  flex-direction: column;\\n  gap: 25px;\\n  place-content: center;\\n  place-items: center;\\n  flex-grow: 1;\\n\\n  @media (max-width: 1024px) {\\n    padding: 32px 20px 24px;\\n    gap: 18px;\\n  }\\n}\\n\\n#next-steps {\\n  display: flex;\\n  border-top: 1px solid var(--border);\\n  text-align: left;\\n\\n  & > div {\\n    flex: 1 1 0;\\n    padding: 32px;\\n    @media (max-width: 1024px) {\\n      padding: 24px 20px;\\n    }\\n  }\\n\\n  .icon {\\n    margin-bottom: 16px;\\n    width: 22px;\\n    height: 22px;\\n  }\\n\\n  @media (max-width: 1024px) {\\n    flex-direction: column;\\n    text-align: center;\\n  }\\n}\\n\\n#docs {\\n  border-right: 1px solid var(--border);\\n\\n  @media (max-width: 1024px) {\\n    border-right: none;\\n    border-bottom: 1px solid var(--border);\\n  }\\n}\\n\\n#next-steps ul {\\n  list-style: none;\\n  padding: 0;\\n  display: flex;\\n  gap: 8px;\\n  margin: 32px 0 0;\\n\\n  .logo {\\n    height: 18px;\\n  }\\n\\n  a {\\n    color: var(--text-h);\\n    font-size: 16px;\\n    border-radius: 6px;\\n    background: var(--social-bg);\\n    display: flex;\\n    padding: 6px 12px;\\n    align-items: center;\\n    gap: 8px;\\n    text-decoration: none;\\n    transition: box-shadow 0.3s;\\n\\n    &:hover {\\n      box-shadow: var(--shadow);\\n    }\\n    .button-icon {\\n      height: 18px;\\n      width: 18px;\\n    }\\n  }\\n\\n  @media (max-width: 1024px) {\\n    margin-top: 20px;\\n    flex-wrap: wrap;\\n    justify-content: center;\\n\\n    li {\\n      flex: 1 1 calc(50% - 8px);\\n    }\\n\\n    a {\\n      width: 100%;\\n      justify-content: center;\\n      box-sizing: border-box;\\n    }\\n  }\\n}\\n\\n#spacer {\\n  height: 88px;\\n  border-top: 1px solid var(--border);\\n  @media (max-width: 1024px) {\\n    height: 48px;\\n  }\\n}\\n\\n.ticks {\\n  position: relative;\\n  width: 100%;\\n\\n  &::before,\\n  &::after {\\n    content: '';\\n    position: absolute;\\n    top: -4.5px;\\n    border: 5px solid transparent;\\n  }\\n\\n  &::before {\\n    left: 0;\\n    border-left-color: var(--border);\\n  }\\n  &::after {\\n    right: 0;\\n    border-right-color: var(--border);\\n  }\\n}\\n\"\n__vite__updateStyle(__vite__id, __vite__css)\nimport.meta.hot.accept()\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
+ },
+ "preflight, Origin: http://127.0.0.1": {
+  "request": "OPTIONS /src/App.css",
+  "status": 204,
+  "headers": {
+   "access-control-allow-headers": "x-custom",
+   "access-control-allow-methods": "GET,HEAD,PUT,PATCH,POST,DELETE",
+   "access-control-allow-origin": "http://127.0.0.1",
+   "content-length": "of the body",
+   "vary": "Origin, Access-Control-Request-Headers"
+  }
+ },
+ "Origin: http://evil.example": {
+  "request": "GET /src/App.css",
+  "sameAs": "load: /src/App.css"
+ },
+ "preflight, Origin: http://evil.example": {
+  "request": "OPTIONS /src/App.css",
+  "status": 204,
+  "headers": {
+   "access-control-allow-headers": "x-custom",
+   "access-control-allow-methods": "GET,HEAD,PUT,PATCH,POST,DELETE",
+   "content-length": "of the body",
+   "vary": "Origin, Access-Control-Request-Headers"
+  }
+ },
+ "Origin: null": {
+  "request": "GET /src/App.css",
+  "sameAs": "load: /src/App.css"
+ },
+ "preflight, Origin: null": {
+  "request": "OPTIONS /src/App.css",
+  "sameAs": "preflight, Origin: http://evil.example"
+ },
+ "OPTIONS without an Origin": {
+  "request": "OPTIONS /src/App.css",
+  "status": 204,
+  "headers": {
+   "access-control-allow-methods": "GET,HEAD,PUT,PATCH,POST,DELETE",
+   "content-length": "of the body",
+   "vary": "Origin, Access-Control-Request-Headers"
+  }
+ },
+ "Host: 127.0.0.1": {
+  "request": "GET /src/App.css",
+  "sameAs": "load: /src/App.css"
+ },
+ "Host: [::1]:1234": {
+  "request": "GET /src/App.css",
+  "sameAs": "load: /src/App.css"
+ },
+ "Host: app.localhost": {
+  "request": "GET /src/App.css",
+  "sameAs": "load: /src/App.css"
+ },
+ "Host: 192.168.0.7:5173": {
+  "request": "GET /src/App.css",
+  "sameAs": "load: /src/App.css"
+ },
+ "Host: evil.example": {
+  "request": "GET /src/App.css",
+  "status": 403,
+  "headers": {
+   "content-type": "text/plain",
+   "transfer-encoding": "chunked",
+   "vary": "Origin"
+  },
+  "body": "Blocked request. This host (\"evil.example\") is not allowed.\nTo allow this host, add \"evil.example\" to `server.allowedHosts` in vite.config.js."
+ },
+ "Host: localhost.evil.example": {
+  "request": "GET /src/App.css",
+  "status": 403,
+  "headers": {
+   "content-type": "text/plain",
+   "transfer-encoding": "chunked",
+   "vary": "Origin"
+  },
+  "body": "Blocked request. This host (\"localhost.evil.example\") is not allowed.\nTo allow this host, add \"localhost.evil.example\" to `server.allowedHosts` in vite.config.js."
+ }
+}

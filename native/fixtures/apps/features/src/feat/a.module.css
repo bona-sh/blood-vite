@@ -1,0 +1,3 @@
+.title { color: green; composes: base from "./b.module.css"; }
+.title:hover { background: url("./small.svg"); }
+:global(.free) { color: blue; }

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>%VITE_TITLE% in %MODE% %VITE_MISSING%</title>
+    <link rel="stylesheet" href="/src/feat/linked.css" />
+    <link rel="icon" href="./favicon.svg" />
+    <style>
+      h1 { background: url("./src/feat/small.svg"); }
+    </style>
+  </head>
+  <body>
+    <h1 style="color: red; background: url('/src/feat/small.svg')">Features</h1>
+    <img src="./src/feat/small.svg" srcset="/src/feat/small.svg 1x, /favicon.svg 2x" alt="" />
+    <script>window.classic = "<script>"</script>
+    <script type="module">
+      import { greet } from "/src/feat/lazy";
+      greet(import.meta.env.MODE);
+    </script>
+    <script type="module" src="src/features.ts"></script>
+  </body>
+</html>

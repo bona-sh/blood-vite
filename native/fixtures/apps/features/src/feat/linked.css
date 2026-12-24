@@ -1,0 +1,3 @@
+@import "./imported.css";
+.linked { background: url("/favicon.svg"); }
+.linked { & .inner { background: url(small.svg#part); } }

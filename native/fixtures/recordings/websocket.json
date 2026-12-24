@@ -1,0 +1,114 @@
+{
+ "the client of the page": {
+  "status": 101,
+  "protocol": "vite-hmr",
+  "messages": [
+   {
+    "type": "connected"
+   }
+  ],
+  "closed": null
+ },
+ "no token": {
+  "status": 400,
+  "messages": [],
+  "closed": "without a close frame"
+ },
+ "a wrong token": {
+  "status": 400,
+  "messages": [],
+  "closed": "without a close frame"
+ },
+ "no token and no Origin": {
+  "status": 101,
+  "protocol": "vite-hmr",
+  "messages": [
+   {
+    "type": "connected"
+   }
+  ],
+  "closed": null
+ },
+ "another Origin with the token": {
+  "status": 101,
+  "protocol": "vite-hmr",
+  "messages": [
+   {
+    "type": "connected"
+   }
+  ],
+  "closed": null
+ },
+ "another Host with the token": {
+  "status": 400,
+  "messages": [],
+  "closed": "without a close frame"
+ },
+ "another path": {
+  "status": "no answer",
+  "messages": [],
+  "closed": "without a close frame"
+ },
+ "no protocol": {
+  "status": "no answer",
+  "messages": [],
+  "closed": "without a close frame"
+ },
+ "an unknown protocol": {
+  "status": "no answer",
+  "messages": [],
+  "closed": "without a close frame"
+ },
+ "two protocols": {
+  "status": "no answer",
+  "messages": [],
+  "closed": "without a close frame"
+ },
+ "the ping of the client": {
+  "status": 101,
+  "protocol": "vite-ping",
+  "messages": [],
+  "closed": 1000
+ },
+ "the ping from anywhere": {
+  "status": 101,
+  "protocol": "vite-ping",
+  "messages": [],
+  "closed": 1000
+ },
+ "an old version": {
+  "status": 400,
+  "messages": [],
+  "closed": "without a close frame"
+ },
+ "messages that mean nothing": {
+  "messages": [
+   {
+    "type": "connected"
+   }
+  ],
+  "closed": null
+ },
+ "both of two pages are told": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "path": "/index.html"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload index.html"
+  ]
+ },
+ "the second page": {
+  "messages": [
+   {
+    "type": "connected"
+   },
+   {
+    "type": "full-reload",
+    "path": "/index.html"
+   }
+  ]
+ }
+}

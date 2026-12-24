@@ -1,0 +1,845 @@
+{
+ "first load: document": {
+  "request": "GET /",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/html",
+   "etag": "of the body",
+   "vary": "Origin, Sec-Fetch-Dest"
+  },
+  "body": "<!doctype html>\n<html lang=\"en\">\n  <head>\n    <script type=\"module\" src=\"/@vite/client\"></script>\n\n    <meta charset=\"UTF-8\" />\n    <title>Features in development %VITE_MISSING%</title>\n    <link rel=\"stylesheet\" href=\"/src/feat/linked.css\" />\n    <link rel=\"icon\" href=\"./favicon.svg\" />\n    <style>\n      h1 { background: url(\"data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'%20width='1'%20height='1'/%3e\"); }\n    </style>\n  </head>\n  <body>\n    <h1 style=\"color: red; background: url(&quot;data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'%20width='1'%20height='1'/%3e&quot;)\">Features</h1>\n    <img src=\"./src/feat/small.svg\" srcset=\"/src/feat/small.svg 1x, /favicon.svg 2x\" alt=\"\" />\n    <script>window.classic = \"<script>\"</script>\n    <script type=\"module\" src=\"/index.html?html-proxy&amp;index=1.js\"></script>\n    <script type=\"module\" src=\"src/features.ts\"></script>\n  </body>\n</html>\n"
+ },
+ "first load: /@vite/client": {
+  "request": "GET /@vite/client",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": {
+   "bytes": 42561,
+   "sha1": "XRYV2dLEsU2e84nLyxKdYg5bsvI=",
+   "starts": "import \"/node_modules/vite/dist/client/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id "
+  },
+  "map": {
+   "version": 3,
+   "sources": [
+    "client"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": {
+    "lines": 1331
+   }
+  }
+ },
+ "first load: /favicon.svg": {
+  "request": "GET /favicon.svg",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "image/svg+xml",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin"
+  },
+  "body": "= <root>/public/favicon.svg"
+ },
+ "first load: /index.html?html-proxy&index=1.js": {
+  "request": "GET /index.html?html-proxy&index=1.js",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "import.meta.env = {\"BASE_URL\": \"/\", \"DEV\": true, \"MODE\": \"development\", \"PROD\": false, \"SSR\": false, \"VITE_EXPANDED\": \"Features!\", \"VITE_ONLY_DEV\": \"1\", \"VITE_TITLE\": \"Features\"};\n      import { greet } from \"/src/feat/lazy.ts\";\n      greet(import.meta.env.MODE);\n    ",
+  "map": {
+   "version": 3,
+   "file": "<root>/index.html",
+   "sources": [
+    "index.html"
+   ],
+   "sourcesContent": [
+    "= <root>/index.html"
+   ],
+   "names": [],
+   "mappings": ";AAgBA,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,CAAC,CAAC,KAAK,CAAC,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,GAAG,CAAC,IAAI,CAAC,IAAI,CAAC;AAC5C,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,KAAK,CAAC,MAAM,CAAC,IAAI,CAAC,GAAG,CAAC,IAAI,CAAC;AACjC,CAAC,CAAC,CAAC"
+  }
+ },
+ "first load: /src/feat/linked.css": {
+  "request": "GET /src/feat/linked.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/css",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": ".imported { color: purple; }\n.linked { background: url(\"/favicon.svg\"); }\n.linked { & .inner { background: url(/src/feat/small.svg#part); } }\n"
+ },
+ "first load: /src/features.ts": {
+  "request": "GET /src/features.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "import.meta.env = {\"BASE_URL\": \"/\", \"DEV\": true, \"MODE\": \"development\", \"PROD\": false, \"SSR\": false, \"VITE_EXPANDED\": \"Features!\", \"VITE_ONLY_DEV\": \"1\", \"VITE_TITLE\": \"Features\"};import { page as __vite_glob_1_0 } from \"/src/feat/pages/one.ts\";import { page as __vite_glob_1_1 } from \"/src/feat/pages/two.ts\";import __variableDynamicImportRuntimeHelper from \"/@id/__x00__vite/dynamic-import-helper.js\";import styles, { title } from \"/src/feat/a.module.css\";\nimport data, { name } from \"/src/feat/data.json?import\";\nimport dataUrl from \"/src/feat/data.json?import&url\";\nimport text from \"/src/feat/small.svg?import&raw\";\nimport url from \"/src/feat/small.svg?import&url\";\nimport inlined from \"/src/feat/small.svg?import&inline\";\nimport css from \"/src/feat/linked.css?inline\";\nimport cssUrl from \"/src/feat/linked.css?url\";\nimport icon from \"/favicon.svg?import\";\nimport index from \"/src/feat/dir/index.ts\";\nimport { shared } from \"/@fs<home>/outside/shared.ts\";\nimport Named from \"/src/feat/worker.ts?worker\";\nconst env = import.meta.env.VITE_TITLE;\nconst all = import.meta.env;\nconst pages = /* #__PURE__ */ Object.assign({\"./feat/pages/one.ts\": () => import(\"/src/feat/pages/one.ts\"),\"./feat/pages/two.ts\": () => import(\"/src/feat/pages/two.ts\")});\nconst eager = /* #__PURE__ */ Object.assign({\"./feat/pages/one.ts\": __vite_glob_1_0,\"./feat/pages/two.ts\": __vite_glob_1_1\n\n\n});\nconst image = new URL(\"data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'%20width='1'%20height='1'/%3e\", '' + import.meta.url).href;\nconst worker = new Worker(new URL(/* @vite-ignore */ \"/src/feat/worker.ts?worker_file&type=module\", '' + import.meta.url), { type: \"module\" });\nconst lazy = () => import(\"/src/feat/lazy.ts\");\nconst some = (which) => __variableDynamicImportRuntimeHelper((/* #__PURE__ */ Object.assign({\"./feat/pages/one.ts\": () => import(\"/src/feat/pages/one.ts\"),\"./feat/pages/two.ts\": () => import(\"/src/feat/pages/two.ts\")})), `./feat/pages/${which}.ts`, 4);\nconst value = { a: 1 };\nconsole.log(styles, title, data, name, dataUrl, text, url, inlined, css, cssUrl, icon, index, shared, Named, 0, env, all, pages, eager, image, worker, lazy, some, value);\n",
+  "map": {
+   "mappings": "AAAA,OAAO,UAAU,aAAa;AAC9B,OAAO,QAAQ,YAAY;AAC3B,OAAO,aAAa;AACpB,OAAO,UAAU;AACjB,OAAO,SAAS;AAChB,OAAO,aAAa;AACpB,OAAO,SAAS;AAChB,OAAO,YAAY;AACnB,OAAO,UAAU;AACjB,OAAO,WAAW;AAClB,SAAS,cAAc;AACvB,OAAO,WAAW;AAIlB,MAAM,MAAM,YAAY,IAAI;AAC5B,MAAM,MAAM,YAAY;AACxB,MAAM,QAAQ,YAAY,KAAK,mBAAmB;AAClD,MAAM,QAAQ,YAAY,KAAK,qBAAqB;CAAE,OAAO;CAAM,QAAQ;AAAO,CAAC;AACnF,MAAM,QAAQ,IAAI,IAAI,oBAAoB,YAAY,GAAG,CAAC,CAAC;AAC3D,MAAM,SAAS,IAAI,OAAO,IAAI,IAAI,oBAAoB,YAAY,GAAG,GAAG,EAAE,MAAM,SAAS,CAAC;AAC1F,MAAM,aAAa,OAAO;AAC1B,MAAM,QAAQ,UAAkB,OAAO,gBAAgB,MAAM;AAC7D,MAAM,QAAQ,EAAE,GAAG,EAAE;AAErB,QAAQ,IAAI,QAAQ,OAAO,MAAM,MAAM,SAAS,MAAM,KAAK,SAAS,KAAK,QAAQ,MAAM,OAAO,QAAQ,UAAkB,KAAK,KAAK,OAAO,OAAO,OAAO,QAAQ,MAAM,MAAM,KAAK",
+   "names": [],
+   "sources": [
+    "features.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/features.ts"
+   ]
+  }
+ },
+ "first load: /@fs<home>/outside/shared.ts": {
+  "request": "GET /@fs<home>/outside/shared.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export const shared = \"from outside the project\";\n",
+  "map": {
+   "mappings": "AAAA,OAAO,MAAM,SAAiB",
+   "names": [],
+   "sources": [
+    "shared.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "export const shared: string = \"from outside the project\";\n"
+   ]
+  }
+ },
+ "first load: /@id/__x00__vite/dynamic-import-helper.js": {
+  "request": "GET /@id/__x00__vite/dynamic-import-helper.js",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default (glob, path, segs) => {\n\tconst v = glob[path];\n\tif (v) return typeof v === \"function\" ? v() : Promise.resolve(v);\n\treturn new Promise((_, reject) => {\n\t\t(typeof queueMicrotask === \"function\" ? queueMicrotask : setTimeout)(reject.bind(null, /* @__PURE__ */ new Error(\"Unknown variable dynamic import: \" + path + (path.split(\"/\").length !== segs ? \". Note that variables only represent file names one level deep.\" : \"\"))));\n\t});\n}",
+  "map": {
+   "version": 3,
+   "sources": [
+    "dynamic-import-helper.js"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,IAAI,CAAC,CAAC,IAAI,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,CAAC;AACrC,CAAC,KAAK,CAAC,CAAC,CAAC,CAAC,CAAC,IAAI,CAAC,IAAI,CAAC;AACrB,CAAC,EAAE,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,OAAO,CAAC,OAAO,CAAC,CAAC,CAAC;AACjE,CAAC,MAAM,CAAC,GAAG,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC;AACnC,CAAC,CAAC,CAAC,MAAM,CAAC,cAAc,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,CAAC,CAAC,CAAC,cAAc,CAAC,CAAC,CAAC,UAAU,CAAC,CAAC,MAAM,CAAC,IAAI,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,CAAC,CAAC,CAAC,GAAG,CAAC,KAAK,CAAC,CAAC,OAAO,CAAC,QAAQ,CAAC,OAAO,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,IAAI,CAAC,KAAK,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,IAAI,CAAC,IAAI,CAAC,SAAS,CAAC,IAAI,CAAC,SAAS,CAAC,IAAI,CAAC,KAAK,CAAC,GAAG,CAAC,KAAK,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AAC7Q,CAAC,CAAC,CAAC;AACH"
+  }
+ },
+ "first load: /favicon.svg?import": {
+  "request": "GET /favicon.svg?import",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default \"/favicon.svg\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "favicon.svg?import"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,OAAO,CAAC,GAAG"
+  }
+ },
+ "first load: /node_modules/vite/dist/client/env.mjs": {
+  "request": "GET /node_modules/vite/dist/client/env.mjs",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "// src/client/env.ts\nconst context = (() => {\n\tif (typeof globalThis !== \"undefined\") return globalThis;\n\telse if (typeof self !== \"undefined\") return self;\n\telse if (typeof window !== \"undefined\") return window;\n\telse return Function(\"return this\")();\n})();\nconst defines = {};\nObject.keys(defines).forEach((key) => {\n\tconst segments = key.split(\".\");\n\tlet target = context;\n\tfor (let i = 0; i < segments.length; i++) {\n\t\tconst segment = segments[i];\n\t\tif (i === segments.length - 1) target[segment] = defines[key];\n\t\telse target = target[segment] || (target[segment] = {});\n\t}\n});\n",
+  "map": {
+   "version": 3,
+   "sources": [
+    "env.mjs"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,GAAG,CAAC;AAClB,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AACvB,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,UAAU,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,UAAU;AACzD,CAAC,IAAI,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,IAAI;AAClD,CAAC,IAAI,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,MAAM;AACtD,CAAC,IAAI,CAAC,MAAM,CAAC,QAAQ,CAAC,CAAC,MAAM,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC;AACtC,CAAC,CAAC,CAAC,CAAC;AACJ,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC;AAClB,MAAM,CAAC,IAAI,CAAC,OAAO,CAAC,CAAC,OAAO,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,CAAC;AACtC,CAAC,KAAK,CAAC,QAAQ,CAAC,CAAC,CAAC,GAAG,CAAC,KAAK,CAAC,CAAC,CAAC,CAAC,CAAC;AAChC,CAAC,GAAG,CAAC,MAAM,CAAC,CAAC,CAAC,OAAO;AACrB,CAAC,GAAG,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AAC3C,CAAC,CAAC,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,QAAQ,CAAC,CAAC,CAAC;AAC7B,CAAC,CAAC,EAAE,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,OAAO,CAAC,GAAG,CAAC;AAC/D,CAAC,CAAC,IAAI,CAAC,MAAM,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AACzD,CAAC;AACD,CAAC,CAAC;"
+  }
+ },
+ "first load: /src/feat/a.module.css": {
+  "request": "GET /src/feat/a.module.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/src/feat/a.module.css\");import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\"\nconst __vite__id = \"<root>/src/feat/a.module.css\"\nconst __vite__css = \"._base_t5ny5_1 { font-weight: bold; }\\n._title_1dhl6_1 { color: green; }\\n._title_1dhl6_1:hover { background: url(\\\"data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'%20width='1'%20height='1'/%3e\\\"); }\\n.free { color: blue; }\\n\"\n__vite__updateStyle(__vite__id, __vite__css)\nexport const title = \"_title_1dhl6_1 _base_t5ny5_1\";\nexport default {\n\ttitle: title\n};\n\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
+ },
+ "first load: /src/feat/data.json?import": {
+  "request": "GET /src/feat/data.json?import",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "export const name = \"data\";\nexport const list = [1,2];\nexport default {\n  name,\n  list,\n  \"not-an-identifier\": null\n};"
+ },
+ "first load: /src/feat/data.json?import&url": {
+  "request": "GET /src/feat/data.json?import&url",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default \"/src/feat/data.json\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "data.json?import&url"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,IAAI,CAAC,IAAI,CAAC,IAAI"
+  }
+ },
+ "first load: /src/feat/dir/index.ts": {
+  "request": "GET /src/feat/dir/index.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/feat/dir/index.ts",
+  "map": {
+   "version": 3,
+   "sources": [
+    "index.ts"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,KAAK,CAAC;"
+  }
+ },
+ "first load: /src/feat/lazy.ts": {
+  "request": "GET /src/feat/lazy.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export const greet = (who) => console.log(`hello ${who}`);\n",
+  "map": {
+   "mappings": "AACA,OAAO,MAAM,SAAS,QAAgB,QAAQ,IAAI,SAAS,KAAK",
+   "names": [],
+   "sources": [
+    "lazy.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/feat/lazy.ts"
+   ]
+  }
+ },
+ "first load: /src/feat/linked.css?inline": {
+  "request": "GET /src/feat/linked.css?inline",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "export default \".imported { color: purple; }\\n.linked { background: url(\\\"/favicon.svg\\\"); }\\n.linked { & .inner { background: url(/src/feat/small.svg#part); } }\\n\""
+ },
+ "first load: /src/feat/linked.css?url": {
+  "request": "GET /src/feat/linked.css?url",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default \"/src/feat/linked.css\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "linked.css?url"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,IAAI,CAAC,MAAM,CAAC,GAAG"
+  }
+ },
+ "first load: /src/feat/pages/one.ts": {
+  "request": "GET /src/feat/pages/one.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/feat/pages/one.ts",
+  "map": {
+   "version": 3,
+   "sources": [
+    "one.ts"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,KAAK,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,GAAG,CAAC;"
+  }
+ },
+ "first load: /src/feat/pages/two.ts": {
+  "request": "GET /src/feat/pages/two.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/feat/pages/two.ts",
+  "map": {
+   "version": 3,
+   "sources": [
+    "two.ts"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,KAAK,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,GAAG,CAAC;"
+  }
+ },
+ "first load: /src/feat/small.svg?import&inline": {
+  "request": "GET /src/feat/small.svg?import&inline",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default \"data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'%20width='1'%20height='1'/%3e\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "small.svg?import&inline"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,IAAI,CAAC,KAAK,CAAC,GAAG,CAAC,GAAG,CAAC,CAAC,KAAK,CAAC,OAAO,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,GAAG,CAAC,EAAE,CAAC,GAAG,CAAC,IAAI,CAAC,GAAG,CAAC,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,EAAE"
+  }
+ },
+ "first load: /src/feat/small.svg?import&raw": {
+  "request": "GET /src/feat/small.svg?import&raw",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "export default \"<svg xmlns=\\\"http://www.w3.org/2000/svg\\\" width=\\\"1\\\" height=\\\"1\\\"/>\\n\""
+ },
+ "first load: /src/feat/small.svg?import&url": {
+  "request": "GET /src/feat/small.svg?import&url",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "export default \"data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'%20width='1'%20height='1'/%3e\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "small.svg?import&url"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,IAAI,CAAC,KAAK,CAAC,GAAG,CAAC,GAAG,CAAC,CAAC,KAAK,CAAC,OAAO,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,GAAG,CAAC,EAAE,CAAC,GAAG,CAAC,IAAI,CAAC,GAAG,CAAC,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,EAAE"
+  }
+ },
+ "first load: /src/feat/worker.ts?worker": {
+  "request": "GET /src/feat/worker.ts?worker",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "export default function WorkerWrapper(options) {\n\treturn new Worker(\"/src/feat/worker.ts?worker_file&type=module\", {\n\t\ttype: \"module\",\n\t\tname: options?.name\n\t});\n}\n"
+ },
+ "another page: document": {
+  "request": "GET /nested.html",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/html",
+   "etag": "of the body",
+   "vary": "Origin, Sec-Fetch-Dest"
+  },
+  "body": "<script type=\"module\" src=\"/@vite/client\"></script>\n<h1>Another page</h1>\n<link rel=\"stylesheet\" href=\"/src/feat/only-linked.css\">\n<script type=\"module\" src=\"./src/feat/lazy.ts\"></script>\n"
+ },
+ "another page: /@vite/client": {
+  "request": "GET /@vite/client",
+  "sameAs": "first load: /@vite/client"
+ },
+ "another page: /src/feat/lazy.ts": {
+  "request": "GET /src/feat/lazy.ts",
+  "sameAs": "first load: /src/feat/lazy.ts"
+ },
+ "another page: /src/feat/only-linked.css": {
+  "request": "GET /src/feat/only-linked.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/css",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/feat/only-linked.css"
+ },
+ "another page: /node_modules/vite/dist/client/env.mjs": {
+  "request": "GET /node_modules/vite/dist/client/env.mjs",
+  "sameAs": "first load: /node_modules/vite/dist/client/env.mjs"
+ },
+ "another page, without .html: document": {
+  "request": "GET /nested",
+  "sameAs": "another page: document"
+ },
+ "another page, without .html: /@vite/client": {
+  "request": "GET /@vite/client",
+  "sameAs": "first load: /@vite/client"
+ },
+ "another page, without .html: /src/feat/lazy.ts": {
+  "request": "GET /src/feat/lazy.ts",
+  "sameAs": "first load: /src/feat/lazy.ts"
+ },
+ "another page, without .html: /src/feat/only-linked.css": {
+  "request": "GET /src/feat/only-linked.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/css",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/feat/only-linked.css"
+ },
+ "another page, without .html: /node_modules/vite/dist/client/env.mjs": {
+  "request": "GET /node_modules/vite/dist/client/env.mjs",
+  "sameAs": "first load: /node_modules/vite/dist/client/env.mjs"
+ },
+ "/src/feat/worker.ts?worker_file&type=module": {
+  "request": "GET /src/feat/worker.ts?worker_file&type=module",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "import.meta.env = {\"BASE_URL\": \"/\", \"DEV\": true, \"MODE\": \"development\", \"PROD\": false, \"SSR\": false, \"VITE_EXPANDED\": \"Features!\", \"VITE_ONLY_DEV\": \"1\", \"VITE_TITLE\": \"Features\"};import \"/node_modules/vite/dist/client/env.mjs\"\n;\nimport { greet } from \"/src/feat/lazy.ts\";\nself.onmessage = () => greet(import.meta.env.MODE);\n",
+  "map": {
+   "version": 3,
+   "mappings": ";;AAAA,SAAS,aAAa;AACtB,KAAK,kBAAkB,MAAM,YAAY,IAAI,IAAI",
+   "names": [],
+   "ignoreList": [],
+   "sources": [
+    "worker.ts?worker_file&type=module"
+   ],
+   "sourcesContent": [
+    "= <root>/src/feat/worker.ts"
+   ],
+   "file": "<root>/src/feat/worker.ts"
+  }
+ },
+ "/src/feat/data.json": {
+  "request": "GET /src/feat/data.json",
+  "sameAs": "first load: /src/feat/data.json?import"
+ },
+ "/src/feat/data.json?raw": {
+  "request": "GET /src/feat/data.json?raw",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "export default \"{ \\\"name\\\": \\\"data\\\", \\\"list\\\": [1, 2], \\\"not-an-identifier\\\": null }\\n\""
+ },
+ "/src/feat/a.module.css?direct": {
+  "request": "GET /src/feat/a.module.css?direct",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/css",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "._base_t5ny5_1 { font-weight: bold; }\n._title_1dhl6_1 { color: green; }\n._title_1dhl6_1:hover { background: url(\"data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'%20width='1'%20height='1'/%3e\"); }\n.free { color: blue; }\n"
+ },
+ "a CSS module that a stylesheet link asks for": {
+  "request": "GET /src/feat/a.module.css",
+  "sameAs": "/src/feat/a.module.css?direct"
+ },
+ "a file outside the project that was imported": {
+  "request": "GET /@fs<home>/outside/shared.ts",
+  "sameAs": "first load: /@fs<home>/outside/shared.ts"
+ },
+ "a file outside the project that was not": {
+  "request": "GET /@fs<home>/outside/secret.txt",
+  "status": 403,
+  "headers": {
+   "transfer-encoding": "chunked",
+   "vary": "Origin"
+  },
+  "body": "\n    <body>\n      <h1>403 Restricted</h1>\n      <p>The request id &quot;<home>/outside/secret.txt&quot; is outside of Vite serving allow list.<br/><br/>- <root><br/><br/>Refer to docs https://vite.dev/config/server-options.html#server-fs-allow for configurations and more details.</p>\n      <style>\n        body {\n          padding: 1em 2em;\n        }\n      </style>\n    </body>\n  "
+ },
+ "CSS module edit": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<root>/src/feat/a.module.css",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload src/feat/a.module.css"
+  ]
+ },
+ "edit of a CSS module that another composes": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<root>/src/feat/b.module.css",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload src/feat/b.module.css"
+  ]
+ },
+ "edit of an @import-ed CSS file": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<root>/src/feat/imported.css",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload src/feat/imported.css"
+  ]
+ },
+ "edit of a linked CSS file": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<root>/src/feat/linked.css",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload src/feat/linked.css"
+  ]
+ },
+ "edit of a CSS file that is only linked": {
+  "messages": [
+   {
+    "type": "update",
+    "updates": [
+     {
+      "type": "css-update",
+      "timestamp": "<t1>",
+      "path": "/src/feat/only-linked.css?direct",
+      "acceptedPath": "/src/feat/only-linked.css?direct",
+      "explicitImportRequired": false,
+      "isWithinCircularImport": false
+     }
+    ]
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) hmr update /src/feat/only-linked.css?direct"
+  ]
+ },
+ "that file for the new <link>": {
+  "request": "GET /src/feat/only-linked.css?t=<t2>",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/css",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "= <root>/src/feat/only-linked.css"
+ },
+ "CSS syntax error": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<root>/src/feat/a.module.css",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload src/feat/a.module.css"
+  ]
+ },
+ "the page asks for the broken CSS": {
+  "messages": [
+   {
+    "type": "error",
+    "err": {
+     "message": "[postcss] <root>/src/feat/a.module.css:4:1: Unclosed block",
+     "stack": "<stack>",
+     "id": "<root>/src/feat/a.module.css",
+     "frame": "2  |  .title:hover { background: url(\"./small.svg\"); }\n3  |  :global(.free) { color: blue; }\n4  |  .broken {\n   |  ^",
+     "plugin": "vite:css",
+     "pluginCode": ".title { color: teal; composes: base from \"./b.module.css\"; }\n.title:hover { background: url(\"./small.svg\"); }\n:global(.free) { color: blue; }\n.broken {",
+     "loc": {
+      "file": "<root>/src/feat/a.module.css",
+      "line": 4,
+      "column": 0
+     }
+    }
+   }
+  ],
+  "log": [
+   "<time> [vite] Internal server error: [postcss] <root>/src/feat/a.module.css:4:1: Unclosed block",
+   "  Plugin: vite:css",
+   "  File: <root>/src/feat/a.module.css:4:0",
+   "  2  |  .title:hover { background: url(\"./small.svg\"); }",
+   "  3  |  :global(.free) { color: blue; }",
+   "  4  |  .broken {",
+   "     |  ^"
+  ]
+ },
+ "the broken CSS": {
+  "request": "GET /src/feat/a.module.css",
+  "status": 500,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  },
+  "body": "\n        <!DOCTYPE html>\n        <html lang=\"en\">\n          <head>\n            <meta charset=\"UTF-8\" />\n            <title>Error</title>\n            <script type=\"module\">\n              const error = {\"message\":\"[postcss] <root>/src/feat/a.module.css:4:1: Unclosed block\",\"stack\":\"<stack>\",\"id\":\"<root>/src/feat/a.module.css\",\"frame\":\"2  |  .title:hover { background: url(\\\"./small.svg\\\"); }\\n3  |  :global(.free) { color: blue; }\\n4  |  .broken {\\n   |  ^\",\"plugin\":\"vite:css\",\"pluginCode\":\".title { color: teal; composes: base from \\\"./b.module.css\\\"; }\\n.title:hover { background: url(\\\"./small.svg\\\"); }\\n:global(.free) { color: blue; }\\n.broken {\",\"loc\":{\"file\":\"<root>/src/feat/a.module.css\",\"line\":4,\"column\":0}}\n              try {\n                const { ErrorOverlay } = await import(\"/@vite/client\")\n                document.body.appendChild(new ErrorOverlay(error))\n              } catch {\n                const h = (tag, text) => {\n                  const el = document.createElement(tag)\n                  el.textContent = text\n                  return el\n                }\n                document.body.appendChild(h('h1', 'Internal Server Error'))\n                document.body.appendChild(h('h2', error.message))\n                document.body.appendChild(h('pre', error.stack))\n                document.body.appendChild(h('p', '(Error overlay failed to load)'))\n              }\n            </script>\n          </head>\n          <body>\n          </body>\n        </html>\n      "
+ },
+ "the CSS is fixed": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<root>/src/feat/a.module.css",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload src/feat/a.module.css"
+  ]
+ },
+ "the fixed CSS": {
+  "request": "GET /src/feat/a.module.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/src/feat/a.module.css\");import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\"\nconst __vite__id = \"<root>/src/feat/a.module.css\"\nconst __vite__css = \"._base_1792a_1 { font-weight: normal; }\\n._title_hryun_1 { color: teal; }\\n._title_hryun_1:hover { background: url(\\\"data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'%20width='1'%20height='1'/%3e\\\"); }\\n.free { color: blue; }\\n\"\n__vite__updateStyle(__vite__id, __vite__css)\nexport const title = \"_title_hryun_1 _base_1792a_1\";\nexport default {\n\ttitle: title\n};\n\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
+ },
+ "JSON edit": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<root>/src/feat/data.json",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload src/feat/data.json"
+  ]
+ },
+ "asset edit": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<root>/src/feat/small.svg",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload src/feat/small.svg"
+  ]
+ },
+ "edit of a lazily imported module": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<root>/src/feat/lazy.ts",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload src/feat/lazy.ts"
+  ]
+ },
+ "new file that a glob matches": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<root>/src/feat/pages/three.ts",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload src/feat/pages/three.ts"
+  ]
+ },
+ "the module with the glob after it": {
+  "request": "GET /src/features.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin"
+  },
+  "body": "import.meta.env = {\"BASE_URL\": \"/\", \"DEV\": true, \"MODE\": \"development\", \"PROD\": false, \"SSR\": false, \"VITE_EXPANDED\": \"Features!\", \"VITE_ONLY_DEV\": \"1\", \"VITE_TITLE\": \"Features\"};import { page as __vite_glob_1_0 } from \"/src/feat/pages/one.ts\";import { page as __vite_glob_1_1 } from \"/src/feat/pages/three.ts\";import { page as __vite_glob_1_2 } from \"/src/feat/pages/two.ts\";import __variableDynamicImportRuntimeHelper from \"/@id/__x00__vite/dynamic-import-helper.js\";import styles, { title } from \"/src/feat/a.module.css?t=<t3>\";\nimport data, { name } from \"/src/feat/data.json?import&t=<t4>\";\nimport dataUrl from \"/src/feat/data.json?import&t=<t4>&url\";\nimport text from \"/src/feat/small.svg?import&t=<t3>&raw\";\nimport url from \"/src/feat/small.svg?import&t=<t3>&url\";\nimport inlined from \"/src/feat/small.svg?import&t=<t3>&inline\";\nimport css from \"/src/feat/linked.css?t=<t3>&inline\";\nimport cssUrl from \"/src/feat/linked.css?t=<t5>&url\";\nimport icon from \"/favicon.svg?import\";\nimport index from \"/src/feat/dir/index.ts\";\nimport { shared } from \"/@fs<home>/outside/shared.ts\";\nimport Named from \"/src/feat/worker.ts?worker\";\nconst env = import.meta.env.VITE_TITLE;\nconst all = import.meta.env;\nconst pages = /* #__PURE__ */ Object.assign({\"./feat/pages/one.ts\": () => import(\"/src/feat/pages/one.ts\"),\"./feat/pages/three.ts\": () => import(\"/src/feat/pages/three.ts\"),\"./feat/pages/two.ts\": () => import(\"/src/feat/pages/two.ts\")});\nconst eager = /* #__PURE__ */ Object.assign({\"./feat/pages/one.ts\": __vite_glob_1_0,\"./feat/pages/three.ts\": __vite_glob_1_1,\"./feat/pages/two.ts\": __vite_glob_1_2\n\n\n});\nconst image = new URL(\"data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'%20width='2'%20height='1'/%3e\", '' + import.meta.url).href;\nconst worker = new Worker(new URL(/* @vite-ignore */ \"/src/feat/worker.ts?worker_file&type=module\", '' + import.meta.url), { type: \"module\" });\nconst lazy = () => import(\"/src/feat/lazy.ts?t=<t6>\");\nconst some = (which) => __variableDynamicImportRuntimeHelper((/* #__PURE__ */ Object.assign({\"./feat/pages/one.ts\": () => import(\"/src/feat/pages/one.ts\"),\"./feat/pages/three.ts\": () => import(\"/src/feat/pages/three.ts\"),\"./feat/pages/two.ts\": () => import(\"/src/feat/pages/two.ts\")})), `./feat/pages/${which}.ts`, 4);\nconst value = { a: 1 };\nconsole.log(styles, title, data, name, dataUrl, text, url, inlined, css, cssUrl, icon, index, shared, Named, 0, env, all, pages, eager, image, worker, lazy, some, value);\n",
+  "map": {
+   "mappings": "AAAA,OAAO,UAAU,aAAa;AAC9B,OAAO,QAAQ,YAAY;AAC3B,OAAO,aAAa;AACpB,OAAO,UAAU;AACjB,OAAO,SAAS;AAChB,OAAO,aAAa;AACpB,OAAO,SAAS;AAChB,OAAO,YAAY;AACnB,OAAO,UAAU;AACjB,OAAO,WAAW;AAClB,SAAS,cAAc;AACvB,OAAO,WAAW;AAIlB,MAAM,MAAM,YAAY,IAAI;AAC5B,MAAM,MAAM,YAAY;AACxB,MAAM,QAAQ,YAAY,KAAK,mBAAmB;AAClD,MAAM,QAAQ,YAAY,KAAK,qBAAqB;CAAE,OAAO;CAAM,QAAQ;AAAO,CAAC;AACnF,MAAM,QAAQ,IAAI,IAAI,oBAAoB,YAAY,GAAG,CAAC,CAAC;AAC3D,MAAM,SAAS,IAAI,OAAO,IAAI,IAAI,oBAAoB,YAAY,GAAG,GAAG,EAAE,MAAM,SAAS,CAAC;AAC1F,MAAM,aAAa,OAAO;AAC1B,MAAM,QAAQ,UAAkB,OAAO,gBAAgB,MAAM;AAC7D,MAAM,QAAQ,EAAE,GAAG,EAAE;AAErB,QAAQ,IAAI,QAAQ,OAAO,MAAM,MAAM,SAAS,MAAM,KAAK,SAAS,KAAK,QAAQ,MAAM,OAAO,QAAQ,UAAkB,KAAK,KAAK,OAAO,OAAO,OAAO,QAAQ,MAAM,MAAM,KAAK",
+   "names": [],
+   "sources": [
+    "features.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/features.ts"
+   ]
+  }
+ },
+ "that file deleted": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<root>/src/feat/pages/three.ts",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload src/feat/pages/three.ts"
+  ]
+ },
+ "edit of a file outside the project": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "triggeredBy": "<home>/outside/shared.ts",
+    "path": "*"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload <home>/outside/shared.ts"
+  ]
+ },
+ "edit of a page that is not open": {
+  "messages": [
+   {
+    "type": "full-reload",
+    "path": "/nested.html"
+   }
+  ],
+  "log": [
+   "<time> [vite] (client) page reload nested.html"
+  ]
+ }
+}
