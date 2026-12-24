@@ -74,6 +74,7 @@ pub struct Config {
     tsconfig_paths: bool = false
     fs_strict: bool
     fs_allow: Vec<str>
+    fs_deny: Vec<str> = [".env", ".env.*", "*.{crt,pem,key,p12,pfx,cer,der}", ".npmrc", ".yarnrc.yml", "**/.git/**"]
     inline_limit: u64
     /// The package of Vite, and in it the client for the page.
     package: str
@@ -123,7 +124,7 @@ pub fn Config.to_json(c: Config) -> str {
     out.push("\"port\":${c.port},\"inlineLimit\":${c.inline_limit},")
     out.push("\"host\":${match c.host { .Default => "null", .All => "true", .Off => "false", .Name(n) => text.quote(n) }},")
     out.push("\"logLevel\":${match c.log_level { .Silent => "\"silent\"", .Error => "\"error\"", .Warn => "\"warn\"", .Info => "\"info\"" }},")
-    for (name, list) in [("envPrefix", c.env_prefixes.clone()), ("allowedHosts", c.allowed_hosts.clone()), ("fsAllow", c.fs_allow.clone()), ("input", c.input.clone()), ("optimizeInclude", c.optimize_include.clone()), ("optimizeExclude", c.optimize_exclude.clone())] {
+    for (name, list) in [("envPrefix", c.env_prefixes.clone()), ("allowedHosts", c.allowed_hosts.clone()), ("fsAllow", c.fs_allow.clone()), ("fsDeny", c.fs_deny.clone()), ("input", c.input.clone()), ("optimizeInclude", c.optimize_include.clone()), ("optimizeExclude", c.optimize_exclude.clone())] {
         out.push("${text.quote(name)}:[")
         for i in 0..list.len() { if i > 0 { out.push(",") }; out.push(text.quote(list[i])) }
         out.push("],")
@@ -919,16 +920,41 @@ priv fn File.server(f: File, given: Val, cli: Cli, mut c: Config) fails { Declin
             "fs" => {
                 let .Object { keys: k, values: w } = v else { fail f.no("`server.fs`") }
                 for j in 0..k.len() {
+                    if w[j] == Val.Undefined { continue }
                     if k[j] == "strict" { c.fs_strict = f.flag("server.fs.strict", w[j])?; continue }
-                    if k[j] != "allow" { fail f.no("`server.fs.${k[j]}`") }
-                    let .List(list) = w[j] else { fail f.no("`server.fs.allow`") }
-                    if list.is_empty() { fail f.no("`server.fs.allow`") }
-                    for one in list { c.fs_allow.push(f.text("server.fs.allow", one)?) }
+                    if k[j] == "allow" {
+                        let .List(list) = w[j] else { fail f.no("`server.fs.allow`") }
+                        if list.is_empty() { fail f.no("`server.fs.allow`") }
+                        for one in list { c.fs_allow.push(f.text("server.fs.allow", one)?) }
+                        continue
+                    }
+                    if k[j] == "deny" {
+                        let .List(list) = w[j] else { fail f.no("`server.fs.deny`") }
+                        let patterns: Vec<str> = []
+                        for one in list {
+                            let pat = f.text("server.fs.deny", one)?
+                            if !is_supported_deny_glob(pat) { fail f.no("`server.fs.deny`") }
+                            patterns.push(move pat)
+                        }
+                        c.fs_deny = move patterns
+                        continue
+                    }
+                    fail f.no("`server.fs.${k[j]}`")
                 }
             }
             _ => fail f.no("`server.$key`")
         }
     }
+}
+
+/// Validates that a `server.fs.deny` glob pattern uses constructs supported by `js.glob_match`
+/// (rejecting empty strings, leading negation `!`, and extglob operators `@(`, `!(`, `+(`, `*(`, `?(`).
+pub fn is_supported_deny_glob(pattern: str) -> bool {
+    if pattern.is_empty() || pattern.starts_with("!") { return false }
+    for op in ["@(", "!(", "+(", "*(", "?("] {
+        if pattern.contains(op) { return false }
+    }
+    true
 }
 
 priv enum ParsedTarget {

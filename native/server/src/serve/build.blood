@@ -49,19 +49,19 @@ pub fn may_load(site: state.Site, path: str) -> bool needs { state.State } {
     let c = site.config
     if !c.fs_strict { return true }
     if path.contains(":") { return false }
-    if is_denied(if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }) { return false }
+    if is_denied(c, if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }) { return false }
     if in_fs_allow(c, path) { return true }
     state.State.is_allowed(path)
 }
 
-/// `server.fs.deny`: `.env`, `.env.*`, `*.{crt,pem,key,p12,pfx,cer,der}`, `.npmrc`, `.yarnrc.yml` and
-/// `**/.git/**`, whatever the case of the letters is.
-priv fn is_denied(path: str) -> bool {
-    let p = text.lower(path)
-    if p.contains("/.git/") { return true }
-    let name = url.base_name(p).to_owned()
-    if name == ".env" || name.starts_with(".env.") || name == ".npmrc" || name == ".yarnrc.yml" { return true }
-    for end in [".crt", ".pem", ".key", ".p12", ".pfx", ".cer", ".der"] { if name.ends_with(end) { return true } }
+/// `server.fs.deny`: matches `path` against `c.fs_deny` using Vite's `picomatch` semantics
+/// (`pattern.includes('/') ? pattern : '**/' + pattern`, `nocase: true`, `dot: true`).
+pub fn is_denied(c: conf.Config, path: str) -> bool {
+    let opts = js.GlobMatchOptions { dot: true, case_sensitive: false }
+    for raw in c.fs_deny {
+        let pat = if raw.contains("/") { raw.clone() } else { "**/$raw" }
+        if js.glob_match(pat, path, opts) { return true }
+    }
     false
 }
 
@@ -255,12 +255,12 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     if for_page && !id.starts_with("\0") { check_id(site, id)? }
     let file = url.clean(id).to_owned()
     let files: Vec<graph.Stamp> = []
-    if file.ends_with(".wasm") { fail state.Unsupported { why: "a .wasm file" } }
 
     let source: str = ""
     let mapped = graph.Mapped.Missing
     let is_code = true
     let is_dep = deps.is_file(site.config, file)
+    let is_wasm_mod = false
     if is_dep {
         let d = dependency(id, file, waited)?
         source = d.code
@@ -271,6 +271,9 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         source = react.preamble()
     } else if id == js.DYNAMIC_IMPORT_HELPER_ID {
         source = js.DYNAMIC_IMPORT_HELPER_CODE
+    } else if id == js.WASM_HELPER_ID {
+        source = js.WASM_HELPER_CODE
+        mapped = .Empty
     } else if js.oxc_helper_code(id) is .Some(helper_code) {
         source = helper_code
         mapped = .Empty
@@ -291,10 +294,28 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         source = js.worker_module(site, id)
         mapped = .Empty
         is_code = false
-    } else if url.has_word(id, "url") || url.is_asset(file) {
+    } else if url.has_word(id, "url") || (file.ends_with(".wasm") && url.has_word(id, "inline") && !url.has_word(id, "init") && !url.has_word(id, "source") && !url.has(id, "vite-wasm-instance")) || url.is_asset(file) {
         let l = load(file_of(site, id)) ?? { fail not_there(site, asked, id) }
         source = "export default ${text.quote(url.encode_path(asset(site, id, move l, mut files)))}"
         is_code = false
+    } else if file.ends_with(".wasm") {
+        let is_pub = resolve.is_public(site, file)
+        let disk = if is_pub { "${site.config.public_dir}$file" } else { file.clone() }
+        if !is_pub && !may_load(site, disk) { fail not_there(site, asked, id) }
+        let l = load(disk) ?? { fail not_there(site, asked, id) }
+        files.push(l.stamp)
+        let wasm_url = if url.has_word(id, "inline") {
+            data_url(file, l.bytes)
+        } else {
+            let root = site.config.root
+            let mod_url = if is_pub { file.clone() } else if file.starts_with("$root/") { file[root.len()..].clone() } else { "/@fs$file" }
+            url.encode_path(resolve.browser_url(site.config, mod_url))
+        }
+        source = js.wasm_module(id, file, l.bytes, text.quote(wasm_url)) catch {
+            js.WasmError { message } => fail js.broken("vite:wasm-helper", "Failed to parse WASM file \"$file\": $message", id, "", .None)
+        }
+        mapped = .Empty
+        is_wasm_mod = true
     } else {
         if !may_load(site, file) { fail not_there(site, asked, id) }
         let l = load(file) ?? { fail not_there(site, asked, id) }
@@ -309,16 +330,34 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         let _ = state.State.link(id, [], [], [], false, js.now())
         return Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: .Empty, is_css: false, files }, warm: [] }
     }
-    if is_code && !is_dep {
+    let has_input_map = false
+    if is_code && !is_dep && !is_wasm_mod {
         if file.ends_with(".json5") { fail state.Unsupported { why: "a JSON file (${url.base_name(file)})" } }
         if file.ends_with(".cts") || file.ends_with(".cjs") { fail state.Unsupported { why: "a ${url.extension(file)} file" } }
-        if source.contains("sourceMappingURL=") && !url.is_in(site.config.client(), file) { fail state.Unsupported { why: "a source map in ${url.base_name(file)}" } }
+        if source.contains("sourceMappingURL=") && !url.is_in(site.config.client(), file) {
+            let extracted = try { maps.extract(source, file)? }
+            match move extracted {
+                .Ok(.Some(e)) => {
+                    source = e.code
+                    mapped = .Json(e.map)
+                    has_input_map = true
+                    if e.map_file is .Some(mf) && stamp_of(mf) is .Some(st) { files.push(st) }
+                }
+                .Ok(.None) => ()
+                .Err(maps.MapError { message, .. }) => {
+                    site.term.warn("${site.term.stamp(.Warn)} ${site.term.dim("(client)")} ${site.term.yellow("Failed to load source map for $file.\n$message")}")
+                }
+            }
+        }
     }
     let original = source.clone()
+    if is_code && !is_dep && !is_wasm_mod {
+        if js.transform_wasm_source_phase(source) is .Some(next) { source = next }
+    }
     let is_worker = js.is_worker(id)
     // Its name is enough: oxc also gets what `?raw` made of a `.ts` file.
     // Skip oxc for `?worker` / `?sharedworker` wrapper modules and virtual oxc runtime helpers.
-    let lang: Option<tools.Lang> = if js.is_worker_wrapper(id) || js.is_oxc_helper(id) { .None } else { language(site.config, id) }
+    let lang: Option<tools.Lang> = if js.is_worker_wrapper(id) || js.is_oxc_helper(id) || id == js.WASM_HELPER_ID || is_wasm_mod { .None } else { language(site.config, id) }
     let got: Option<tools.Module> = .None
     let react_wrap: Option<bool> = .None
     if lang is .Some(l) {
@@ -329,8 +368,13 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         }
         for f in m.tsconfig_files { if stamp_of(f) is .Some(s) { files.push(s) } }
         source = m.code.clone()
-        // A map in front of it that has nothing leaves nothing.
-        if !(mapped is .Empty) { mapped = .Json(m.map.clone()) }
+        // A map in front of it that has nothing leaves nothing; otherwise combine with any extracted input map.
+        if !(mapped is .Empty) {
+            mapped = match mapped {
+                .Json(before) => .Json(maps.combine(m.map, before) catch { std.json.Bad { .. } => m.map.clone() })
+                _ => .Json(m.map.clone())
+            }
+        }
         if m.problems.len() > 0 { warn_oxc(site, id, m.problems) }
         got = .Some(move m)
         if !is_worker && react.is_for(site.config, id) && react.has_jsx(id, source) { react_wrap = react.needs_wrap(source) }
@@ -411,7 +455,7 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         warm = done.warm
         links = done.links
     }
-    if code == original && !url.is_html_proxy(id) && !is_dep { mapped = if mapped is .Empty { .Empty } else { .Missing } }
+    if code == original && !url.is_html_proxy(id) && !is_dep && !has_input_map { mapped = if mapped is .Empty { .Empty } else { .Missing } }
     if mapped is .Json(m) { mapped = final_map(m, file) }
     let map_comment = if mapped is .Json(m) { maps.comment(m) } else { "" }
     Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: mapped, map_comment, is_css: false, files, links }, warm }

@@ -233,3 +233,577 @@ pub fn trace(map: str, line: u64, column: u64) -> Option<Origin> {
     }
     best
 }
+
+/// An input source map extracted from a trailing `//# sourceMappingURL=` or `/*# sourceMappingURL=... */` comment.
+pub struct Extracted {
+    code: str
+    map: str
+    /// Absolute path of the external `.map` file when loaded from disk, or `.None` for inline data URLs.
+    map_file: Option<str>
+}
+
+pub struct MapError {
+    message: str
+    /// True when a `node_modules` file pointed outside its own package root.
+    outside_pkg: bool = false
+}
+
+/// Returns the package root directory for a file inside `node_modules/` (e.g. `.../node_modules/@scope/pkg`),
+/// or `.None` if `file` is not inside `node_modules/`.
+pub fn node_modules_package_root(file: str) -> Option<str> {
+    let norm = url.normalize(file)
+    let .Some(idx) = text.rfind(norm, "/node_modules/") else { return .None }
+    let pkg_start = idx + 14
+    let rest: view str = norm[pkg_start..]
+    let .Some(first_slash) = text.find(rest, "/") else { return .Some(norm) }
+    if rest.starts_with("@") {
+        if text.find(rest, "/", first_slash + 1) is .Some(second_slash) {
+            return .Some(norm[0..pkg_start + second_slash].clone())
+        }
+        return .Some(norm)
+    }
+    .Some(norm[0..pkg_start + first_slash].clone())
+}
+
+@derive(Copy)
+priv struct CommentMatch {
+    /// Byte offset of the comment start (`//` or `/*`) in `source`.
+    start: u64
+    /// Byte offset of the end of the matched comment (before `\r`/`\n` or EOF).
+    end: u64
+    /// Byte offset of the URL payload start.
+    url_start: u64
+    /// Byte offset of the URL payload end.
+    url_end: u64
+    /// True if the comment begins with only horizontal whitespace on its line.
+    line_leading: bool
+}
+
+/// Scans `line` (without trailing `\r`/`\n`) for a trailing `//# sourceMappingURL=...` or `/*# sourceMappingURL=... */`
+/// comment outside string/template literals.
+priv fn find_comment_on_line(source: str, line_start: u64, line_end: u64) -> Option<CommentMatch> {
+    if !source[line_start..line_end].contains("sourceMappingURL=") { return .None }
+    let i = line_start
+    let leading_ws = true
+    let in_str: u8 = 0
+    let found: Option<CommentMatch> = .None
+    while i < line_end {
+        let b = source.byte(i)
+        if in_str != 0 {
+            if b == '\\' && i + 1 < line_end { i += 2; continue }
+            if b == in_str { in_str = 0 }
+            i += 1
+            continue
+        }
+        if b == '\'' || b == '"' || b == '`' {
+            in_str = b
+            leading_ws = false
+            i += 1
+            continue
+        }
+        if b == '/' && i + 1 < line_end {
+            let next = source.byte(i + 1)
+            // Line comment `//[#@][ \t]+sourceMappingURL=<url>[ \t]*$`
+            if next == '/' {
+                if i + 2 < line_end && (source.byte(i + 2) == '#' || source.byte(i + 2) == '@') {
+                    let j = i + 3
+                    let ws_start = j
+                    while j < line_end && (source.byte(j) == ' ' || source.byte(j) == '\t') { j += 1 }
+                    if j > ws_start && source[j..line_end].starts_with("sourceMappingURL=") {
+                        let u_start = j + 17
+                        let u_end = line_end
+                        while u_end > u_start && (source.byte(u_end - 1) == ' ' || source.byte(u_end - 1) == '\t') { u_end -= 1 }
+                        let valid = u_end > u_start
+                        if valid {
+                            let is_data = source[u_start..u_end].starts_with("data:")
+                            if !is_data {
+                                for k in u_start..u_end {
+                                    let c = source.byte(k)
+                                    if c == ' ' || c == '\t' || c == '\'' || c == '"' || c == '`' { valid = false; break }
+                                }
+                            }
+                        }
+                        if valid {
+                            return .Some(CommentMatch { start: i, end: line_end, url_start: u_start, url_end: u_end, line_leading: leading_ws })
+                        }
+                    }
+                }
+                return found
+            }
+            // Block comment `/*[#@][ \t]+sourceMappingURL=<url>[ \t]*\*/[ \t]*$`
+            if next == '*' {
+                let close = text.find(source[0..line_end], "*/", i + 2) ?? { return found }
+                if i + 2 < close && (source.byte(i + 2) == '#' || source.byte(i + 2) == '@') {
+                    let j = i + 3
+                    let ws_start = j
+                    while j < close && (source.byte(j) == ' ' || source.byte(j) == '\t') { j += 1 }
+                    if j > ws_start && source[j..close].starts_with("sourceMappingURL=") {
+                        let tail_ws = for k in close + 2..line_end {
+                            if source.byte(k) != ' ' && source.byte(k) != '\t' { break false }
+                        } else { true }
+                        if tail_ws {
+                            let u_start = j + 17
+                            let u_end = close
+                            while u_end > u_start && (source.byte(u_end - 1) == ' ' || source.byte(u_end - 1) == '\t') { u_end -= 1 }
+                            if u_end > u_start && !source[u_start..u_end].contains("*") {
+                                found = .Some(CommentMatch { start: i, end: line_end, url_start: u_start, url_end: u_end, line_leading: leading_ws })
+                            }
+                        }
+                    }
+                }
+                i = close + 2
+                leading_ws = false
+                continue
+            }
+        }
+        if b != ' ' && b != '\t' { leading_ws = false }
+        i += 1
+    }
+    found
+}
+
+/// Strips whitespace bytes from a base64 payload before decoding.
+priv fn strip_ws_bytes(s: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != ' ' && b != '\t' && b != '\r' && b != '\n' { out.push_byte(b) }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Decodes a `data:` sourceMappingURL into its JSON text.
+priv fn decode_data_map(url_str: str) -> str fails { MapError } {
+    let .Some(comma) = text.find(url_str, ",") else {
+        fail MapError { message: "invalid inline sourceMappingURL data URI" }
+    }
+    let meta = text.lower(url_str[5..comma])
+    let payload: str = url_str[comma + 1..].clone()
+    let is_base64 = meta == "base64" || meta.ends_with(";base64")
+    let mime_part: str = if meta.ends_with(";base64") { meta[0..meta.len() - 7].clone() } else if meta == "base64" { "" } else { meta.clone() }
+    // Allow empty media type, `application/json`, or `text/json` (with optional `;charset=...`).
+    if !mime_part.is_empty() {
+        let base_mime: view str = if text.find(mime_part, ";") is .Some(sc) { mime_part[0..sc] } else { mime_part[0..] }
+        if base_mime != "application/json" && base_mime != "text/json" {
+            fail MapError { message: "unsupported sourceMappingURL media type `$base_mime`" }
+        }
+    }
+    if is_base64 {
+        let clean = strip_ws_bytes(payload)
+        let decoded = std.enc.base64_decode_vec(clean.view_of(), .Standard) catch {
+            std.Malformed { .. } => fail MapError { message: "invalid base64 in inline sourceMappingURL" }
+        }
+        return std.text.from_utf8(decoded) catch {
+            std.Malformed { .. } => fail MapError { message: "invalid UTF-8 in inline sourceMappingURL" }
+        }
+    }
+    url.decode_component(payload) catch {
+        url.Bad { .. } => fail MapError { message: "invalid URI encoding in inline sourceMappingURL" }
+    }
+}
+
+priv fn is_virtual_source(s: str) -> bool {
+    s.contains("\0") || s.starts_with("dep:") || s.starts_with("browser-external:") || s.starts_with("virtual:")
+}
+
+/// Populates missing `sourcesContent` entries in a v3 source map from disk, matching Vite's `injectSourcesContent`.
+pub fn inject_sources_content(map: str, file: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(map))
+    let names: Vec<str> = []
+    let values: Vec<str> = []
+    let sources: Vec<str> = []
+    let existing_content: Vec<Option<str>> = []
+    let has_content_field = false
+    let source_root: str = ""
+    let mappings: str = ""
+    while c.next_field()? is .Some(f) {
+        let key = std.text.from_utf8_lossy(f.key_raw)
+        if key == "sources" {
+            let list = f.value
+            let raw_out = std.bytes.Bytes.new()
+            raw_out.push_byte('[')
+            let n: u64 = 0
+            while list.next_elem()? is .Some(e) {
+                if n > 0 { raw_out.push_byte(',') }
+                if e.kind()? == .Null {
+                    sources.push("")
+                    raw_out.push_str("null")
+                } else {
+                    let s = e.as_str()?
+                    sources.push(s.clone())
+                    text.push_quoted(mut raw_out, s)
+                }
+                n += 1
+            }
+            raw_out.push_byte(']')
+            names.push(key)
+            values.push(text.of(move raw_out))
+        } else if key == "sourcesContent" {
+            has_content_field = true
+            let list = f.value
+            let raw_out = std.bytes.Bytes.new()
+            raw_out.push_byte('[')
+            let n: u64 = 0
+            while list.next_elem()? is .Some(e) {
+                if n > 0 { raw_out.push_byte(',') }
+                if e.kind()? == .Null {
+                    existing_content.push(.None)
+                    raw_out.push_str("null")
+                } else {
+                    let raw = std.text.from_utf8_lossy(e.raw()?)
+                    existing_content.push(.Some(raw.clone()))
+                    raw_out.push_str(raw)
+                }
+                n += 1
+            }
+            raw_out.push_byte(']')
+            names.push(key)
+            values.push(text.of(move raw_out))
+        } else if key == "sourceRoot" {
+            if f.value.kind()? == .Str {
+                source_root = f.value.as_str()?
+                names.push(key)
+                values.push(text.quote(source_root))
+            } else {
+                names.push(key)
+                values.push(std.text.from_utf8_lossy(f.value.raw()?))
+            }
+        } else if key == "mappings" {
+            if f.value.kind()? == .Str {
+                mappings = f.value.as_str()?
+                names.push(key)
+                values.push(text.quote(mappings))
+            } else {
+                names.push(key)
+                values.push(std.text.from_utf8_lossy(f.value.raw()?))
+            }
+        } else {
+            names.push(key)
+            values.push(std.text.from_utf8_lossy(f.value.raw()?))
+        }
+    }
+    if mappings.is_empty() || sources.is_empty() || (!source_root.is_empty() && url.is_external(source_root)) {
+        return map.clone()
+    }
+    let needs_load = for i in 0..sources.len() {
+        let has_it = i < existing_content.len() && existing_content[i].is_some()
+        if !has_it && !sources[i].is_empty() && !url.is_external(sources[i]) && !is_virtual_source(sources[i]) {
+            break true
+        }
+    } else { false }
+    if !needs_load { return map.clone() }
+
+    let dir: str = url.dir(file).to_owned()
+    let base_dir: str = if source_root.is_empty() { dir.clone() } else { conf.resolve_path(dir, source_root) }
+    let real_root: str = (try std.sys.Fs.resolve(base_dir)).ok() ?? base_dir
+    let pkg_root = node_modules_package_root(file)
+    let sc_out = std.bytes.Bytes.with_capacity(256)
+    sc_out.push_byte('[')
+    for i in 0..sources.len() {
+        if i > 0 { sc_out.push_byte(',') }
+        if i < existing_content.len() && existing_content[i] is .Some(raw) {
+            sc_out.push_str(raw)
+            continue
+        }
+        let sp = sources[i]
+        if sp.is_empty() || url.is_external(sp) || is_virtual_source(sp) {
+            sc_out.push_str("null")
+            continue
+        }
+        let decoded = (try url.decode(sp)).ok() ?? sp.clone()
+        let resolved = conf.resolve_path(real_root, url.clean(decoded).to_owned())
+        if pkg_root is .Some(pr) && !url.is_in(pr, resolved) {
+            sc_out.push_str("null")
+            continue
+        }
+        if (try std.sys.Fs.read_text(resolved)).ok() is .Some(content) {
+            text.push_quoted(mut sc_out, content)
+        } else {
+            sc_out.push_str("null")
+        }
+    }
+    sc_out.push_byte(']')
+    let sc_json = text.of(move sc_out)
+    if has_content_field {
+        for i in 0..names.len() { if names[i] == "sourcesContent" { values[i] = sc_json.clone() } }
+    } else {
+        names.push("sourcesContent")
+        values.push(sc_json)
+    }
+    let out = std.bytes.Bytes.with_capacity(map.len() + 64)
+    out.push_byte('{')
+    for i in 0..names.len() { push_field(mut out, names[i], values[i]) }
+    out.push_byte('}')
+    text.of(move out)
+}
+
+/// Extracts an inline or external `.map` input source map from `source`, stripping the
+/// `sourceMappingURL=` comment(s) while preserving line numbers. Mirrors Vite's `extractSourcemapFromFile`.
+pub fn extract(source: str, file: str) -> Option<Extracted> needs { std.sys.Fs } fails { MapError } {
+    if !source.contains("sourceMappingURL=") { return .None }
+    let matches: Vec<CommentMatch> = []
+    let pos: u64 = 0
+    let n = source.len()
+    while pos <= n {
+        let nl = text.find(source, "\n", pos) ?? n
+        let line_end = if nl > pos && source.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+        if find_comment_on_line(source, pos, line_end) is .Some(m) {
+            matches.push(m)
+        }
+        if nl >= n { break }
+        pos = nl + 1
+    }
+    if matches.is_empty() { return .None }
+
+    // Prefer the last inline data URL comment (with line-leading whitespace, like `convert-source-map.fromSource`),
+    // otherwise fall back to the last external map file comment.
+    let chosen: Option<CommentMatch> = .None
+    let is_inline = false
+    let idx = matches.len()
+    while idx > 0 {
+        idx -= 1
+        let m = matches[idx]
+        if m.line_leading && source[m.url_start..m.url_end].starts_with("data:") {
+            chosen = .Some(m)
+            is_inline = true
+            break
+        }
+    }
+    if chosen.is_none() {
+        let j = matches.len()
+        while j > 0 {
+            j -= 1
+            let m = matches[j]
+            if !source[m.url_start..m.url_end].starts_with("data:") {
+                chosen = .Some(m)
+                break
+            }
+        }
+    }
+    let .Some(target) = chosen else { return .None }
+    let url_str: str = source[target.url_start..target.url_end].clone()
+
+    let raw_map: str = ""
+    let map_file: Option<str> = .None
+    if is_inline {
+        raw_map = decode_data_map(url_str)?
+    } else {
+        let resolved = conf.resolve_path(url.dir(file).to_owned(), url_str)
+        if node_modules_package_root(file) is .Some(pkg_root) {
+            if !url.is_in(pkg_root, resolved) {
+                fail MapError { message: "Sourcemap in \"$file\" references a map file outside its package: \"$url_str\"", outside_pkg: true }
+            }
+        }
+        raw_map = std.sys.Fs.read_text(resolved) catch {
+            _ => fail MapError { message: "An error occurred while trying to read the map file at $resolved" }
+        }
+        map_file = .Some(resolved)
+    }
+
+    let parsed = std.json.Value.parse(raw_map) catch {
+        std.json.Bad { .. } => fail MapError { message: "invalid JSON in source map for $file" }
+    }
+    if !(parsed is .Object { .. }) {
+        fail MapError { message: "source map for $file is not a JSON object" }
+    }
+
+    let enriched = inject_sources_content(raw_map, file) catch { std.json.Bad { .. } => raw_map }
+
+    // Strip all matched sourceMappingURL comment spans (preserving newlines, like Vite's `blankReplacer`).
+    let stripped = std.bytes.Bytes.with_capacity(source.len())
+    let cursor: u64 = 0
+    for m in matches {
+        if m.start < cursor { continue }
+        stripped.push_str(source[cursor..m.start])
+        cursor = m.end
+    }
+    stripped.push_str(source[cursor..])
+    .Some(Extracted { code: text.of(move stripped), map: enriched, map_file })
+}
+
+@derive(Copy)
+priv struct Segment {
+    gen_col: i64
+    has_source: bool
+    src: i64
+    orig_line: i64
+    orig_col: i64
+    has_name: bool
+    name: i64
+}
+
+/// Decodes a v3 VLQ `mappings` string into per-line sorted segment lists.
+priv fn decode_mappings(code: str) -> Vec<Vec<Segment>> {
+    let lines: Vec<Vec<Segment>> = [[]]
+    let col: i64 = 0
+    let src: i64 = 0
+    let orig_line: i64 = 0
+    let orig_col: i64 = 0
+    let name: i64 = 0
+    let i: u64 = 0
+    let n = code.len()
+    while i < n {
+        let b = code.byte(i)
+        if b == ';' {
+            lines.push([])
+            col = 0
+            i += 1
+            continue
+        }
+        if b == ',' { i += 1; continue }
+        let fields: Vec<i64> = []
+        while i < n && code.byte(i) != ',' && code.byte(i) != ';' {
+            let v: i64 = 0
+            let shift: i64 = 1
+            loop {
+                let d = digit(code.byte(i))
+                i += 1
+                v += (d % 32) * shift
+                shift *= 32
+                if d < 32 || i >= n || shift > 1099511627776 { break }
+            }
+            fields.push(if v % 2 == 1 { -(v / 2) } else { v / 2 })
+        }
+        if fields.is_empty() { continue }
+        col += fields[0]
+        let cur = lines.len() - 1
+        if fields.len() >= 4 {
+            src += fields[1]
+            orig_line += fields[2]
+            orig_col += fields[3]
+            let has_name = fields.len() >= 5
+            if has_name { name += fields[4] }
+            lines[cur].push(Segment { gen_col: col, has_source: true, src, orig_line, orig_col, has_name, name })
+        } else {
+            lines[cur].push(Segment { gen_col: col, has_source: false, src: 0, orig_line: 0, orig_col: 0, has_name: false, name: 0 })
+        }
+    }
+    lines
+}
+
+/// Binary search for the greatest lower bound (`seg.gen_col <= target_col`) on a decoded mapping line.
+priv fn lookup_segment(line: Vec<Segment>, target_col: i64) -> Option<Segment> {
+    if line.is_empty() { return .None }
+    let lo: u64 = 0
+    let hi: u64 = line.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if line[mid].gen_col <= target_col { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return .None }
+    let seg = line[lo - 1]
+    if !seg.has_source || seg.src < 0 || seg.orig_line < 0 || seg.orig_col < 0 { return .None }
+    .Some(seg)
+}
+
+/// Chains two v3 source maps: `outer` (generated -> intermediate) over `inner` (intermediate -> original).
+/// Mirrors `@ampproject/remapping` / Vite's `combineSourcemaps` for input source maps.
+pub fn combine(outer: str, inner: str) -> str fails { std.json.Bad } {
+    let oc = std.json.Cursor.new(std.bytes.of_str(outer))
+    let outer_mappings: str = ""
+    let outer_names: Vec<str> = []
+    let outer_file: Option<str> = .None
+    while oc.next_field()? is .Some(f) {
+        let key = std.text.from_utf8_lossy(f.key_raw)
+        if key == "mappings" && f.value.kind()? == .Str { outer_mappings = f.value.as_str()? }
+        else if key == "file" && f.value.kind()? == .Str { outer_file = .Some(f.value.as_str()?) }
+        else if key == "names" {
+            let list = f.value
+            while list.next_elem()? is .Some(e) {
+                outer_names.push(if e.kind()? == .Str { e.as_str()? } else { "" })
+            }
+        } else { let _ = f.value.raw()? }
+    }
+
+    let ic = std.json.Cursor.new(std.bytes.of_str(inner))
+    let inner_mappings: str = ""
+    let inner_sources: str = "[]"
+    let inner_sources_content: Option<str> = .None
+    let inner_source_root: Option<str> = .None
+    let inner_names: Vec<str> = []
+    while ic.next_field()? is .Some(f) {
+        let key = std.text.from_utf8_lossy(f.key_raw)
+        if key == "mappings" && f.value.kind()? == .Str { inner_mappings = f.value.as_str()? }
+        else if key == "sources" { inner_sources = std.text.from_utf8_lossy(f.value.raw()?) }
+        else if key == "sourcesContent" { inner_sources_content = .Some(std.text.from_utf8_lossy(f.value.raw()?)) }
+        else if key == "sourceRoot" && f.value.kind()? == .Str { inner_source_root = .Some(f.value.as_str()?) }
+        else if key == "names" {
+            let list = f.value
+            while list.next_elem()? is .Some(e) {
+                inner_names.push(if e.kind()? == .Str { e.as_str()? } else { "" })
+            }
+        } else { let _ = f.value.raw()? }
+    }
+
+    let out_lines = decode_mappings(outer_mappings)
+    let in_lines = decode_mappings(inner_mappings)
+
+    let all_names = inner_names.clone()
+    let name_index: Map<str, i64> = Map.new()
+    for idx in 0..all_names.len() { name_index.insert(all_names[idx].clone(), idx.to_i64()) }
+
+    let encoded = std.bytes.Bytes.with_capacity(outer_mappings.len() + 64)
+    let prev_src: i64 = 0
+    let prev_line: i64 = 0
+    let prev_col: i64 = 0
+    let prev_name: i64 = 0
+
+    for line_idx in 0..out_lines.len() {
+        if line_idx > 0 { encoded.push_byte(';') }
+        let prev_gen_col: i64 = 0
+        let first = true
+        for seg in out_lines[line_idx] {
+            if !seg.has_source || seg.orig_line < 0 || seg.orig_line.to_u64() >= in_lines.len() { continue }
+            let .Some(mapped) = lookup_segment(in_lines[seg.orig_line.to_u64()], seg.orig_col) else { continue }
+            if !first { encoded.push_byte(',') }
+            first = false
+            push_vlq(mut encoded, seg.gen_col - prev_gen_col)
+            prev_gen_col = seg.gen_col
+            push_vlq(mut encoded, mapped.src - prev_src)
+            prev_src = mapped.src
+            push_vlq(mut encoded, mapped.orig_line - prev_line)
+            prev_line = mapped.orig_line
+            push_vlq(mut encoded, mapped.orig_col - prev_col)
+            prev_col = mapped.orig_col
+
+            let chosen_name: Option<i64> = .None
+            if mapped.has_name && mapped.name >= 0 && mapped.name.to_u64() < inner_names.len() {
+                chosen_name = .Some(mapped.name)
+            } else if seg.has_name && seg.name >= 0 && seg.name.to_u64() < outer_names.len() {
+                let nm = outer_names[seg.name.to_u64()]
+                if name_index.lookup(nm) is .Some(existing) {
+                    chosen_name = .Some(existing)
+                } else {
+                    let next_id = all_names.len().to_i64()
+                    all_names.push(nm.clone())
+                    name_index.insert(nm.clone(), next_id)
+                    chosen_name = .Some(next_id)
+                }
+            }
+            if chosen_name is .Some(ni) {
+                push_vlq(mut encoded, ni - prev_name)
+                prev_name = ni
+            }
+        }
+    }
+
+    let names_out = std.bytes.Bytes.with_capacity(all_names.len() * 12 + 4)
+    names_out.push_byte('[')
+    for idx in 0..all_names.len() {
+        if idx > 0 { names_out.push_byte(',') }
+        text.push_quoted(mut names_out, all_names[idx])
+    }
+    names_out.push_byte(']')
+
+    let out = std.bytes.Bytes.with_capacity(outer.len() + inner.len() + 64)
+    out.push_byte('{')
+    push_field(mut out, "version", "3")
+    if outer_file is .Some(of) { push_field(mut out, "file", text.quote(of)) }
+    if inner_source_root is .Some(sr) && !sr.is_empty() { push_field(mut out, "sourceRoot", text.quote(sr)) }
+    push_field(mut out, "sources", inner_sources)
+    if inner_sources_content is .Some(sc) { push_field(mut out, "sourcesContent", sc) }
+    push_field(mut out, "names", text.of(move names_out))
+    push_field(mut out, "mappings", text.quote(text.of(move encoded)))
+    out.push_byte('}')
+    text.of(move out)
+}

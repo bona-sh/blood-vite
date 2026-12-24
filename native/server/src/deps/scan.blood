@@ -185,7 +185,7 @@ priv fn Scan.visit(mut s: Scan, spec: str, importer: str, kind: tools.Asked) nee
         }
         s.missing.push(Found { id: spec.clone(), src: importer.clone() })
     }
-    if url.is_css(spec) || spec.ends_with(".json") || spec.ends_with(".json5") || spec.ends_with(".wasm") || (url.is_asset(spec) && !spec.contains("?")) || is_special(spec) { return }
+    if url.is_css(spec) || spec.ends_with(".json") || spec.ends_with(".json5") || url.clean(spec).ends_with(".wasm") || (url.is_asset(spec) && !spec.contains("?")) || is_special(spec) { return }
     if s.resolve(spec, importer, kind)? is .Some(id) {
         if !id.starts_with("/") || id == spec || id.contains("\0") || !is_scannable(id) { return }
         s.follow(url.clean(id).to_owned())
@@ -212,15 +212,15 @@ priv fn Scan.look_at(mut s: Scan, spec: str, importer: str, kind: tools.Asked) n
         return
     }
     if file.ends_with(".json5") { s.strange = "a JSON file (${url.base_name(file)})" }
-    else if file.ends_with(".wasm") { s.strange = "a .wasm file" }
     else { for end in LANGUAGES { if file.ends_with(end) { s.strange = "a $end file" } } }
 }
 
 /// The same for what is in a file, beside its imports
 priv fn Scan.look_in(mut s: Scan, name: str, code: str, records: tools.Records) {
+    let _ = s
+    let _ = name
+    let _ = code
     let _ = records
-    let file = url.base_name(url.clean(name)).to_owned()
-    if code.contains("sourceMappingURL=") { s.strange = "a source map in $file" }
 }
 
 /// Follows the imports of the pages as `scan` does, but not for longer than `ns` (and at most `max_files`
@@ -277,7 +277,10 @@ priv fn Scan.round(mut s: Scan, entries: Vec<str>, most: u64) needs { tools.Nati
     }
     let need_transform = s.looks || site.config.react.is_empty()
     let batch = tools.Batch.new()
-    for i in items { batch.add(i.importer, i.source, tools.How { transform: need_transform && i.lang != .Js, read: true, sourcemap: false, refresh: false, lang: i.lang }) }
+    for i in items {
+        let src = js.transform_wasm_source_phase(i.source) ?? i.source.clone()
+        batch.add(i.importer, src, tools.How { transform: need_transform && i.lang != .Js, read: true, sourcemap: false, refresh: false, lang: i.lang })
+    }
     if batch.len() == 0 { return }
     let got = site.transformer.modules(batch)
     let recheck: Vec<u64> = []

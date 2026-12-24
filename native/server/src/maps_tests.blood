@@ -18,3 +18,79 @@ test "where something was written" {
     assert trace(map, 2, 0).is_none()
     assert trace(map, 3, 5) is .Some(o) && o.line == 2 && o.column == 0
 }
+
+test "extract decodes inline base64 sourceMappingURL and strips comment" {
+    let raw_map = "{\"version\":3,\"sources\":[\"orig.ts\"],\"sourcesContent\":[\"export const a = 1\\n\"],\"names\":[],\"mappings\":\"AAAA\"}"
+    let b64 = std.enc.base64_str(std.bytes.of_str(raw_map), .Standard)
+    let code = "export const a = 1\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,$b64\n"
+    let got = provide { std.sys.MemFs } {
+        extract(code, "/app/src/a.js") catch { MapError { .. } => { assert false; return } }
+    }
+    let .Some(e) = got else { assert false; return }
+    assert e.code == "export const a = 1\n\n"
+    assert e.map.contains("\"sources\":[\"orig.ts\"]")
+    assert e.map_file.is_none()
+}
+
+test "extract ignores sourceMappingURL inside string literals" {
+    let code = "const text = '//# sourceMappingURL=data:application/json;base64,invalidbase64'\nexport default text\n"
+    let got = provide { std.sys.MemFs } {
+        extract(code, "/app/src/lit.ts") catch { MapError { .. } => { assert false; return } }
+    }
+    assert got.is_none()
+}
+
+test "extract loads adjacent .map file and injects missing sourcesContent" {
+    let got = provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/src")?
+        std.sys.write_text("/app/src/orig.ts", "export const x: number = 42;\n")?
+        std.sys.write_text("/app/src/dist.js.map", "{\"version\":3,\"sources\":[\"orig.ts\"],\"names\":[],\"mappings\":\"AAAA\"}")?
+        extract("export const x = 42;\n//# sourceMappingURL=dist.js.map\n", "/app/src/dist.js") catch {
+            MapError { .. } => { assert false; return }
+        }
+    }
+    let .Some(e) = got else { assert false; return }
+    assert e.code == "export const x = 42;\n\n"
+    assert e.map_file == .Some("/app/src/dist.js.map")
+    assert e.map.contains("\"sourcesContent\":[\"export const x: number = 42;\\n\"]")
+}
+
+test "extract blocks node_modules map file traversal outside package root" {
+    let blocked = provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/node_modules/pkg/dist")?
+        std.sys.write_text("/app/secret.map", "{\"version\":3,\"sources\":[],\"names\":[],\"mappings\":\"\"}")?
+        let r = try { extract("export const x = 1\n//# sourceMappingURL=../../../secret.map\n", "/app/node_modules/pkg/dist/index.js")? }
+        match r {
+            .Err(MapError { outside_pkg, .. }) => outside_pkg
+            _ => false
+        }
+    }
+    assert blocked
+}
+
+test "combine chains outer transform map over inner input map" {
+    // inner: intermediate line 1 col 0 -> orig.ts line 10 col 2 (name "origFn")
+    //        intermediate line 2 col 4 -> orig.ts line 15 col 0
+    // VLQ: AAST -> (0, 0, +9, +2) wait let's encode cleanly via push_vlq
+    let inner_m = std.bytes.Bytes.new()
+    // Line 1: gen_col=0, src=0, orig_line=9 (1-based 10), orig_col=2, name=0
+    push_vlq(mut inner_m, 0); push_vlq(mut inner_m, 0); push_vlq(mut inner_m, 9); push_vlq(mut inner_m, 2); push_vlq(mut inner_m, 0)
+    inner_m.push_byte(';')
+    // Line 2: gen_col=4, src=0, orig_line=+5 (14 -> 1-based 15), orig_col=-2 (0)
+    push_vlq(mut inner_m, 4); push_vlq(mut inner_m, 0); push_vlq(mut inner_m, 5); push_vlq(mut inner_m, -2)
+    let inner = "{\"version\":3,\"sources\":[\"orig.ts\"],\"sourcesContent\":[\"// orig\"],\"names\":[\"origFn\"],\"mappings\":\"${text.of(move inner_m)}\"}"
+
+    // outer: generated line 1 col 0 -> intermediate line 2 col 4
+    //        generated line 2 col 2 -> intermediate line 1 col 0
+    let outer_m = std.bytes.Bytes.new()
+    push_vlq(mut outer_m, 0); push_vlq(mut outer_m, 0); push_vlq(mut outer_m, 1); push_vlq(mut outer_m, 4)
+    outer_m.push_byte(';')
+    push_vlq(mut outer_m, 2); push_vlq(mut outer_m, 0); push_vlq(mut outer_m, -1); push_vlq(mut outer_m, -4)
+    let outer = "{\"version\":3,\"sources\":[\"inter.js\"],\"names\":[],\"mappings\":\"${text.of(move outer_m)}\"}"
+
+    let chained = combine(outer, inner)?
+    assert chained.contains("\"sources\":[\"orig.ts\"]")
+    assert chained.contains("\"sourcesContent\":[\"// orig\"]")
+    assert trace(chained, 1, 0) is .Some(o1) && o1.source == "orig.ts" && o1.line == 15 && o1.column == 0
+    assert trace(chained, 2, 2) is .Some(o2) && o2.source == "orig.ts" && o2.line == 10 && o2.column == 2 && o2.name == "origFn"
+}

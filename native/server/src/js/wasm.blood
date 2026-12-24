@@ -1,0 +1,397 @@
+/// WebAssembly imports (`?init`, `?source`, `?vite-wasm-instance`, direct ESM `.wasm`, and
+/// `import source` / `import.source(...)` phase rewriting), matching Vite 8.4.5's `plugins/wasm.ts`.
+namespace js
+
+pub const WASM_HELPER_ID: str = "\0vite/wasm-helper.js"
+pub const WASM_INSTANCE_SUFFIX: str = "?vite-wasm-instance"
+
+/// Exact client runtime helper emitted for `\0vite/wasm-helper.js` in Vite 8.4.5.
+pub const WASM_HELPER_CODE: str = "const wasmCompileOptions = {\"builtins\":[\"js-string\"],\"importedStringConstants\":\"wasm:js/string-constants\"}\nconst compileFromUrl = async (url) => {\n  const response = await fetch(url)\n  const contentType = response.headers.get('Content-Type') || ''\n  if (\n    'compileStreaming' in WebAssembly &&\n    contentType.startsWith('application/wasm')\n  ) {\n    return WebAssembly.compileStreaming(response, wasmCompileOptions)\n  } else {\n    const buffer = await response.arrayBuffer()\n    return WebAssembly.compile(buffer, wasmCompileOptions)\n  }\n}\nexport const compileWasm = async (url) => {\n  if (url.startsWith('data:')) {\n    const urlContent = url.replace(/^data:.*?base64,/, '')\n    let bytes\n    if (typeof Buffer === 'function' && typeof Buffer.from === 'function') {\n      bytes = Buffer.from(urlContent, 'base64')\n    } else if (typeof atob === 'function') {\n      const binaryString = atob(urlContent)\n      bytes = new Uint8Array(binaryString.length)\n      for (let i = 0; i < binaryString.length; i++) {\n        bytes[i] = binaryString.charCodeAt(i)\n      }\n    } else {\n      throw new Error(\n        'Failed to decode base64-encoded data URL, Buffer and atob are not supported',\n      )\n    }\n    return WebAssembly.compile(bytes, wasmCompileOptions)\n  }\n  return compileFromUrl(url)\n}\nexport const initWasm = async (url, opts = {}) => {\n  return WebAssembly.instantiate(await compileWasm(url), opts)\n}\n"
+
+pub struct WasmName {
+    name: str
+    is_global: bool
+}
+
+pub struct WasmImportGroup {
+    from: str
+    names: Vec<WasmName>
+}
+
+pub struct WasmInfo {
+    imports: Vec<WasmImportGroup>
+    exports: Vec<WasmName>
+    has_global_export: bool
+}
+
+pub struct WasmError { message: str }
+
+priv struct WasmReader {
+    bytes: Vec<u8>
+    pos: u64
+}
+
+priv fn WasmReader.read_u8(mut r: WasmReader) -> u8 fails { WasmError } {
+    if r.pos >= r.bytes.len() { fail WasmError { message: "unexpected end of WASM binary" } }
+    let b = r.bytes[r.pos]
+    r.pos += 1
+    b
+}
+
+priv fn WasmReader.read_uleb128(mut r: WasmReader) -> u64 fails { WasmError } {
+    let result: u64 = 0
+    let shift: u64 = 0
+    loop {
+        if shift >= 64 { fail WasmError { message: "LEB128 integer overflow" } }
+        let b = r.read_u8()?
+        result = result | ((b & 127).to_u64() << shift)
+        if (b & 128) == 0 { return result }
+        shift += 7
+    }
+}
+
+priv fn WasmReader.skip_sleb128(mut r: WasmReader) fails { WasmError } {
+    let shift: u64 = 0
+    loop {
+        if shift >= 64 { fail WasmError { message: "signed LEB128 integer overflow" } }
+        let b = r.read_u8()?
+        if (b & 128) == 0 { return }
+        shift += 7
+    }
+}
+
+priv fn WasmReader.read_name(mut r: WasmReader) -> str fails { WasmError } {
+    let len = r.read_uleb128()?
+    if len > r.bytes.len() - r.pos { fail WasmError { message: "WASM name extends past end of binary" } }
+    let slice = r.bytes.slice(r.pos, r.pos + len)
+    r.pos += len
+    std.text.from_utf8(slice) catch { std.Malformed { .. } => fail WasmError { message: "invalid UTF-8 in WASM name" } }
+}
+
+priv fn WasmReader.skip_valtype(mut r: WasmReader) fails { WasmError } {
+    let t = r.read_u8()?
+    // Typed reference types: `0x63` (`ref null ht`) and `0x64` (`ref ht`) carry a signed LEB128 heaptype.
+    if t == 99 || t == 100 { r.skip_sleb128()? }
+}
+
+priv fn WasmReader.skip_limits(mut r: WasmReader) fails { WasmError } {
+    let flags = r.read_u8()?
+    let _ = r.read_uleb128()?
+    if (flags & 1) != 0 { let _ = r.read_uleb128()? }
+}
+
+priv fn is_reserved_wasm_module(name: str) -> bool {
+    name == "wasm:js-string" || name == "wasm:js/string-constants"
+}
+
+/// Parses the Import (id 2) and Export (id 7) sections of a WebAssembly binary.
+pub fn parse_wasm(bytes: Vec<u8>) -> WasmInfo fails { WasmError } {
+    if bytes.len() < 8 { fail WasmError { message: "WASM binary is too short" } }
+    if bytes[0] != 0 || bytes[1] != 97 || bytes[2] != 115 || bytes[3] != 109 {
+        fail WasmError { message: "invalid WASM magic header" }
+    }
+    if bytes[4] != 1 || bytes[5] != 0 || bytes[6] != 0 || bytes[7] != 0 {
+        fail WasmError { message: "unsupported WASM binary version" }
+    }
+    let r = WasmReader { bytes: bytes.clone(), pos: 8 }
+    let imports: Vec<WasmImportGroup> = []
+    let exports: Vec<WasmName> = []
+    let has_global_export = false
+    while r.pos < r.bytes.len() {
+        let sec_id = r.read_u8()?
+        let sec_len = r.read_uleb128()?
+        if sec_len > r.bytes.len() - r.pos { fail WasmError { message: "WASM section extends past end of binary" } }
+        let sec_end = r.pos + sec_len
+        if sec_id == 2 {
+            let count = r.read_uleb128()?
+            for _ in 0..count {
+                let module_name = r.read_name()?
+                let field_name = r.read_name()?
+                let kind = r.read_u8()?
+                match kind {
+                    0 => { let _ = r.read_uleb128()? }
+                    1 => { r.skip_valtype()?; r.skip_limits()? }
+                    2 => { r.skip_limits()? }
+                    3 => { r.skip_valtype()?; let _ = r.read_u8()? }
+                    4 => { let _ = r.read_u8()?; let _ = r.read_uleb128()? }
+                    _ => fail WasmError { message: "unknown WASM import kind $kind" }
+                }
+                if is_reserved_wasm_module(module_name) { continue }
+                let entry = WasmName { name: field_name, is_global: kind == 3 }
+                let placed = for idx in 0..imports.len() {
+                    if imports[idx].from == module_name {
+                        imports[idx].names.push(WasmName { name: entry.name.clone(), is_global: entry.is_global })
+                        break true
+                    }
+                } else { false }
+                if !placed { imports.push(WasmImportGroup { from: module_name, names: [entry] }) }
+            }
+        } else if sec_id == 7 {
+            let count = r.read_uleb128()?
+            for _ in 0..count {
+                let name = r.read_name()?
+                let kind = r.read_u8()?
+                let _ = r.read_uleb128()?
+                let is_global = kind == 3
+                if is_global { has_global_export = true }
+                exports.push(WasmName { name, is_global })
+            }
+        }
+        r.pos = sec_end
+    }
+    WasmInfo { imports, exports, has_global_export }
+}
+
+priv fn is_reserved_js_word(name: str) -> bool {
+    match name {
+        "abstract" | "boolean" | "break" | "byte" | "case" | "catch" | "char" | "class" | "const" | "continue"
+        | "debugger" | "default" | "delete" | "do" | "double" | "else" | "enum" | "export" | "extends" | "false"
+        | "final" | "finally" | "float" | "for" | "function" | "goto" | "if" | "implements" | "import" | "in"
+        | "instanceof" | "int" | "interface" | "let" | "long" | "native" | "new" | "null" | "package" | "private"
+        | "protected" | "public" | "return" | "short" | "static" | "super" | "switch" | "synchronized" | "this"
+        | "throw" | "throws" | "transient" | "true" | "try" | "typeof" | "var" | "void" | "volatile" | "while"
+        | "with" | "yield" => true
+        _ => false
+    }
+}
+
+/// ASCII JS identifier check (non-ASCII names fall back to aliased quoted exports, which are always valid ESM).
+pub fn is_valid_js_declare_name(name: str) -> bool {
+    if name.is_empty() || is_reserved_js_word(name) { return false }
+    let first = name.byte(0)
+    if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_' || first == '$') { return false }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$') { return false }
+    }
+    true
+}
+
+priv fn codegen_export_name(name: str) -> str {
+    if is_valid_js_declare_name(name) { name.clone() } else { text.quote(name) }
+}
+
+/// Generates the instance layer JS glue for a direct `.wasm` or `?vite-wasm-instance` import.
+pub fn generate_wasm_instance_glue(info: WasmInfo, init_wasm_name: str, wasm_url_name: str) -> str {
+    let import_stmts: Vec<str> = []
+    let obj_entries: Vec<str> = []
+    for i in 0..info.imports.len() {
+        let group = info.imports[i]
+        let others: Vec<WasmName> = []
+        let globals: Vec<WasmName> = []
+        for n in group.names {
+            if n.is_global { globals.push(WasmName { name: n.name.clone(), is_global: true }) }
+            else { others.push(WasmName { name: n.name.clone(), is_global: false }) }
+        }
+        let field_entries: Vec<str> = []
+        if !others.is_empty() {
+            let ns = "__vite__wasmImport_$i"
+            import_stmts.push("import * as $ns from ${text.quote(group.from)};")
+            for n in others {
+                let qn = text.quote(n.name)
+                field_entries.push("$qn: $ns[$qn]")
+            }
+        }
+        if !globals.is_empty() {
+            let ns = "__vite__wasmImportInstance_$i"
+            let inst_spec = url.inject(group.from, "vite-wasm-instance")
+            import_stmts.push("import * as $ns from ${text.quote(inst_spec)};")
+            for n in globals {
+                let qn = text.quote(n.name)
+                field_entries.push("$qn: $ns[$qn]")
+            }
+        }
+        let inner = if field_entries.is_empty() { "{}" } else { "{ ${std.text.join(field_entries, ", ")} }" }
+        obj_entries.push("${text.quote(group.from)}: $inner")
+    }
+    let import_obj = if obj_entries.is_empty() { "{}" } else { "{ ${std.text.join(obj_entries, ", ")} }" }
+    let lines: Vec<str> = import_stmts
+    lines.push("const __vite__wasmModule = (await $init_wasm_name($wasm_url_name, $import_obj)).exports;")
+    if info.exports.is_empty() { return std.text.join(lines, "\n") }
+    let has_invalid = for e in info.exports { if !is_valid_js_declare_name(e.name) { break true } } else { false }
+    if has_invalid {
+        lines.push("const {")
+        for idx in 0..info.exports.len() {
+            let name = info.exports[idx].name
+            if is_valid_js_declare_name(name) { lines.push("  $name,") }
+            else { lines.push("  ${text.quote(name)}: __vite__wasmExport_$idx,") }
+        }
+        lines.push("} = __vite__wasmModule;")
+        lines.push("export {")
+        for idx in 0..info.exports.len() {
+            let name = info.exports[idx].name
+            if is_valid_js_declare_name(name) { lines.push("  $name,") }
+            else { lines.push("  __vite__wasmExport_$idx as ${text.quote(name)},") }
+        }
+        lines.push("};")
+    } else {
+        lines.push("export const {")
+        for e in info.exports { lines.push("  ${e.name},") }
+        lines.push("} = __vite__wasmModule;")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Generates the user-facing wrapper glue for a `.wasm` module exporting one or more `WebAssembly.Global`s.
+pub fn generate_wasm_wrapper_glue(info: WasmInfo, instance_spec: str) -> str {
+    let inst_lit = text.quote(instance_spec)
+    let lines: Vec<str> = ["export * from $inst_lit;"]
+    let has_default = for e in info.exports { if e.name == "default" { break true } } else { false }
+    if has_default { lines.push("export { default } from $inst_lit;") }
+    let imports: Vec<str> = []
+    let bindings: Vec<str> = []
+    let unwraps: Vec<str> = []
+    let re_exports: Vec<str> = []
+    for idx in 0..info.exports.len() {
+        let e = info.exports[idx]
+        if !e.is_global || e.name == "default" { continue }
+        let alias = "__vite__wasmGlobal_$idx"
+        imports.push("${codegen_export_name(e.name)} as $alias")
+        let valid = is_valid_js_declare_name(e.name)
+        let binding = if valid { e.name.clone() } else { "__vite__wasmGlobalValue_$idx" }
+        bindings.push(binding.clone())
+        unwraps.push("try { $binding = $alias.value; } catch {}")
+        re_exports.push(if valid { binding } else { "$binding as ${text.quote(e.name)}" })
+    }
+    if !bindings.is_empty() {
+        lines.push("import { ${std.text.join(imports, ", ")} } from $inst_lit;")
+        lines.push("let ${std.text.join(bindings, ", ")};")
+        for u in unwraps { lines.push(u.clone()) }
+        lines.push("export { ${std.text.join(re_exports, ", ")} };")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Generates the full JS module source for a `.wasm` request (`?init`, `?source`, `?vite-wasm-instance`, or direct ESM).
+pub fn wasm_module(id: str, file: str, bytes: Vec<u8>, url_expr: str) -> str fails { WasmError } {
+    let is_init = url.has_word(id, "init")
+    let is_source = url.has_word(id, "source")
+    let is_instance = url.has(id, "vite-wasm-instance")
+    if is_init {
+        return "\n  import { initWasm } from \"$WASM_HELPER_ID\"\n  export default opts => initWasm($url_expr, opts)\n  "
+    }
+    if is_source {
+        return "\nimport { compileWasm } from \"$WASM_HELPER_ID\"\nexport default await compileWasm($url_expr)\n"
+    }
+    let info = parse_wasm(bytes)?
+    if !is_instance && info.has_global_export {
+        let rel_instance = "./${url.base_name(file)}$WASM_INSTANCE_SUFFIX"
+        return generate_wasm_wrapper_glue(info, rel_instance)
+    }
+    let glue = generate_wasm_instance_glue(info, "__vite__initWasm", "__vite__wasmUrl")
+    "\nimport { initWasm as __vite__initWasm } from \"$WASM_HELPER_ID\"\nconst __vite__wasmUrl = $url_expr\n$glue\n"
+}
+
+priv fn skip_wasm_ws(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && text.space_at(s, i) > 0 { i += text.space_at(s, i) }
+    i
+}
+
+priv fn scan_ident_end(s: str, from: u64) -> Option<u64> {
+    if from >= s.len() { return .None }
+    let b = s.byte(from)
+    if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$' || b >= 128) { return .None }
+    let i = from + 1
+    while i < s.len() {
+        let c = s.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 128) { break }
+        i += 1
+    }
+    .Some(i)
+}
+
+priv fn unquote_simple(raw: str) -> Option<str> {
+    if raw.len() < 2 { return .None }
+    let q = raw.byte(0)
+    if q != '\'' && q != '"' && q != '`' { return .None }
+    if q == '`' && raw.contains("$${") { return .None }
+    let inner: str = raw[1..raw.len() - 1].clone()
+    if !inner.contains("\\") { return .Some(inner) }
+    let out = std.bytes.Bytes.with_capacity(inner.len())
+    let i: u64 = 0
+    while i < inner.len() {
+        let b = inner.byte(i)
+        if b == '\\' && i + 1 < inner.len() {
+            let n = inner.byte(i + 1)
+            match n {
+                'n' => out.push_byte('\n')
+                'r' => out.push_byte('\r')
+                't' => out.push_byte('\t')
+                _ => out.push_byte(n)
+            }
+            i += 2
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    .Some(text.of(move out))
+}
+
+/// Rewrites `import source x from './mod.wasm'` and `import.source('./mod.wasm')` to `?source` imports,
+/// matching Vite 8.4.5's `vite:wasm-helper` transform hook.
+pub fn transform_wasm_source_phase(source: str) -> Option<str> {
+    if !source.contains("import") || !source.contains("source") { return .None }
+    let clean = strip_literals(source)
+    let edits: Vec<SimpleEdit> = []
+    let pos: u64 = 0
+    while text.find(clean, "import", pos) is .Some(at) {
+        pos = at + 6
+        if !word_start(clean, at) || !word_end(clean, at + 6) { continue }
+        // Skip property access like `foo.import`
+        let prev = at
+        while prev > 0 && text.space_at(clean, prev - 1) > 0 { prev -= 1 }
+        if prev > 0 && clean.byte(prev - 1) == '.' { continue }
+
+        let after_import = skip_wasm_ws(clean, at + 6)
+        if after_import >= clean.len() { break }
+
+        // Dynamic form: `import.source('./mod.wasm')`
+        if clean.byte(after_import) == '.' {
+            let src_at = skip_wasm_ws(clean, after_import + 1)
+            if !clean[src_at..].starts_with("source") || !word_end(clean, src_at + 6) { continue }
+            let open = skip_wasm_ws(clean, src_at + 6)
+            if open >= clean.len() || clean.byte(open) != '(' { continue }
+            let arg_at = skip_wasm_ws(clean, open + 1)
+            let .Some(arg_end) = scan_literal_end(clean, arg_at) else { continue }
+            let after_arg = skip_wasm_ws(clean, arg_end)
+            if after_arg < clean.len() && clean.byte(after_arg) == ',' { after_arg = skip_wasm_ws(clean, after_arg + 1) }
+            if after_arg >= clean.len() || clean.byte(after_arg) != ')' { continue }
+            let raw_spec: str = source[arg_at..arg_end].clone()
+            let .Some(spec) = unquote_simple(raw_spec) else { continue }
+            if !url.clean(spec).ends_with(".wasm") { continue }
+            let sourced = url.inject(spec, "source")
+            edits.push(SimpleEdit { from: at + 6, to: open, with: "" })
+            edits.push(SimpleEdit { from: arg_at, to: arg_end, with: text.quote(sourced) })
+            edits.push(SimpleEdit { from: after_arg + 1, to: after_arg + 1, with: ".then((m) => m.default)" })
+            pos = after_arg + 1
+            continue
+        }
+
+        // Static form: `import source ident from './mod.wasm'`
+        if after_import == at + 6 { continue }
+        if !clean[after_import..].starts_with("source") || !word_end(clean, after_import + 6) { continue }
+        let ident_at = skip_wasm_ws(clean, after_import + 6)
+        if ident_at == after_import + 6 { continue }
+        let .Some(ident_end) = scan_ident_end(clean, ident_at) else { continue }
+        let from_at = skip_wasm_ws(clean, ident_end)
+        if from_at == ident_end || !clean[from_at..].starts_with("from") || !word_end(clean, from_at + 4) { continue }
+        let spec_at = skip_wasm_ws(clean, from_at + 4)
+        let .Some(spec_end) = scan_literal_end(clean, spec_at) else { continue }
+        let raw_spec: str = source[spec_at..spec_end].clone()
+        let .Some(spec) = unquote_simple(raw_spec) else { continue }
+        if !url.clean(spec).ends_with(".wasm") { continue }
+        let sourced = url.inject(spec, "source")
+        let drop_end = if after_import + 6 < clean.len() && (clean.byte(after_import + 6) == ' ' || clean.byte(after_import + 6) == '\t') {
+            after_import + 7
+        } else {
+            after_import + 6
+        }
+        edits.push(SimpleEdit { from: after_import, to: drop_end, with: "" })
+        edits.push(SimpleEdit { from: spec_at + 1, to: spec_end - 1, with: sourced })
+        pos = spec_end
+    }
+    if edits.is_empty() { return .None }
+    .Some(apply_simple(source, move edits))
+}

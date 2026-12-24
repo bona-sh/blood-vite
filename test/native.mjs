@@ -97,7 +97,7 @@ export async function valuesOf(vite, inline = {}) {
     strictPort: !!c.server.strictPort, cors: c.server.cors !== false, allHosts: c.server.allowedHosts === true, overlay: c.server.hmr?.overlay !== false, tsconfigPaths: !!c.resolve.tsconfigPaths, fsStrict: c.server.fs.strict !== false,
     forwardConsole: !!(c.server.forwardConsole?.enabled ?? c.server.forwardConsole), clearScreen: c.clearScreen !== false,
     port: c.server.port, inlineLimit: c.build.assetsInlineLimit, host: host === undefined ? null : host, logLevel: c.logLevel ?? "info",
-    envPrefix: [c.envPrefix ?? "VITE_"].flat(), allowedHosts: c.server.allowedHosts === true ? [] : c.server.allowedHosts, fsAllow: c.server.fs.allow,
+    envPrefix: [c.envPrefix ?? "VITE_"].flat(), allowedHosts: c.server.allowedHosts === true ? [] : c.server.allowedHosts, fsAllow: c.server.fs.allow, fsDeny: c.server.fs.deny,
     input: input ? (typeof input === "string" ? [input] : Object.values(input)).map((f) => path.resolve(c.root, f)) : [],
     optimizeInclude: c.optimizeDeps.include ?? [],
     optimizeExclude: c.optimizeDeps.exclude ?? [],

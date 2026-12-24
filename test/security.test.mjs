@@ -118,7 +118,9 @@ class Command {
 if (hasNative) {
   const plain = new Command(FILES, {});
   await plain.start();
-  servers["the command"] = { root: plain.root, plain };
+  const custom = new Command(FILES, { fs: { deny: [".env", ".env.*", "secret-?.txt", "secret-[0-9].txt"] } });
+  await custom.start();
+  servers["the command"] = { root: plain.root, plain, custom };
 }
 
 /** Sends `parts` as they are, `gap` ms apart. Answers what came back until the server hangs up. */
@@ -176,7 +178,7 @@ async function check(name, body, native = true) {
     try {
       answers[target] = await body(server);
       if (target === "the command") {
-        const node = await server.plain.served();
+        const node = (await server.plain.served()) ?? (await server.custom.served());
         sides[node ? "Node" : "native"]++;
         by = node ? `   (the command: Node, because of ${node})` : "   (the command: native)";
         assert.ok(node ? native instanceof RegExp && native.test(node) : native === true, `was answered by ${node ? `Node because of ${node}` : "the native program"}, expected ${native}`);
@@ -237,7 +239,7 @@ await check("server.fs.deny takes glob patterns", async ({ custom: { port } }) =
   const r = await request(port, "/secret-1.txt");
   noLeak(r, "/secret-1.txt");
   assert.equal(r.status, 403);
-}, null);
+});
 
 await check("only local pages may read answers (CORS, CVE-2025-24010)", async ({ plain: { port } }) => {
   const allowed = {};
@@ -346,7 +348,10 @@ await check("what the old server refused and Vite allows", async ({ plain }) => 
   if (plain.ssrLoadModule) assert.match((await plain.ssrLoadModule(`/@fs${secret}?raw`)).default, /TOP_SECRET/);
 });
 
-for (const { plain, custom } of Object.values(servers)) await Promise.all(custom ? [plain.close(), custom.close()] : [plain.server.stop()]);
+for (const [name, { plain, custom }] of Object.entries(servers)) {
+  if (name === "the command") await Promise.all([plain.server.stop(), custom.server.stop()]);
+  else await Promise.all([plain.close(), custom.close()]);
+}
 backend.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 const usedBlood = [...evidence.read().values()].flat().includes("scan");

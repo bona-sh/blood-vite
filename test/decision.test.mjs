@@ -158,7 +158,11 @@ const table = [
   ["server.hmr.port", TS("{ server: { hmr: { port: 1 } } }"), /`server\.hmr\.port`/],
   ["server.https", TS("{ server: { https: {} } }"), /`server\.https`/],
   ["server.open", TS("{ server: { open: true } }"), /`server\.open`/],
-  ["server.fs.deny", TS('{ server: { fs: { deny: [".env"] } } }'), /`server\.fs\.deny`/],
+  ["server.fs.deny", TS('{ server: { fs: { deny: [".env"] } } }'), native],
+  ["server.fs.deny globs", TS('{ server: { fs: { deny: [".env", ".env.*", "secret-?.txt", "secret-[0-9].txt", "*.{crt,pem}"] } } }'), native],
+  ["server.fs.deny empty", TS('{ server: { fs: { deny: [] } } }'), native],
+  ["server.fs.deny extglob", TS('{ server: { fs: { deny: ["!(*.js)"] } } }'), /`server\.fs\.deny`/],
+  ["server.fs.deny invalid", TS('{ server: { fs: { deny: ".env" } } }'), /`server\.fs\.deny`/],
   ["server.watch", TS("{ server: { watch: { usePolling: true } } }"), /`server\.watch`/],
   ["--open", {}, /`--open`/, { args: ["--open"] }],
   ["--debug", {}, /`--debug`/, { args: ["--debug"] }],
@@ -303,7 +307,7 @@ const text = () => wrap(texts());
 const flag = () => pick(["true", "false", `!!${conditions().startsWith("(") ? "1" : "port"}`, `!(${conditions()})`, "undefined"]);
 const ports = () => wrap(pick(["port", "4000", "Number(process.env.NUM)", "parseInt(process.env.NUM, 10)", "Number(process.env.NOPE) || 5", "undefined", "shared.server.port"]));
 const object = (parts) => `{ ${parts.filter(Boolean).join(", ")} }`;
-const servers = () => object([...some([`port: ${ports()}`, `strictPort: ${flag()}`, `host: ${pick(["true", '"0.0.0.0"', "undefined", "false"])}`, `cors: ${pick(["true", "false"])}`, `allowedHosts: ${pick(["[]", '["x.test"]', "true"])}`, "...shared.server", `hmr: { overlay: ${flag()} }`, `fs: { strict: ${pick(["true", "false"])}, allow: [${text()}, "."] }`]), random(4) ? "" : "port"]);
+const servers = () => object([...some([`port: ${ports()}`, `strictPort: ${flag()}`, `host: ${pick(["true", '"0.0.0.0"', "undefined", "false"])}`, `cors: ${pick(["true", "false"])}`, `allowedHosts: ${pick(["[]", '["x.test"]', "true"])}`, "...shared.server", `hmr: { overlay: ${flag()} }`, `fs: { strict: ${pick(["true", "false"])}, allow: [${text()}, "."], deny: ${pick(['[".env", "secret-?.txt"]', '[]', "undefined"])} }`]), random(4) ? "" : "port"]);
 const configs = () => {
   const parts = some([
     () => `server: ${servers()}`, () => `server: ${servers()}`, () => "...shared", () => `...(${conditions()} && { server: ${servers()} })`, () => `...(${conditions()} ? { publicDir: ${text()} } : null)`,

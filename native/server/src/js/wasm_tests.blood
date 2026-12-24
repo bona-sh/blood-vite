@@ -1,0 +1,89 @@
+namespace js
+
+test "parse_wasm reads imports, exports, globals, and filters reserved js-string modules" {
+    // Minimal wasm with:
+    // - import: wasm:js-string.length (func, filtered)
+    // - import: wasm:js/string-constants.hello (global externref, filtered)
+    // - export: helloLength (func)
+    let sc_bytes: Vec<u8> = [
+        0, 97, 115, 109, 1, 0, 0, 0,
+        1, 10, 2, 96, 1, 111, 1, 127, 96, 0, 1, 127,
+        2, 59, 2,
+        14, 119, 97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110, 103, 6, 108, 101, 110, 103, 116, 104, 0, 0,
+        24, 119, 97, 115, 109, 58, 106, 115, 47, 115, 116, 114, 105, 110, 103, 45, 99, 111, 110, 115, 116, 97, 110, 116, 115, 5, 104, 101, 108, 108, 111, 3, 111, 0,
+        3, 2, 1, 1,
+        7, 15, 1, 11, 104, 101, 108, 108, 111, 76, 101, 110, 103, 116, 104, 0, 1
+    ]
+    let info = parse_wasm(sc_bytes) catch { WasmError { message } => { assert false; return } }
+    assert info.imports.is_empty()
+    assert info.exports.len() == 1
+    assert info.exports[0].name == "helloLength"
+    assert !info.has_global_export
+}
+
+test "parse_wasm and glue handle exported globals and wasm-to-wasm global imports" {
+    // global.wasm: exports global `answer`, global `mutableCounter`, func `add`, func `bumpCounter`
+    let g_bytes: Vec<u8> = [
+        0, 97, 115, 109, 1, 0, 0, 0,
+        7, 47, 4,
+        6, 97, 110, 115, 119, 101, 114, 3, 0,
+        14, 109, 117, 116, 97, 98, 108, 101, 67, 111, 117, 110, 116, 101, 114, 3, 1,
+        3, 97, 100, 100, 0, 0,
+        11, 98, 117, 109, 112, 67, 111, 117, 110, 116, 101, 114, 0, 1
+    ]
+    let wrapper = wasm_module("/app/global.wasm", "/app/global.wasm", g_bytes.clone(), "\"/global.wasm\"") catch { WasmError { .. } => { assert false; return } }
+    assert wrapper.contains("export * from \"./global.wasm?vite-wasm-instance\";")
+    assert wrapper.contains("try { answer = __vite__wasmGlobal_0.value; } catch {}")
+    assert wrapper.contains("try { mutableCounter = __vite__wasmGlobal_1.value; } catch {}")
+    assert wrapper.contains("export { answer, mutableCounter };")
+
+    let inst = wasm_module("/app/global.wasm?vite-wasm-instance", "/app/global.wasm", g_bytes, "\"/global.wasm\"") catch { WasmError { .. } => { assert false; return } }
+    assert inst.contains("import { initWasm as __vite__initWasm } from \"\0vite/wasm-helper.js\"")
+    assert inst.contains("export const {\n  answer,\n  mutableCounter,\n  add,\n  bumpCounter,\n} = __vite__wasmModule;")
+
+    // global-consumer.wasm: imports globals `answer`, `mutableCounter` from `./global.wasm`
+    let c_bytes: Vec<u8> = [
+        0, 97, 115, 109, 1, 0, 0, 0,
+        2, 57, 2,
+        13, 46, 47, 103, 108, 111, 98, 97, 108, 46, 119, 97, 115, 109, 6, 97, 110, 115, 119, 101, 114, 3, 127, 0,
+        13, 46, 47, 103, 108, 111, 98, 97, 108, 46, 119, 97, 115, 109, 14, 109, 117, 116, 97, 98, 108, 101, 67, 111, 117, 110, 116, 101, 114, 3, 127, 1,
+        7, 34, 2,
+        16, 103, 101, 116, 65, 110, 115, 119, 101, 114, 80, 108, 117, 115, 79, 110, 101, 0, 0,
+        11, 114, 101, 97, 100, 67, 111, 117, 110, 116, 101, 114, 0, 1
+    ]
+    let consumer = wasm_module("/app/global-consumer.wasm", "/app/global-consumer.wasm", c_bytes, "\"/global-consumer.wasm\"") catch { WasmError { .. } => { assert false; return } }
+    assert consumer.contains("import * as __vite__wasmImportInstance_0 from \"./global.wasm?vite-wasm-instance\";")
+    assert consumer.contains("\"./global.wasm\": { \"answer\": __vite__wasmImportInstance_0[\"answer\"], \"mutableCounter\": __vite__wasmImportInstance_0[\"mutableCounter\"] }")
+}
+
+test "wasm_module handles ?init and ?source and non-identifier export names" {
+    let init_code = wasm_module("/app/light.wasm?init", "/app/light.wasm", [], "\"/light.wasm\"") catch { WasmError { .. } => { assert false; return } }
+    assert init_code.contains("import { initWasm } from \"\0vite/wasm-helper.js\"")
+    assert init_code.contains("export default opts => initWasm(\"/light.wasm\", opts)")
+
+    let src_code = wasm_module("/app/add.wasm?source", "/app/add.wasm", [], "\"/add.wasm\"") catch { WasmError { .. } => { assert false; return } }
+    assert src_code.contains("import { compileWasm } from \"\0vite/wasm-helper.js\"")
+    assert src_code.contains("export default await compileWasm(\"/add.wasm\")")
+
+    let info = WasmInfo {
+        imports: []
+        exports: [WasmName { name: "default", is_global: false }, WasmName { name: "a-b", is_global: false }, WasmName { name: "ok", is_global: false }]
+        has_global_export: false
+    }
+    let glue = generate_wasm_instance_glue(info, "__vite__initWasm", "__vite__wasmUrl")
+    assert glue.contains("\"default\": __vite__wasmExport_0,")
+    assert glue.contains("\"a-b\": __vite__wasmExport_1,")
+    assert glue.contains("__vite__wasmExport_0 as \"default\",")
+    assert glue.contains("__vite__wasmExport_1 as \"a-b\",")
+    assert glue.contains("  ok,")
+}
+
+test "transform_wasm_source_phase rewrites static and dynamic source imports for .wasm only" {
+    let src = "import source addMod from './add.wasm'\nimport source jsMod from './other.js'\nconst s = \"import source fake from './x.wasm'\"\nconst d = await import.source('./add.wasm')\nconst d2 = await import.source('./other.js')\n"
+    let .Some(out) = transform_wasm_source_phase(src) else { assert false; return }
+    assert out.contains("import addMod from './add.wasm?source'")
+    assert out.contains("import source jsMod from './other.js'")
+    assert out.contains("const s = \"import source fake from './x.wasm'\"")
+    assert out.contains("const d = await import(\"./add.wasm?source\").then((m) => m.default)")
+    assert out.contains("const d2 = await import.source('./other.js')")
+}
