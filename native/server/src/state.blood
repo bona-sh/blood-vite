@@ -8,6 +8,8 @@ pub struct Site {
     /// The folder it was started in
     cwd: str
     transformer: tools.Transformer
+    /// Puts the value of `process.env.NODE_ENV` into code that has it.
+    definer: tools.Transformer
     resolver: tools.Resolver
     term: term.Term
     /// The port and the name that the page has to use
@@ -15,6 +17,12 @@ pub struct Site {
     host: str
     /// The command line, to read the options again
     cli: conf.Cli
+}
+
+/// `replaceDefine` of `vite:client-inject`
+pub fn definer(c: conf.Config) -> tools.Transformer needs { tools.Native } fails { tools.Failed } {
+    let value = text.quote(c.define.find("process.env.NODE_ENV") ?? text.quote(c.node_env))
+    tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"tsconfig\":false,\"define\":{\"process.env.NODE_ENV\":$value,\"global.process.env.NODE_ENV\":$value,\"globalThis.process.env.NODE_ENV\":$value}}")?
 }
 
 /// Not built here. Nothing is answered: Node takes over the whole server.
@@ -47,6 +55,8 @@ pub enum Job {
     Message { conn: u64, message: str }
     /// A module that the page will ask for soon
     Warm(str)
+    /// The same, after a dependency was bundled
+    Waited(str)
 }
 
 pub enum Begin {

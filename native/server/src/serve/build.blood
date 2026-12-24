@@ -227,9 +227,9 @@ priv fn version_of(id: str) -> str {
 priv struct Dependency { code: str, map: Option<str> }
 
 /// `vite:optimized-deps`: a file of a bundle that is there. `State.park` waited for it.
-priv fn dependency(id: str, file: str) -> Dependency needs { state.State, std.sys.Fs } fails { Missing } {
+priv fn dependency(id: str, file: str, waited: bool) -> Dependency needs { state.State, std.sys.Fs } fails { Missing } {
     let version = version_of(id)
-    if !version.is_empty() && state.State.dep_at(file) is .Some(d) && d.version != version { fail outdated(id) }
+    if !waited && !version.is_empty() && state.State.dep_at(file) is .Some(d) && d.version != version { fail outdated(id) }
     let code = std.sys.Fs.read_text(file) catch { _ => {
         if !version.is_empty() { fail outdated(id) }
         fail Missing { message: "The file does not exist at \"$id\" which is in the optimize deps directory. The dependency might be incompatible with the dep optimizer. Try adding it to `optimizeDeps.exclude`.", status: 404 }
@@ -238,7 +238,8 @@ priv fn dependency(id: str, file: str) -> Dependency needs { state.State, std.sy
 }
 
 /// `asked` is the URL, `id` what it was resolved to. `for_page` when a page asks, and not Vite itself.
-pub fn make(site: state.Site, asked: str, id: str, for_page: bool) -> Made needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+/// `waited` when it waited for a bundle: then it gets what is in there, whatever version it asked for.
+pub fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
     if for_page && !id.starts_with("\0") { check_id(site, id)? }
     let file = url.clean(id).to_owned()
     let files: Vec<graph.Stamp> = []
@@ -250,7 +251,7 @@ pub fn make(site: state.Site, asked: str, id: str, for_page: bool) -> Made needs
     let is_code = true
     let is_dep = deps.is_file(site.config, file)
     if is_dep {
-        let d = dependency(id, file)?
+        let d = dependency(id, file, waited)?
         source = d.code
         if d.map is .Some(m) { mapped = .Json(m) }
     } else if id == react.RUNTIME {
@@ -303,9 +304,16 @@ pub fn make(site: state.Site, asked: str, id: str, for_page: bool) -> Made needs
         if react.is_for(site.config, id) && react.has_jsx(id, source) && react.wrap(source, id) is .Some(w) { source = w; got = .None }
     }
     if id == "${site.config.client()}/client.mjs" || id == "${site.config.client()}/env.mjs" { source = client_values(site, source); got = .None }
-    else if is_code && !is_dep {
-        if source.contains("process.env.NODE_ENV") { fail state.Unsupported { why: "`process.env.NODE_ENV` in ${url.base_name(file)}" } }
-        if source.contains("import.meta.url") && source.contains("new URL") { fail state.Unsupported { why: "`new URL(..., import.meta.url)` in ${url.base_name(file)}" } }
+    else {
+        if is_code && !is_dep && source.contains("import.meta.url") && source.contains("new URL") { fail state.Unsupported { why: "`new URL(..., import.meta.url)` in ${url.base_name(file)}" } }
+        if source.contains("process.env.NODE_ENV") {
+            let m = site.definer.module(id, source, tools.How { transform: true, read: true, sourcemap: true, refresh: false, lang: .Js }, if mapped is .Json(before) { before } else { "" }) catch {
+                tools.Failed { .. } => fail state.Unsupported { why: "`process.env.NODE_ENV` in ${url.base_name(file)}" }
+            }
+            source = m.code.clone()
+            if !(mapped is .Empty) { mapped = .Json(m.map.clone()) }
+            got = .Some(move m)
+        }
     }
     let code = source.clone()
     let warm: Vec<str> = []
@@ -318,7 +326,15 @@ pub fn make(site: state.Site, asked: str, id: str, for_page: bool) -> Made needs
                 tools.Failed { .. } => fail state.Unsupported { why: "something in ${url.base_name(file)} that oxc cannot do" }
             }
         }
-        let done = js.analyse(site, id, source, read.records)?
+        let done = js.analyse(site, id, source, read.records) catch {
+            state.Broken { message, id: of, frame, plugin, code: given, loc } => {
+                // What the plugins before it made is not what somebody wrote.
+                let there = loc.clone()
+                if mapped is .Json(m) && loc is .Some(l) && maps.trace(m, l.line, l.column) is .Some(o) { there = .Some(state.Loc { file: o.source, line: o.line, column: o.column }) }
+                fail state.Broken { message, id: of, frame, plugin, code: given, loc: there }
+            }
+            state.Unsupported { why } => fail state.Unsupported { why }
+        }
         code = done.code
         warm = done.warm
         links = done.links

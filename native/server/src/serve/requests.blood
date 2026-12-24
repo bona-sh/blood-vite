@@ -16,7 +16,7 @@ priv fn id_of(site: state.Site, asked: str, page: str) -> str needs { state.Stat
 }
 
 /// `transformRequest`: the module of a URL, built when it is not or when its files are different.
-priv fn module(site: state.Site, asked: str, from: Option<From>) -> Got needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+priv fn module(site: state.Site, asked: str, from: Option<From>, waited: bool) -> Got needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
     let page = "${site.config.root}/index.html"
     loop {
         let id = id_of(site, asked, page)?
@@ -35,11 +35,15 @@ priv fn module(site: state.Site, asked: str, from: Option<From>) -> Got needs { 
                 let file = url.clean(id).to_owned()
                 if deps.is_file(site.config, file) {
                     let version = version_of(id)
-                    let old = !version.is_empty() && state.State.dep_at(file) is .Some(d) && d.version != version
-                    let again = if from is .Some(f) { state.Job.Http { conn: f.conn, request: f.request.clone() } } else { state.Job.Warm(asked.clone()) }
+                    let old = !waited && !version.is_empty() && state.State.dep_at(file) is .Some(d) && d.version != version
+                    let again = if from is .Some(f) {
+                        let r = f.request.clone()
+                        r.waited = true
+                        state.Job.Http { conn: f.conn, request: r }
+                    } else { state.Job.Waited(asked.clone()) }
                     if !old && state.State.park(file, move again) { state.State.done(id, turn, .None); return .Parked }
                 }
-                let made = try { make(site, asked, id, from.is_some())? } catch {
+                let made = try { make(site, asked, id, from.is_some(), waited)? } catch {
                     Missing { message, status } => { state.State.done(id, turn, .None); state.State.forget(id); fail Missing { message, status } }
                     Denied { path } => { state.State.done(id, turn, .None); state.State.forget(id); fail Denied { path } }
                     state.Unsupported { why } => { state.State.done(id, turn, .None); fail state.Unsupported { why } }
@@ -54,9 +58,9 @@ priv fn module(site: state.Site, asked: str, from: Option<From>) -> Got needs { 
 }
 
 /// A module that the page will ask for: `warmupRequest`
-priv fn warm(site: state.Site, asked: str) needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn warm(site: state.Site, asked: str, waited: bool) needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let t = site.term
-    try { let _ = module(site, asked, .None)? } catch {
+    try { let _ = module(site, asked, .None, waited)? } catch {
         // The page asks for it, or it is not needed.
         state.Unsupported { .. } => return
         // Only what a page asks for is checked.
@@ -101,7 +105,8 @@ pub fn work(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, std
                 }
             }
             .Message { conn, message } => page_says(site, conn, message)
-            .Warm(asked) => warm(site, asked)
+            .Warm(asked) => warm(site, asked, false)
+            .Waited(asked) => warm(site, asked, true)
         }
     }
 }
@@ -257,7 +262,7 @@ priv fn transformed(site: state.Site, conn: u64, r: http.Request, vary: Vec<http
     if url.is_import(u) { u = url.without(u, "import") }
     u = url.unwrap_id(u)
     if url.is_css(u) && r.value("accept").contains("text/css") && !url.is_direct(u) { u = url.inject(u, "direct") }
-    let got = try { module(site, u, .Some(From { conn, request: r.clone() }))? } catch {
+    let got = try { module(site, u, .Some(From { conn, request: r.clone() }), r.waited)? } catch {
         Missing { status: 504, .. } => return .Answered(http.Answer { status: 504, reason: "Outdated Optimize Dep", headers: vary.clone() })
         Missing { status: 404, message } => {
             t.warn(t.yellow(message))
@@ -273,7 +278,7 @@ priv fn transformed(site: state.Site, conn: u64, r: http.Request, vary: Vec<http
         .Ready(b) => b
     }
     let is_css = url.is_css(u) && url.is_direct(u)
-    let cache = if url.has_version(u) { "max-age=31536000,immutable" } else { "no-cache" }
+    let cache = if url.has_version(u) || deps.file_of(site.config, u).is_some() { "max-age=31536000,immutable" } else { "no-cache" }
     if r.is("if-none-match", b.etag) { return .Answered(http.Answer { status: 304, headers: vary.clone(), length: .Own }) }
     let code = b.code.clone()
     match b.map {

@@ -8,7 +8,7 @@ priv fn write(root: str, name: str, content: str) needs { std.sys.Fs } fails { s
 
 priv fn site_of(c: conf.Config) -> state.Site needs { tools.Native } fails { tools.Failed } {
     state.Site {
-        config: c.clone(), cwd: c.root.clone(), transformer: tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{\"development\":true}}")?
+        config: c.clone(), cwd: c.root.clone(), definer: state.definer(c)?, transformer: tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{\"development\":true}}")?
         resolver: tools.Resolver.new(resolve.options(c))?, term: term.Term {}, port: 5173, host: "localhost", cli: conf.Cli {}
     }
 }

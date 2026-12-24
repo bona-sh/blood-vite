@@ -15,6 +15,8 @@ pub struct Request {
     keep_alive: bool
     /// `Connection: upgrade` with an `Upgrade`
     upgrade: bool
+    /// It was put aside until a dependency was bundled.
+    waited: bool = false
 }
 
 /// The value of a header, or nothing when it was not sent. The name is in lower case.

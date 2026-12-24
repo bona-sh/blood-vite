@@ -146,3 +146,53 @@ priv fn push_field(mut out: std.bytes.Bytes, name: str, value: str) {
     out.push_byte(':')
     out.push_str(value)
 }
+
+/// A place in what somebody wrote. `line` starts at 1 and `column` at 0.
+pub struct Origin { source: str, line: u64, column: u64 }
+
+priv fn digit(b: u8) -> i64 {
+    if b >= 'A' && b <= 'Z' { return (b - 'A').to_i64() }
+    if b >= 'a' && b <= 'z' { return (b - 'a').to_i64() + 26 }
+    if b >= '0' && b <= '9' { return (b - '0').to_i64() + 52 }
+    if b == '+' { 62 } else { 63 }
+}
+
+/// `originalPositionFor` of `@jridgewell/trace-mapping`: the last segment on the line that is not behind it.
+pub fn trace(map: str, line: u64, column: u64) -> Option<Origin> {
+    let v = (try std.json.Value.parse(map)).ok() ?? { return .None }
+    let .Some(m) = v.get_view("mappings") else { return .None }
+    let .Some(code) = m.as_str() else { return .None }
+    let row: u64 = 1
+    let col: i64 = 0
+    // What a segment adds up to: source, line and column
+    let now: Vec<i64> = [0, 0, 0]
+    let best: Option<Origin> = .None
+    let i: u64 = 0
+    while i < code.len() && row <= line {
+        let b = code.byte(i)
+        if b == ';' { row += 1; col = 0; i += 1; continue }
+        if b == ',' { i += 1; continue }
+        let fields: Vec<i64> = []
+        while i < code.len() && code.byte(i) != ',' && code.byte(i) != ';' {
+            let n: i64 = 0
+            let shift: i64 = 1
+            loop {
+                let d = digit(code.byte(i))
+                i += 1
+                n += (d % 32) * shift
+                shift *= 32
+                if d < 32 || i >= code.len() || shift > 1099511627776 { break }
+            }
+            fields.push(if n % 2 == 1 { -(n / 2) } else { n / 2 })
+        }
+        col += fields[0]
+        if fields.len() >= 4 { for k in 0..3 { now[k] += fields[k + 1] } }
+        if row != line || col > column.to_i64() { continue }
+        best = .None
+        if fields.len() < 4 || now[0] < 0 || now[1] < 0 || now[2] < 0 { continue }
+        let .Some(list) = v.get_view("sources") else { return .None }
+        let std.json.Value.List { items: sources } = list else { return .None }
+        if now[0].to_u64() < sources.len() && sources[now[0].to_u64()].as_str() is .Some(s) { best = .Some(Origin { source: s.clone(), line: now[1].to_u64() + 1, column: now[2].to_u64() }) }
+    }
+    best
+}

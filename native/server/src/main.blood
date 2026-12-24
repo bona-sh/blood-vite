@@ -66,6 +66,7 @@ priv fn site_of(cli: conf.Cli, c: conf.Config, cwd: str, t: term.Term, port: u16
     state.Site {
         config: c.clone(), cwd: cwd.clone(), cli: cli.clone(), term: t, port, host: host.clone()
         transformer: tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{${if c.react.is_empty() { "" } else { "\"runtime\":\"automatic\",\"refresh\":true," }}\"development\":true}}")?
+        definer: state.definer(c)?
         resolver: tools.Resolver.new(resolve.options(c))?
     }
 }
@@ -100,6 +101,7 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
             }
         }
         site.transformer.free()
+        site.definer.free()
         site.resolver.free()
         let end = match move ran {
             .Ok(end) => end

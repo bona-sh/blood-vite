@@ -8,5 +8,13 @@ test "of_itself maps as Vite does when no step made a map" {
 
 test "a map of oxc is told as Vite tells it" {
     let m = relative("{\"version\":3,\"names\":[],\"sources\":[\"/app/src/a.ts\",\"/app/node_modules/x/b.js\"],\"sourcesContent\":[\"a\",null],\"mappings\":\"AAAA\"}", "/app/src")?
-    assert m == "{\"mappings\":\"AAAA\",\"names\":[],\"sources\":[\"a.ts\",\"../node_modules/x/b.js\"],\"version\":3,\"sourcesContent\":[\"a\",null],\"ignoreList\":[1],\"x_google_ignoreList\":[1]}"
+    assert m == "{\"mappings\":\"AAAA\",\"names\":[],\"sources\":[\"a.ts\",\"../node_modules/x/b.js\"],\"version\":3,\"sourcesContent\":[\"a\",null],\"x_google_ignoreList\":[1],\"ignoreList\":[1]}"
+}
+
+test "where something was written" {
+    let map = "{\"version\":3,\"sources\":[\"/a.tsx\"],\"names\":[],\"mappings\":\"AAAA,OAAO,UAAU;;AACjB\"}"
+    assert trace(map, 1, 18) is .Some(o) && o.source == "/a.tsx" && o.line == 1 && o.column == 17
+    assert trace(map, 1, 3) is .Some(o) && o.column == 0
+    assert trace(map, 2, 0).is_none()
+    assert trace(map, 3, 5) is .Some(o) && o.line == 2 && o.column == 0
 }
