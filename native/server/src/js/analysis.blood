@@ -342,7 +342,7 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
     }
     say_pruned(state.State.link(id, imported, direct, accepted, accepts_itself, now()))
     let links: Vec<graph.Link> = []
-    let code = apply(source, "$front$hoisted", move edits, mut links)
+    let code = apply(source, "$front$hoisted", move edits, mut links)?
     Analysed { code, warm, links }
 }
 
@@ -356,14 +356,15 @@ priv fn say_pruned(gone: Vec<str>) needs { state.State } {
     state.State.say("{\"type\":\"prune\",\"paths\":[$list]}", false)
 }
 
-priv fn apply(source: str, front: str, move edits: Vec<Edit>, mut links: Vec<graph.Link>) -> str {
+priv fn apply(source: str, front: str, move edits: Vec<Edit>, mut links: Vec<graph.Link>) -> str fails { state.Unsupported } {
     if edits.is_empty() && front.is_empty() { return source.clone() }
     edits.sort_by { a, b => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
     let out = std.bytes.Bytes.with_capacity(source.len() + front.len() + edits.len() * 32)
     out.push_str(front)
     let at: u64 = 0
     for e in edits {
-        if e.from < at { continue }
+        // `import(import("./a"))`. Vite has an error of its own for it.
+        if e.from < at { fail state.Unsupported { why: "an import inside of another" } }
         out.push_str(source[at..e.from])
         let start = out.len()
         out.push_str(e.with)

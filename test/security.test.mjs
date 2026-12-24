@@ -50,8 +50,9 @@ const FILES = {
   "src/quad-colon.ts": `${"(a:".repeat(4000)}\nexport const ok = 1;\n`,
   "src/quad-angle.ts": `${"a<".repeat(4000)}\nexport const ok = 2;\n`,
   "src/many-imports.ts": `${Array.from({ length: 1400 }, (_, i) => `import "./m.js?${i}";`).join("\n")}\nexport const ok = true;\n`,
-  "src/deep-imports.js": `${"import(".repeat(500)}"./m.js"${")".repeat(500)};\n`,
   "src/lone-surrogate.js": "import './m.js'; export const s = '\ud800';\n",
+  // The last, because the native program gives it to Node.
+  "src/deep-imports.js": `${"import(".repeat(500)}"./m.js"${")".repeat(500)};\n`,
 };
 
 const backend = http.createServer((req, res) => {
@@ -315,7 +316,7 @@ await check("odd sources do not hang or stop the server", async ({ plain: { port
   }
   assert.equal((await request(port, "/src/main.ts")).status, 200);
   return statuses;
-});
+}, /an import inside of another/);
 
 await check("HEAD answers with headers only", async ({ plain: { port } }) => {
   const r = await request(port, "/src/main.ts", { method: "HEAD" });

@@ -26,6 +26,8 @@ test "what is no request" {
     assert status("hello\r\n\r\n") == "400"
     assert status("GET / HTTP/1.1\r\n\r\n") == "400"
     assert status("GET / HTTP/1.0\r\n\r\n") == "got"
+    assert status("GET ../../a HTTP/1.1\r\nHost: a\r\n\r\n") == "400"
+    assert status("GET a/b HTTP/1.1\r\nHost: a\r\n\r\n") == "400"
     assert status("GET / HTTP/2.0\r\nHost: a\r\n\r\n") == "400"
     assert status("GET /\r\nHost: a\r\n\r\n") == "400"
     assert status("GET / HTTP/1.1\r\nHost : a\r\n\r\n") == "400"

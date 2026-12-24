@@ -61,6 +61,15 @@ priv fn is_method(m: str) -> bool {
     }
 }
 
+/// What Node's parser takes: a path, `*`, or a whole URL.
+priv fn is_target(t: str) -> bool {
+    if t.is_empty() { return false }
+    if t.byte(0) == '/' || t.byte(0) == '*' { return true }
+    let i: u64 = 0
+    while i < t.len() && (t.byte(i) >= 'a' && t.byte(i) <= 'z' || t.byte(i) >= 'A' && t.byte(i) <= 'Z') { i += 1 }
+    i > 0 && t[i..].starts_with("://")
+}
+
 /// The request at the start of `data`.
 pub fn parse(data: [u8]) -> Parsed {
     // Empty lines in front of a request are allowed.
@@ -93,8 +102,8 @@ pub fn parse(data: [u8]) -> Parsed {
     let method: str = first[0..a].clone()
     let target: str = first[a + 1..b].clone()
     let version: view str = first[b + 1..]
-    if !is_method(method) || target.is_empty() || (version != "HTTP/1.1" && version != "HTTP/1.0") { return .Bad(BAD) }
-    for i in 0..target.len() { if target.byte(i) <= ' ' || target.byte(i) == 127 { return .Bad(BAD) } }
+    if !is_method(method) || !is_target(target) || (version != "HTTP/1.1" && version != "HTTP/1.0") { return .Bad(BAD) }
+    for i in 0..target.len() { if target.byte(i) <= ' ' || target.byte(i) >= 127 { return .Bad(BAD) } }
     let headers: Vec<Header> = []
     for l in 1..lines.len() {
         let line: view str = lines[l]
