@@ -1,6 +1,6 @@
 // The server gives itself to Node while a browser has a page of it open.
 //
-//   node native/fixtures/handover.mjs <a vanilla-ts project with node_modules> <the server>
+//   node native/fixtures/handover.mjs <a vanilla-ts project with blood-vite as vite> [<the server>]
 //
 // Something that the native engine does not have is put into the project after the first load. The
 // next load has to end, without a hand on it, in a page that Vite made: same port, same process.
@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { launchBrowser } from "../../test/templates/projects.mjs";
 
-const [source, server] = process.argv.slice(2).map((p) => path.resolve(p));
+const [source, server = "node_modules/.bin/vite"] = process.argv.slice(2).map((p) => path.resolve(p));
 const PORT = 5394;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mark = "\ndocument.querySelector('h1')!.textContent = 'MARK ' + m\n";
@@ -33,7 +33,7 @@ for (const [name, files] of Object.entries(cases)) {
   fs.cpSync(source, app, { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
   const env = { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}`, NO_COLOR: "1" };
   delete env.BLOOD_VITE_ENGINE;
-  const child = spawn(server, ["--port", `${PORT}`, "--strictPort"], { cwd: app, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(path.resolve(app, server), ["--port", `${PORT}`, "--strictPort"], { cwd: app, env, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   child.stderr.on("data", (d) => (out += d));

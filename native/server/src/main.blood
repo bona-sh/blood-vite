@@ -13,6 +13,9 @@ pub fn main() -> u8 {
         let cli = conf.read_cli(args) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
         let config = conf.load(cli, cwd) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
         if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("print") {
+            let site = site_of(cli, config, cwd, term.Term.new(.Silent, false), 0, "") catch { tools.Failed { .. } => return hand_over(args, config.root, "these options", .None) }
+            let seen = deps.survey(site, std.u64.MAX / 2)
+            if !seen.strange.is_empty() { return hand_over(args, config.root, seen.strange, .None) }
             let _ = try std.sys.Stdio.write_out("{\"engine\":\"native\",\"config\":${config.to_json()}}\n")
             return 0
         }
@@ -28,6 +31,9 @@ pub fn main() -> u8 {
         }
     }
 }
+
+/// For how long a start may look for what only Node has
+priv const SURVEY: u64 = 150000000
 
 priv enum Ended {
     Exit(u8)
@@ -87,7 +93,16 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
     let ended = loop {
         let site = site_of(cli, c, cwd, t, l.port, l.name) catch { tools.Failed { problems, .. } => break not_started(t, problems) }
         if lock is .Some(mine) { let held = mine.clone(); held.publish(c, .Some((l.local.clone(), l.network.clone()))); lock = .Some(held) }
+        // Better now than in front of a page.
+        let seen = deps.survey(site, SURVEY)
+        if !seen.strange.is_empty() {
+            site.transformer.free()
+            site.definer.free()
+            site.resolver.free()
+            break Ended.Node { why: seen.strange, port: l.port }
+        }
         let begin = deps.look(site)
+        begin.found = seen.found.clone()
         if again {
             note("{\"event\":\"restart\",\"engine\":\"native\",\"pid\":${std.sys.Process.pid()},\"port\":${l.port},\"config\":${c.to_json()}}")
             t.info("${t.stamp(.Info)} server restarted.")

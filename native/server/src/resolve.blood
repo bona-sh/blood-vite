@@ -34,9 +34,15 @@ priv fn is_bare(spec: str) -> bool {
 /// `getOptimizedDepId`
 priv fn id_of(d: deps.Dep) -> str { "${d.file}?v=${d.version}" }
 
+/// What oxc puts into code when it cannot leave the syntax as it is: `builtin:oxc-runtime` has the files.
+pub const HELPERS: str = "@oxc-project/runtime/helpers/"
+
+pub fn helper(spec: str) -> str { "the helpers of oxc for decorators and other new syntax (`${spec[HELPERS.len()..]}`)" }
+
 /// The id of what `spec` means in `importer`, or nothing when it is not there.
 pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
     let c = site.config
+    if spec.starts_with(HELPERS) { fail state.Unsupported { why: helper(spec) } }
     if !c.react.is_empty() {
         if spec == react.RUNTIME { return .Some(spec.clone()) }
         if spec == react.PREAMBLE || spec == "\0${react.PREAMBLE}" { return .Some("\0${react.PREAMBLE}") }

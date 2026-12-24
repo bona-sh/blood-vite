@@ -29,6 +29,8 @@ pub struct Begin {
     /// The book is of the disk and still right: nothing has to be bundled.
     warm: bool
     stamp: str
+    /// What `survey` has found already
+    found: Option<Vec<Found>>
 }
 
 /// `init`: what is on the disk, when it is still right. Says so when it is not, before the server says that
@@ -44,23 +46,23 @@ pub fn look(site: state.Site) -> Begin needs { std.sys.Fs, std.sys.Env, std.sys.
     else if (try std.sys.Fs.read_text("$dir/_metadata.json")).ok() is .Some(json) && read(json, dir) is .Some(b) {
         if b.lock != now.lock { why = "Re-optimizing dependencies because lockfile has changed" }
         else if b.config != now.config { why = "Re-optimizing dependencies because vite config has changed" }
-        else { return Begin { book: b.clone(), warm: true, stamp } }
+        else { return Begin { book: b.clone(), warm: true, stamp, found: .None } }
     }
     if !why.is_empty() { t.info("${t.stamp(.Info)} ${t.dim("(client)")} $why") }
-    Begin { book: move now, warm: false, stamp }
+    Begin { book: move now, warm: false, stamp, found: .None }
 }
 
-/// `true` when everything has to be bundled.
-pub fn open(site: state.Site, move begin: Begin) -> bool needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+/// Nothing, when the bundle on the disk is still right. Else everything has to be bundled: what `survey` found.
+pub fn open(site: state.Site, move begin: Begin) -> Option<Option<Vec<Found>>> needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let c = site.config
     let t = site.term
     let dir = dir_of(c)
     remove_old(c.cache_dir)
-    let Begin { book, warm, stamp } = move begin
+    let Begin { book, warm, stamp, found } = move begin
     if warm {
         state.State.open_book(move book, dir, stamp)
         state.State.scanned()
-        return false
+        return .None
     }
     drop(dir)
     state.State.open_book(move book, dir, stamp)
@@ -70,7 +72,7 @@ pub fn open(site: state.Site, move begin: Begin) -> bool needs { state.State, to
         if src.starts_with("/") && is_optimizable(src) { let _ = state.State.need(id, src, std.sys.Clock.now()) }
         else { t.warn("${if src.is_empty() { "Failed to resolve dependency" } else { "Cannot optimize dependency" }}: ${t.cyan(id)}, present in client 'optimizeDeps.include'") }
     }
-    true
+    .Some(found)
 }
 
 /// What goes on between two bundles
@@ -84,9 +86,9 @@ priv struct Going {
 }
 
 /// Bundles until the server is over. Something that cannot be bundled here is for Node.
-pub fn keep(site: state.Site, cold: bool) needs { Hooks, state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    let g = Going { ran: !cold, to_log: [], log_at: .None, turn: js.now() }
-    try { if cold { begin(site, mut g)? } } catch { Refused { why } => { state.State.scanned(); state.State.stop(why); return } }
+pub fn keep(site: state.Site, cold: Option<Option<Vec<Found>>>) needs { Hooks, state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let g = Going { ran: cold.is_none(), to_log: [], log_at: .None, turn: js.now() }
+    try { if cold is .Some(known) { begin(site, known, mut g)? } } catch { Refused { why } => { state.State.scanned(); state.State.stop(why); return } }
     while !state.State.is_over() {
         let now = std.sys.Clock.now()
         let next: u64 = 0
@@ -108,9 +110,9 @@ pub fn keep(site: state.Site, cold: bool) needs { Hooks, state.State, tools.Nati
 }
 
 /// The first bundle: of what is found in the files, and of what the first page needs beyond that.
-priv fn begin(site: state.Site, mut g: Going) needs { Hooks, state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Refused } {
+priv fn begin(site: state.Site, surveyed: Option<Vec<Found>>, mut g: Going) needs { Hooks, state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Refused } {
     let t = site.term
-    let found = try { scan(site)? }
+    let found = try { if surveyed is .Some(list) { list.clone() } else { scan(site)? } }
     if found is .Err(NotScanned { message }) {
         t.error("${t.stamp(.Error)} ${t.dim("(client)")} ${t.red("(!) Failed to run dependency scan. Skipping dependency pre-bundling. Error: $message")}")
         state.State.scanned()
