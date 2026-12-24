@@ -1,0 +1,250 @@
+/// What JavaScript does with text, for text that is UTF-8.
+namespace text
+
+/// UTF-16 units of `s`: a column of a source map, or `length` in JavaScript.
+pub fn len16(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        // A character starts here; the ones of four bytes are two units.
+        if b < 128 || b >= 192 { n += 1 }
+        if b >= 240 { n += 1 }
+    }
+    n
+}
+
+/// The byte where `units` UTF-16 units of `s` end.
+pub fn at16(s: str, units: u64) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() && n < units {
+        let b = s.byte(i)
+        n += if b >= 240 { 2 } else { 1 }
+        i += 1
+        while i < s.len() && (s.byte(i) & 192) == 128 { i += 1 }
+    }
+    i
+}
+
+/// How many bytes the white space of `\s` at `i` has, or 0 when there is none.
+pub fn space_at(s: str, i: u64) -> u64 {
+    let b = s.byte(i)
+    if b == ' ' || (b >= 9 && b <= 13) { return 1 }
+    if b < 128 { return 0 }
+    if b == 194 && i + 1 < s.len() && s.byte(i + 1) == 160 { return 2 }
+    if i + 2 >= s.len() { return 0 }
+    let c = s.byte(i + 1)
+    let d = s.byte(i + 2)
+    if b == 226 && c == 128 && (d <= 138 || d == 168 || d == 169 || d == 175) { return 3 }
+    if (b == 226 && c == 129 && d == 159) || (b == 227 && c == 128 && d == 128) { return 3 }
+    if (b == 239 && c == 187 && d == 191) || (b == 225 && c == 154 && d == 128) { return 3 }
+    0
+}
+
+/// `\w`
+pub fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+
+pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// `trim()`
+pub fn trim(s: str) -> view str {
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && space_at(s, from) > 0 { from += space_at(s, from) }
+    let end = from
+    let i = from
+    while i < to {
+        let n = space_at(s, i)
+        if n > 0 { i += n } else { i += 1; end = i }
+    }
+    s[from..end]
+}
+
+/// ASCII letters in lower case.
+pub fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { out.push_byte(std.text.ascii_lower(s.byte(i))) }
+    of(move out)
+}
+
+/// Text from bytes that were put together from text.
+pub fn of(move b: std.bytes.Bytes) -> str { std.bytes.Bytes.into_str_lossy(move b) }
+
+pub fn find(s: str, what: str, from: u64 = 0) -> Option<u64> { (try s.find_from(what, from)).ok() }
+
+pub fn rfind(s: str, what: str) -> Option<u64> { (try std.text.rfind(s, what)).ok() }
+
+/// `JSON.stringify` of a text.
+pub fn quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + s.len() / 8 + 2)
+    push_quoted(mut out, s)
+    of(move out)
+}
+
+pub fn push_quoted(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 32 && b != '"' && b != '\\' { continue }
+        out.push_str_range(s, from, i - from)
+        from = i + 1
+        out.push_byte('\\')
+        if b == '"' || b == '\\' { out.push_byte(b) }
+        else if b == '\n' { out.push_byte('n') }
+        else if b == '\r' { out.push_byte('r') }
+        else if b == '\t' { out.push_byte('t') }
+        else if b == 8 { out.push_byte('b') }
+        else if b == 12 { out.push_byte('f') }
+        else {
+            out.push_str("u00")
+            out.push_byte(std.enc.hex_digit_lower((b >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_lower((b & 15).to_u64()))
+        }
+    }
+    out.push_str_range(s, from, s.len() - from)
+    out.push_byte('"')
+}
+
+/// The package `escape-html`, which Vite uses for tags and error pages.
+pub fn escape_html(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '&' { out.push_str("&amp;") }
+        else if b == '<' { out.push_str("&lt;") }
+        else if b == '>' { out.push_str("&gt;") }
+        else if b == '"' { out.push_str("&quot;") }
+        else if b == '\'' { out.push_str("&#39;") }
+        else { out.push_byte(b) }
+    }
+    of(move out)
+}
+
+/// `getHash()`: the first `n` hex digits of SHA-256.
+pub fn hash(s: str, n: u64 = 8) -> str {
+    let all = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(s)))
+    all[0..n].clone()
+}
+
+/// The package `etag`, of a body.
+pub fn etag(body: [u8]) -> str {
+    if body.len() == 0 { return "W/\"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk\"" }
+    let digest = std.crypto.sha1(body)
+    let text = std.enc.base64_str(digest, .Standard)
+    let out: str = "W/\""
+    out.push(hex(body.len()))
+    out.push("-")
+    out.push(text[0..27])
+    out.push("\"")
+    out
+}
+
+pub fn hex(n: u64) -> str {
+    if n == 0 { return "0" }
+    let digits: u64 = 0
+    let m = n
+    while m > 0 { digits += 1; m = m >> 4 }
+    let out = std.bytes.Bytes.new()
+    for i in 0..digits { out.push_byte(std.enc.hex_digit_lower((n >> ((digits - 1 - i) * 4)) & 15)) }
+    of(move out)
+}
+
+/// Where a line and a column are, counted as Vite does: lines from 1, columns from 0 in UTF-16.
+@derive(Copy, Eq, Show)
+pub struct Pos {
+    line: u64
+    column: u64
+}
+
+pub fn pos_at(s: str, at: u64) -> Pos {
+    let line: u64 = 1
+    let start: u64 = 0
+    for i in 0..std.num.min(at, s.len()) {
+        if s.byte(i) == '\n' { line += 1; start = i + 1 }
+    }
+    Pos { line, column: len16(s[start..std.num.min(at, s.len())]) }
+}
+
+/// `/\r?\n/` as `split` does it.
+pub fn lines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) != '\n' { continue }
+        let end = if i > start && s.byte(i - 1) == '\r' { i - 1 } else { i }
+        out.push(s[start..end].clone())
+        start = i + 1
+    }
+    out.push(s[start..].clone())
+    out
+}
+
+priv const SHOWN: u64 = 120
+
+/// `generateCodeFrame()`: the lines around `from`, with what is meant underlined. Both are bytes.
+pub fn frame(source: str, from: u64, to: Option<u64> = .None) -> str {
+    let start = len16(source[0..std.num.min(from, source.len())])
+    let end = if to is .Some(t) { len16(source[0..std.num.min(t, source.len())]) } else { start }
+    let total = len16(source)
+    let last = if to is .Some(t) { pos_at(source, t).line } else { pos_at(source, from).line + 2 }
+    let width = std.num.max(3, std.text.show(last).len() + 1)
+    let all = lines(source)
+    // Lengths of the line ends, which can be `\r\n`.
+    let ends: Vec<u64> = []
+    let b: u64 = 0
+    for l in all {
+        b += l.len()
+        let n: u64 = if b < source.len() && source.byte(b) == '\r' { 2 } else if b < source.len() { 1 } else { 0 }
+        ends.push(n)
+        b += n
+    }
+    let out: Vec<str> = []
+    let count: u64 = 0
+    for i in 0..all.len() {
+        count += len16(all[i])
+        if count < start { count += ends[i]; continue }
+        let j = if i >= 2 { i - 2 } else { 0 }
+        while j < all.len() && (j <= i + 2 || end > count) {
+            let line: view str = all[j]
+            let length = len16(line)
+            let before = if count >= length { count - length } else { 0 }
+            let pad = if start > before { start - before } else { 0 }
+            let under = std.num.max(1, if end > count { if length > pad { length - pad } else { 0 } } else { end - start })
+            let shown: str = line.to_owned()
+            let under_pad = pad
+            if length > SHOWN {
+                let first: u64 = 0
+                if j == i {
+                    if under > SHOWN { first = pad } else {
+                        let center = pad + under / 2
+                        first = if center > SHOWN / 2 { center - SHOWN / 2 } else { 0 }
+                    }
+                    under_pad = (if pad > first { pad - first } else { 0 }) + (if first > 0 { 3 } else { 0 })
+                }
+                let head: str = if first > 0 { "..." } else { "" }
+                let tail: str = if length - first > SHOWN { "..." } else { "" }
+                let take = SHOWN - head.len() - tail.len()
+                let a = at16(line, first)
+                let z = at16(line, first + take)
+                shown = "$head${line[a..z]}$tail"
+            }
+            let number = std.text.show(j + 1)
+            out.push("$number${std.text.repeat(" ", width - number.len())}|  $shown")
+            let margin = std.text.repeat(" ", width)
+            if j == i {
+                out.push("$margin|  ${std.text.repeat(" ", under_pad)}${std.text.repeat("^", std.num.min(under, SHOWN))}")
+            } else if j > i {
+                if end > count {
+                    let more = std.num.max(std.num.min(end - count, length), 1)
+                    out.push("$margin|  ${std.text.repeat("^", std.num.min(more, SHOWN))}")
+                }
+                count += ends[i] + length
+            }
+            j += 1
+        }
+        break
+    }
+    let _ = total
+    std.text.join(out, "\n")
+}

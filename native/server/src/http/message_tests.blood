@@ -1,0 +1,62 @@
+namespace http
+
+priv fn status(s: str) -> str {
+    match parse(std.bytes.of_str(s)) {
+        .More => "more"
+        .Bad(said) => said[9..12].clone()
+        .Got { .. } => "got"
+    }
+}
+
+test "a request" {
+    let sent = "GET /a%20b?c HTTP/1.1\r\nHost: localhost:1\r\nAccept:  */* \r\nIF-None-Match: W/\"1\"\r\n\r\nGET /next"
+    let .Got { request, taken, body, chunked } = parse(std.bytes.of_str(sent)) else { assert false; return }
+    assert request.method == "GET" && request.target == "/a%20b?c" && request.keep_alive && !request.upgrade
+    assert request.value("accept") == "*/*" && request.value("if-none-match") == "W/\"1\"" && request.header("origin").is_none()
+    assert sent[taken..] == "GET /next" && body == 0 && !chunked
+}
+
+test "every cut of a request is waited for" {
+    let sent = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\n"
+    for n in 0..sent.len() { assert status(sent[0..n]) == "more" }
+    assert parse(std.bytes.of_str(sent)) is .Got { body, .. } && body == 3
+}
+
+test "what is no request" {
+    assert status("hello\r\n\r\n") == "400"
+    assert status("GET / HTTP/1.1\r\n\r\n") == "400"
+    assert status("GET / HTTP/1.0\r\n\r\n") == "got"
+    assert status("GET / HTTP/2.0\r\nHost: a\r\n\r\n") == "400"
+    assert status("GET /\r\nHost: a\r\n\r\n") == "400"
+    assert status("GET / HTTP/1.1\r\nHost : a\r\n\r\n") == "400"
+    assert status("GET / HTTP/1.1\r\nHost: a\r\n folded\r\n\r\n") == "400"
+    assert status("GET / HTTP/1.1\r\nHost: a\nX: b\r\n\r\n") == "400"
+    // Two servers must not see two different requests in this.
+    assert status("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n") == "400"
+    assert status("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\n") == "400"
+    assert status("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: +3\r\n\r\n") == "400"
+    assert status("GET / HTTP/1.1\r\nHost: a\r\nX: ${std.text.repeat("x", 17000)}") == "431"
+    assert status("\u{16}\u{3}\u{1}") == "400"
+}
+
+test "an upgrade" {
+    let sent = "GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\n"
+    assert parse(std.bytes.of_str(sent)) is .Got { request, .. } && request.upgrade && request.keep_alive
+}
+
+test "an answer" {
+    let a = Answer { status: 200, body: std.bytes.of_str("hi") }
+    a.with("Vary", "Origin")
+    a.with("X", "a\r\nY: b")
+    let out = std.bytes.Bytes.new()
+    push_answer(mut out, a, "now", true, false)
+    assert text.of(move out) == "HTTP/1.1 200 OK\r\nVary: Origin\r\nX: aY: b\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nhi"
+    let head = std.bytes.Bytes.new()
+    push_answer(mut head, a, "now", false, true)
+    assert text.of(move head) == "HTTP/1.1 200 OK\r\nVary: Origin\r\nX: aY: b\r\nDate: now\r\nConnection: close\r\n\r\n"
+}
+
+test "a date" {
+    assert date_of(1798112400) == "Thu, 24 Dec 2026 11:40:00 GMT"
+    assert date_of(951782400) == "Tue, 29 Feb 2000 00:00:00 GMT"
+}

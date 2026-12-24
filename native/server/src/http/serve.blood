@@ -1,0 +1,383 @@
+namespace http
+
+/// What a connection has for the workers.
+pub enum Ask {
+    Request { conn: u64, request: Request }
+    /// A text from the page, over its WebSocket.
+    Message { conn: u64, message: str }
+    /// Something else that a worker is to do. The loop knows nothing about it.
+    Other(str)
+}
+
+pub enum What {
+    Answer(Answer)
+    /// A text over the WebSocket
+    Text(str)
+    /// The server ends, and why.
+    Stop(str)
+}
+
+pub struct Reply {
+    /// The connection, or `ALL` for every WebSocket.
+    conn: u64
+    what: What
+}
+
+pub const ALL: u64 = 0
+
+/// Between the loop and the workers. Everything on it returns at once.
+pub shareable service Desk {
+    fn ask(move a: Ask)
+    fn replies() -> Vec<Reply>
+    /// How many WebSockets are open.
+    fn sockets(n: u64)
+}
+
+@derive(Eq, Show)
+pub enum End {
+    Signal(std.sys.Signal)
+    Stopped(str)
+}
+
+priv struct Conn {
+    raw: i32
+    /// Never the same twice, so that a late answer does not go to another connection.
+    id: u64
+    open: bool
+    input: std.bytes.Bytes
+    output: std.bytes.Bytes
+    sent: u64
+    /// A worker has its request.
+    busy: bool
+    /// Close when the output is sent.
+    closing: bool
+    /// Sent everything, waiting for the other side to end, so that it sees the answer.
+    ending: bool
+    /// The other side sends no more.
+    ended: bool
+    socket: bool
+    silent: bool
+    /// What is left of a body.
+    skip: u64
+    keep_alive: bool
+    head: bool
+    reads: bool
+    writes: bool
+    /// When something last happened, in ns.
+    last: u64
+    /// The parts of a message so far.
+    message: Vec<u8>
+    parts: bool
+}
+
+pub struct Loop {
+    priv conns: Vec<Conn>
+    priv free: Vec<u64>
+    priv next: u64
+    priv open: u64
+    priv sockets: u64
+    /// Too many files are open: no new connection until one ends.
+    priv full: bool
+}
+
+pub fn Loop.new() -> Loop { Loop { conns: [], free: [], next: 1, open: 0, sockets: 0, full: false } }
+
+priv const LISTENERS: u64 = 1048576
+pub const WAKE: u64 = 2097152
+priv const SIGNALS: u64 = 2097153
+priv const FIRST: u64 = 4194304
+
+priv const SECOND: u64 = 1000000000
+priv const IDLE: u64 = 6000000000
+priv const HEAD_TIME: u64 = 60000000000
+/// A connection that has more than this waiting is not read from.
+priv const INPUT: u64 = 262144
+/// macOS lets a program have 256 files open, and the workers need some.
+pub const MAX_CONNS: u64 = 200
+
+/// Serves until a signal or a `Stop`. The listeners stay open, every connection is closed.
+pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signals: std.sys.SignalWatcher) -> End needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
+    for i in 0..listeners.len() {
+        std.sys.Poll.register(mut poller, listeners[i], std.sys.Token { raw: LISTENERS + i }, std.sys.Interest.of(.Readable))?
+    }
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: SIGNALS }, std.sys.Interest.of(.Readable))?
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let swept = std.sys.Clock.now()
+    let end = loop {
+        std.sys.Poll.wait(mut poller, mut events, .Some(if l.open > l.sockets || l.full { SECOND } else { SECOND * 60 }))?
+        let stop: Option<End> = .None
+        let accept = false
+        for e in events {
+            let t = e.token.raw
+            if t == WAKE { continue }
+            if t == SIGNALS {
+                while std.sys.Signals.try_recv(signals)? is .Some(s) { stop = .Some(End.Signal(s)) }
+            } else if t < FIRST { accept = true }
+            else {
+                let i = (t - FIRST) & 1048575
+                if i < l.conns.len() && l.conns[i].open && FIRST + i + ((l.conns[i].id & 1048575) << 24) == t {
+                    if e.readable || e.hangup { l.readable(mut poller, i) }
+                    if l.conns[i].open && e.writable { l.flush(mut poller, i) }
+                }
+            }
+        }
+        // First the answers that are ready, then new work.
+        for r in move Desk.replies() {
+            let Reply { conn, what } = move r
+            match move what {
+                .Stop(why) => { stop = .Some(End.Stopped(why)) }
+                .Text(message) => l.send_text(mut poller, conn, message)
+                .Answer(a) => l.answer(mut poller, conn, a)
+            }
+        }
+        if stop is .Some(_) { break stop }
+        if accept { for i in 0..listeners.len() { l.accept(mut poller, listeners, i) } }
+        let now = std.sys.Clock.now()
+        if now - swept > SECOND {
+            swept = now
+            l.sweep(mut poller, now)
+            if l.full && l.open < MAX_CONNS {
+                l.full = false
+                for i in 0..listeners.len() { let _ = try std.sys.Poll.register(mut poller, listeners[i], std.sys.Token { raw: LISTENERS + i }, std.sys.Interest.of(.Readable)) }
+            }
+        }
+    }
+    for i in 0..l.conns.len() { if l.conns[i].open { l.close(mut poller, i) } }
+    for raw in listeners { let _ = try std.sys.Poll.deregister(mut poller, raw) }
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) { let _ = try std.sys.Poll.deregister_fd(mut poller, fd) }
+    end ?? End.Stopped("")
+}
+
+priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], which: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    loop {
+        if l.full { return }
+        let listener = std.os.from_raw(listeners[which])
+        let got = try { std.os.into_raw(std.sys.Net.accept_nonblocking(listener)?) }
+        let _ = std.os.into_raw(move listener)
+        let raw = match got {
+            .Ok(raw) => raw
+            .Err(e) => {
+                if e.kind == .WouldBlock { return }
+                if e.kind is .Other { code } && (code == 24 || code == 23) { l.pause(mut poller, listeners) }
+                return
+            }
+        }
+        let i: u64 = 0
+        let conn = Conn {
+            raw, id: l.next, open: true, input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new(), sent: 0
+            busy: false, closing: false, ending: false, ended: false, socket: false, silent: false, skip: 0
+            keep_alive: true, head: false, reads: true, writes: false, last: std.sys.Clock.now(), message: [], parts: false
+        }
+        l.next += 1
+        if (try l.free.pop()).ok() is .Some(slot) { i = slot; l.conns[i] = move conn } else { i = l.conns.len(); l.conns.push(move conn) }
+        l.open += 1
+        let token = l.token(i)
+        if (try std.sys.Poll.register(mut poller, raw, token, std.sys.Interest.of(.Readable))).is_err() { l.close(mut poller, i) }
+        if l.open >= MAX_CONNS { l.pause(mut poller, listeners) }
+    }
+}
+
+priv fn Loop.pause(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32]) needs { std.sys.Poll } {
+    l.full = true
+    for raw in listeners { let _ = try std.sys.Poll.deregister(mut poller, raw) }
+}
+
+priv fn Loop.token(l: Loop, i: u64) -> std.sys.Token { std.sys.Token { raw: FIRST + i + ((l.conns[i].id & 1048575) << 24) } }
+
+priv fn Loop.close(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { std.sys.Poll, std.sys.Net } {
+    let raw = l.conns[i].raw
+    let _ = try std.sys.Poll.deregister(mut poller, raw)
+    let _ = try std.sys.Net.close(std.os.from_raw(raw))
+    l.conns[i].open = false
+    l.conns[i].input = std.bytes.Bytes.new()
+    l.conns[i].output = std.bytes.Bytes.new()
+    l.conns[i].message = []
+    l.open -= 1
+    if l.conns[i].socket { l.sockets -= 1 }
+    l.free.push(i)
+}
+
+/// Tells the poller what this connection waits for.
+priv fn Loop.watch(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { std.sys.Poll, std.sys.Net } {
+    let reads = !l.conns[i].ended && l.conns[i].input.len() < INPUT
+    let writes = l.conns[i].sent < l.conns[i].output.len()
+    if reads == l.conns[i].reads && writes == l.conns[i].writes { return }
+    let had = l.conns[i].reads || l.conns[i].writes
+    l.conns[i].reads = reads
+    l.conns[i].writes = writes
+    let raw = l.conns[i].raw
+    let token = l.token(i)
+    let interest = if reads && writes { std.sys.Interest.of(.Readable).with(.Writable) } else if reads { std.sys.Interest.of(.Readable) } else { std.sys.Interest.of(.Writable) }
+    let done = if !reads && !writes { try std.sys.Poll.deregister(mut poller, raw) }
+        else if had { try std.sys.Poll.modify(mut poller, raw, token, interest) }
+        else { try std.sys.Poll.register(mut poller, raw, token, interest) }
+    if done.is_err() { l.close(mut poller, i) }
+}
+
+priv fn Loop.readable(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let fd = std.os.from_raw(l.conns[i].raw)
+    let got = try std.sys.Net.recv_upto(fd, mut l.conns[i].input, 65536)
+    let _ = std.os.into_raw(move fd)
+    match got {
+        .Ok(n) => {
+            l.conns[i].last = std.sys.Clock.now()
+            if n == 0 { l.conns[i].ended = true }
+        }
+        .Err(e) => {
+            if e.kind != .WouldBlock && !e.is_interrupted() { l.close(mut poller, i) }
+            return
+        }
+    }
+    if l.conns[i].ending || l.conns[i].silent { l.conns[i].input.clear() }
+    if l.conns[i].ended && (l.conns[i].ending || l.conns[i].silent || l.conns[i].socket) { l.close(mut poller, i); return }
+    l.pump(mut poller, i)
+}
+
+/// Takes what there is to take from the input.
+priv fn Loop.pump(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    while !l.conns[i].busy && !l.conns[i].closing && !l.conns[i].silent && l.conns[i].input.len() > 0 {
+        if l.conns[i].socket {
+            if !l.frame(i) { break }
+            continue
+        }
+        if l.conns[i].skip > 0 {
+            let n = std.num.min(l.conns[i].skip, l.conns[i].input.len())
+            l.conns[i].input.consume(n)
+            l.conns[i].skip -= n
+            continue
+        }
+        let parsed = parse(l.conns[i].input.view_of())
+        match move parsed {
+            .More => break
+            .Bad(said) => {
+                l.conns[i].output.push_str(said)
+                l.conns[i].closing = true
+            }
+            .Got { request, taken, body, chunked } => {
+                l.conns[i].input.consume(taken)
+                l.conns[i].skip = body
+                l.conns[i].keep_alive = request.keep_alive && !chunked
+                l.conns[i].head = request.method == "HEAD"
+                l.conns[i].busy = true
+                Desk.ask(.Request { conn: l.conns[i].id, request: move request })
+            }
+        }
+    }
+    // The other side is done and there is nothing left to say.
+    if l.conns[i].ended && !l.conns[i].busy && !l.conns[i].closing { l.conns[i].closing = true }
+    l.flush(mut poller, i)
+}
+
+/// One WebSocket frame. `false` when not all of it is here.
+priv fn Loop.frame(mut l: Loop, i: u64) -> bool needs { Desk } {
+    match move ws.read_frame(l.conns[i].input.view_of()) {
+        .More => return false
+        .Bad(code) => {
+            ws.push_close(mut l.conns[i].output, code)
+            l.conns[i].closing = true
+        }
+        .Frame { opcode, last, payload, taken } => {
+            l.conns[i].input.consume(taken)
+            if opcode == ws.PING { ws.push_frame(mut l.conns[i].output, ws.PONG, payload.view_of()) }
+            else if opcode == ws.CLOSE {
+                let code: u16 = if payload.len() >= 2 { (payload[0].to_u16() << 8) | payload[1].to_u16() } else { 1000 }
+                ws.push_close(mut l.conns[i].output, code)
+                l.conns[i].closing = true
+            } else if opcode < 8 {
+                let bad = if opcode == 0 { !l.conns[i].parts } else { l.conns[i].parts }
+                if bad || l.conns[i].message.len() + payload.len() > ws.MAX_MESSAGE {
+                    ws.push_close(mut l.conns[i].output, if bad { 1002 } else { 1009 })
+                    l.conns[i].closing = true
+                    return true
+                }
+                l.conns[i].message.append_move(move payload)
+                l.conns[i].parts = !last
+                if last {
+                    let message = std.mem.take(mut l.conns[i].message)
+                    let said = (try std.text.from_utf8_slice(message.view_of())).ok()
+                    if said is .Some(s) { Desk.ask(.Message { conn: l.conns[i].id, message: s.clone() }) }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Sends what the socket takes now.
+priv fn Loop.flush(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    while l.conns[i].sent < l.conns[i].output.len() {
+        let fd = std.os.from_raw(l.conns[i].raw)
+        let got = try std.sys.Net.send_from(fd, l.conns[i].output, l.conns[i].sent)
+        let _ = std.os.into_raw(move fd)
+        match got {
+            .Ok(n) => { l.conns[i].sent += n; l.conns[i].last = std.sys.Clock.now() }
+            .Err(e) => {
+                if e.is_interrupted() { continue }
+                if e.kind != .WouldBlock { l.close(mut poller, i); return }
+                break
+            }
+        }
+    }
+    if l.conns[i].sent == l.conns[i].output.len() && l.conns[i].sent > 0 {
+        // A large answer does not keep its memory.
+        if l.conns[i].output.cap() > 65536 { l.conns[i].output = std.bytes.Bytes.new() } else { l.conns[i].output.clear() }
+        l.conns[i].sent = 0
+    }
+    if l.conns[i].closing && l.conns[i].output.len() == 0 && !l.conns[i].ending {
+        if l.conns[i].ended { l.close(mut poller, i); return }
+        let fd = std.os.from_raw(l.conns[i].raw)
+        let gone = (try std.sys.Net.shutdown_write(fd)).is_err()
+        let _ = std.os.into_raw(move fd)
+        if gone { l.close(mut poller, i); return }
+        l.conns[i].ending = true
+        l.conns[i].input.clear()
+    }
+    l.watch(mut poller, i)
+}
+
+priv fn Loop.find(l: Loop, id: u64) -> Option<u64> {
+    for i in 0..l.conns.len() { if l.conns[i].open && l.conns[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn Loop.answer(mut l: Loop, mut poller: std.sys.Poller, id: u64, a: Answer) needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let .Some(i) = l.find(id) else { return }
+    if a.then == .Silence { l.conns[i].busy = false; l.conns[i].silent = true; l.conns[i].input.clear(); return }
+    let keep = l.conns[i].keep_alive && a.then != .Close
+    let head = l.conns[i].head
+    let date = date_of(std.time.wall_ns() / 1000000000)
+    push_answer(mut l.conns[i].output, a, date, keep, head)
+    l.conns[i].busy = false
+    if a.then == .Socket {
+        l.conns[i].socket = true
+        l.sockets += 1
+        Desk.sockets(l.sockets)
+    } else if a.then == .Goodbye {
+        ws.push_close(mut l.conns[i].output, 1000)
+        l.conns[i].closing = true
+    } else if !keep { l.conns[i].closing = true }
+    l.pump(mut poller, i)
+}
+
+priv fn Loop.send_text(mut l: Loop, mut poller: std.sys.Poller, id: u64, message: str) needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    for i in 0..l.conns.len() {
+        if !l.conns[i].open || !l.conns[i].socket || l.conns[i].closing || (id != ALL && l.conns[i].id != id) { continue }
+        // A page that takes nothing any more, as one that is stopped in its debugger, does not cost memory without end.
+        if l.conns[i].output.len() - l.conns[i].sent > 16777216 { l.close(mut poller, i); continue }
+        ws.push_frame(mut l.conns[i].output, ws.TEXT, std.bytes.of_str(message))
+        l.flush(mut poller, i)
+    }
+    Desk.sockets(l.sockets)
+}
+
+/// Ends connections that nobody uses, as Node does after its times.
+priv fn Loop.sweep(mut l: Loop, mut poller: std.sys.Poller, now: u64) needs { Desk, std.sys.Poll, std.sys.Net } {
+    for i in 0..l.conns.len() {
+        if !l.conns[i].open || (l.conns[i].socket && !l.conns[i].ending) || l.conns[i].silent || l.conns[i].busy || l.conns[i].output.len() > 0 { continue }
+        let quiet = if now > l.conns[i].last { now - l.conns[i].last } else { 0 }
+        if quiet > (if l.conns[i].input.len() > 0 { HEAD_TIME } else { IDLE }) { l.close(mut poller, i) }
+    }
+    Desk.sockets(l.sockets)
+}

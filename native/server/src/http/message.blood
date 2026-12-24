@@ -1,0 +1,263 @@
+/// HTTP/1.1 requests and answers, as Node's server reads and writes them.
+namespace http
+
+pub struct Header {
+    /// In lower case in a request, as it is to be sent in an answer.
+    name: str
+    value: str
+}
+
+pub struct Request {
+    method: str
+    /// As sent, `/a%20b?c`
+    target: str
+    headers: Vec<Header>
+    keep_alive: bool
+    /// `Connection: upgrade` with an `Upgrade`
+    upgrade: bool
+}
+
+/// The value of a header, or nothing when it was not sent. The name is in lower case.
+pub fn Request.header(r: Request, name: str) -> Option<view str> {
+    for h in r.headers { if h.name == name { return .Some(h.value) } }
+    .None
+}
+
+/// Its value, or an empty text.
+pub fn Request.value(r: Request, name: str) -> view str {
+    for h in r.headers { if h.name == name { return h.value } }
+    ""
+}
+
+pub fn Request.is(r: Request, name: str, value: str) -> bool { r.value(name) == value }
+
+pub enum Parsed {
+    /// Not all of the head is here.
+    More
+    /// `body` is what is to be skipped behind the head, `chunked` that its end is not known.
+    Got { request: Request, taken: u64, body: u64, chunked: bool }
+    /// An answer that closes the connection, byte by byte.
+    Bad(str)
+}
+
+/// What Node takes for a head, 16 KB.
+pub const MAX_HEAD: u64 = 16384
+
+priv const BAD: str = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"
+priv const TOO_LARGE: str = "HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n"
+priv const NO_HOST: str = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+
+/// `!#$%&'*+-.^_`|~` and letters and digits.
+priv fn is_token(b: u8) -> bool {
+    text.is_word(b) || b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\'' || b == '*' || b == '+' || b == '-' || b == '.' || b == '^' || b == '`' || b == '|' || b == '~'
+}
+
+priv fn is_method(m: str) -> bool {
+    match m {
+        "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "OPTIONS" | "PATCH" | "CONNECT" | "TRACE" | "ACL" | "BIND" | "CHECKOUT" | "COPY" | "LINK" | "LOCK" | "M-SEARCH" | "MERGE" | "MKACTIVITY" | "MKCALENDAR" | "MKCOL" | "MOVE" | "NOTIFY" | "PROPFIND" | "PROPPATCH" | "PURGE" | "QUERY" | "REBIND" | "REPORT" | "SEARCH" | "SOURCE" | "SUBSCRIBE" | "UNBIND" | "UNLINK" | "UNLOCK" | "UNSUBSCRIBE" => true
+        _ => false
+    }
+}
+
+/// The request at the start of `data`.
+pub fn parse(data: [u8]) -> Parsed {
+    // Empty lines in front of a request are allowed.
+    let start: u64 = 0
+    while start + 1 < data.len() && data[start] == '\r' && data[start + 1] == '\n' { start += 2 }
+    // Something that cannot become a request is not waited for.
+    let i = start
+    while i < data.len() && data[i] >= 'A' && data[i] <= 'Z' || i > start && i < data.len() && data[i] == '-' { i += 1 }
+    if i < data.len() && (data[i] != ' ' || i == start) || i - start > 16 { return .Bad(BAD) }
+    if i >= data.len() { return .More }
+    // The end of the head.
+    let end: u64 = 0
+    let at = start
+    while at + 3 < data.len() {
+        if data[at] == '\r' && data[at + 1] == '\n' && data[at + 2] == '\r' && data[at + 3] == '\n' { end = at; break }
+        at += 1
+    }
+    if end == 0 {
+        if data.len() - start > MAX_HEAD { return .Bad(TOO_LARGE) }
+        return .More
+    }
+    if end - start > MAX_HEAD { return .Bad(TOO_LARGE) }
+    let head = std.text.from_utf8_lossy(data[start..end])
+    let lines = head.split("\r\n")
+    // GET /path HTTP/1.1
+    let first: view str = lines[0]
+    let .Some(a) = text.find(first, " ") else { return .Bad(BAD) }
+    let .Some(b) = text.rfind(first, " ") else { return .Bad(BAD) }
+    if a == b { return .Bad(BAD) }
+    let method: str = first[0..a].clone()
+    let target: str = first[a + 1..b].clone()
+    let version: view str = first[b + 1..]
+    if !is_method(method) || target.is_empty() || (version != "HTTP/1.1" && version != "HTTP/1.0") { return .Bad(BAD) }
+    for i in 0..target.len() { if target.byte(i) <= ' ' || target.byte(i) == 127 { return .Bad(BAD) } }
+    let headers: Vec<Header> = []
+    for l in 1..lines.len() {
+        let line: view str = lines[l]
+        let .Some(colon) = text.find(line, ":") else { return .Bad(BAD) }
+        if colon == 0 { return .Bad(BAD) }
+        for i in 0..colon { if !is_token(line.byte(i)) { return .Bad(BAD) } }
+        for i in colon + 1..line.len() { if (line.byte(i) < ' ' && line.byte(i) != '\t') || line.byte(i) == 127 { return .Bad(BAD) } }
+        let from = colon + 1
+        let to = line.len()
+        while from < to && (line.byte(from) == ' ' || line.byte(from) == '\t') { from += 1 }
+        while to > from && (line.byte(to - 1) == ' ' || line.byte(to - 1) == '\t') { to -= 1 }
+        headers.push(Header { name: text.lower(line[0..colon]), value: line[from..to].clone() })
+    }
+    let hosts: u64 = 0
+    let lengths: u64 = 0
+    let body: u64 = 0
+    let chunked = false
+    let keep_alive = version == "HTTP/1.1"
+    let connection_upgrade = false
+    let has_upgrade = false
+    for h in headers {
+        if h.name == "host" { hosts += 1 }
+        else if h.name == "content-length" {
+            lengths += 1
+            for i in 0..h.value.len() { if !text.is_digit(h.value.byte(i)) { return .Bad(BAD) } }
+            body = (try std.num.parse_u64(h.value)).ok() ?? { return .Bad(BAD) }
+        } else if h.name == "transfer-encoding" {
+            if text.lower(h.value) != "chunked" { return .Bad(BAD) }
+            chunked = true
+        } else if h.name == "connection" {
+            for word in text.lower(h.value).split(",") {
+                let w = text.trim(word)
+                if w == "close" { keep_alive = false }
+                else if w == "keep-alive" { keep_alive = true }
+                else if w == "upgrade" { connection_upgrade = true }
+            }
+        } else if h.name == "upgrade" { has_upgrade = true }
+    }
+    if lengths > 1 || (lengths == 1 && chunked) { return .Bad(BAD) }
+    if hosts == 0 && version == "HTTP/1.1" { return .Bad(NO_HOST) }
+    .Got {
+        request: Request { method, target, headers, keep_alive, upgrade: connection_upgrade && has_upgrade }
+        taken: end + 4
+        body
+        chunked
+    }
+}
+
+/// How the length of an answer is told.
+@derive(Copy, Eq, Show)
+pub enum Length {
+    /// `Content-Length` behind everything else, as Node adds it. Not for HEAD.
+    Added
+    /// It is among the headers, or there is none, as for 304.
+    Own
+    /// One chunk, for what Vite writes with `res.write`.
+    Chunked
+}
+
+@derive(Copy, Eq, Show)
+pub enum Then {
+    /// The next request
+    Next
+    /// It is a WebSocket from here on
+    Socket
+    /// A WebSocket that is told goodbye at once, for `vite-ping`
+    Goodbye
+    /// Nothing is ever said
+    Silence
+    Close
+}
+
+pub struct Answer {
+    status: u64
+    /// Instead of the usual words
+    reason: str = ""
+    headers: Vec<Header> = []
+    body: Vec<u8> = []
+    length: Length = .Added
+    then: Then = .Next
+}
+
+pub fn Answer.with(mut a: Answer, name: str, value: str) { a.headers.push(Header { name: name.clone(), value: value.clone() }) }
+
+priv fn words(status: u64) -> str {
+    match status {
+        101 => "Switching Protocols"
+        200 => "OK"
+        204 => "No Content"
+        206 => "Partial Content"
+        302 => "Found"
+        304 => "Not Modified"
+        400 => "Bad Request"
+        403 => "Forbidden"
+        404 => "Not Found"
+        416 => "Range Not Satisfiable"
+        500 => "Internal Server Error"
+        504 => "Gateway Timeout"
+        _ => "Unknown"
+    }
+}
+
+/// Writes an answer. `date` is the value of the header, `head` that the request was HEAD.
+pub fn push_answer(mut out: std.bytes.Bytes, a: Answer, date: str, keep_alive: bool, head: bool) {
+    out.push_str("HTTP/1.1 ")
+    out.push_u64(a.status)
+    out.push_byte(' ')
+    out.push_str(if a.reason.is_empty() { words(a.status) } else { a.reason.clone() })
+    out.push_str("\r\n")
+    for h in a.headers {
+        out.push_str(h.name)
+        out.push_str(": ")
+        // Nothing that came from outside can start a header of its own.
+        for i in 0..h.value.len() { let b = h.value.byte(i); if b != '\r' && b != '\n' { out.push_byte(b) } }
+        out.push_str("\r\n")
+    }
+    if a.status == 101 { out.push_str("\r\n"); return }
+    out.push_str("Date: ")
+    out.push_str(date)
+    out.push_str(if keep_alive { "\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n" } else { "\r\nConnection: close\r\n" })
+    let no_body = a.status == 204 || a.status == 304
+    if a.length == .Added && !head && !no_body {
+        out.push_str("Content-Length: ")
+        out.push_u64(a.body.len())
+        out.push_str("\r\n")
+    } else if a.length == .Chunked && !no_body {
+        out.push_str("Transfer-Encoding: chunked\r\n")
+    }
+    out.push_str("\r\n")
+    if head || no_body { return }
+    if a.length == .Chunked {
+        if a.body.len() > 0 {
+            out.push_str(text.hex(a.body.len()))
+            out.push_str("\r\n")
+            out.push_bytes(a.body.view_of())
+            out.push_str("\r\n")
+        }
+        out.push_str("0\r\n\r\n")
+    } else { out.push_bytes(a.body.view_of()) }
+}
+
+/// `Thu, 24 Dec 2026 13:22:01 GMT`, for `Date` and `Last-Modified`. Seconds since 1970.
+pub fn date_of(seconds: i64) -> str {
+    let day = seconds / 86400
+    let rest = (seconds % 86400).to_u64()
+    let d = std.time.civil_from_days(day)
+    let out = std.bytes.Bytes.with_capacity(29)
+    out.push_str(std.time.weekday_short(std.time.weekday(d)))
+    out.push_str(", ")
+    push_two(mut out, d.day.to_u64())
+    out.push_byte(' ')
+    out.push_str(std.time.month_short(d.month))
+    out.push_byte(' ')
+    out.push_i64(d.year.to_i64())
+    out.push_byte(' ')
+    push_two(mut out, rest / 3600)
+    out.push_byte(':')
+    push_two(mut out, rest / 60 % 60)
+    out.push_byte(':')
+    push_two(mut out, rest % 60)
+    out.push_str(" GMT")
+    text.of(move out)
+}
+
+priv fn push_two(mut out: std.bytes.Bytes, n: u64) {
+    if n < 10 { out.push_byte('0') }
+    out.push_u64(n)
+}

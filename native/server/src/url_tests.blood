@@ -1,0 +1,44 @@
+namespace url
+
+test "flags of a query" {
+    assert is_import("/a.png?import") && is_import("/a.png?x&import=&y") && !is_import("/a?imports") && !is_import("/import")
+    assert has("/a?raw", "raw") && has("/a?x&raw&y", "raw") && !has("/a?raw=1", "raw")
+    assert has_word("/a?inline=1", "inline") && !has_word("/a?inlined", "inline")
+    assert without("/a.svg?import&raw", "import") == "/a.svg?raw"
+    assert without("/a.svg?import", "import") == "/a.svg"
+    assert without("/a.svg?raw&import", "import") == "/a.svg?raw"
+    assert without_timestamp("/a?import&t=1700000000000&raw") == "/a?import&raw"
+    assert without_timestamp("/a?t=1700000000000") == "/a"
+    assert without_timestamp("/a?t=17") == "/a?t=17"
+    assert inject("/a?raw", "import") == "/a?import&raw"
+    assert inject("/a#x", "import") == "/a?import#x"
+    assert has_version("/a?v=1f-2") && !has_version("/a?v=") && !has_version("/av=1")
+}
+
+test "encodeURI and decodeURI" {
+    assert encode("/a b/\u{e9}?x=%#") == "/a%20b/%C3%A9?x=%25#"
+    assert encode_path("/a%b?c%d") == "/a%25b?c%d"
+    assert (try decode("/a%20b%2Fc%C3%A9")) is .Ok(d) && d == "/a b%2Fc\u{e9}"
+    assert (try decode("/%")).is_err() && (try decode("/%E0%A4%A.ts")).is_err() && (try decode("/%E0%A4")).is_err()
+}
+
+test "paths" {
+    assert normalize("/a/../b/./c//d") == "/b/c/d"
+    assert normalize("/../../etc") == "/etc"
+    assert normalize("../a/..") == ".."
+    assert normalize("/a/b/") == "/a/b/"
+    assert relative("/a/b", "/a/c/d.ts") == "../c/d.ts"
+    assert extension("/a.b/c") == "" && extension("/a/.env") == "" && extension("/a/b.d.ts") == ".ts"
+    assert dir("/a") == "/" && dir("/a/b") == "/a"
+    assert is_in("/a", "/a/b") && !is_in("/a", "/ab") && !is_in("/a", "/a") && is_in("/", "/a")
+    assert join("/base/", "/x") == "/base/x"
+}
+
+test "what a request is for" {
+    assert is_js("/a.ts?x") && is_js("/src/App") && !is_js("/src/") && !is_js("/a.png") && !is_js("/users/a.b")
+    assert is_css("/a.css?direct") && is_css("/a.scss") && !is_css("/a.css.map")
+    assert is_css_module("/a.module.css?x") && !is_css_module("/module.css")
+    assert is_asset("/a.PNG?x") && !is_asset("/a.ts")
+    assert is_external("https://x") && is_external("//x") && !is_external("/x") && is_data(" DATA:x")
+    assert unwrap_id(wrap_id("\0virtual:x")) == "\0virtual:x" && wrap_id("\0a") == "/@id/__x00__a"
+}

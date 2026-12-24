@@ -1,0 +1,28 @@
+namespace ws
+
+test "the example of RFC 6455" {
+    assert accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "frames of a client" {
+    // "Hello", masked, from the RFC
+    let hello: Vec<u8> = [0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]
+    assert read_frame(hello.view_of()) is .Frame { opcode, last, payload, taken } && opcode == 1 && last && taken == 11 && payload == std.bytes.of_str("Hello")
+    for n in 0..11 { assert read_frame(hello.view_of()[0..n]) is .More }
+    // Not masked
+    assert read_frame([0x81, 0x01, 0x41]) is .Bad(_)
+    // A ping in two parts
+    assert read_frame([0x09, 0x80, 0, 0, 0, 0]) is .Bad(_)
+    // 2^63 bytes
+    assert read_frame([0x82, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 0]) is .Bad(_)
+}
+
+test "frames of the server" {
+    let out = std.bytes.Bytes.new()
+    push_frame(mut out, TEXT, std.bytes.of_str("hi"))
+    push_close(mut out, 1000)
+    assert std.bytes.eq(out.view_of(), [0x81, 2, 'h', 'i', 0x88, 2, 3, 0xe8])
+    let big = std.bytes.Bytes.new()
+    push_frame(mut big, TEXT, std.bytes.of_str(std.text.repeat("x", 300)))
+    assert big.byte(1) == 126 && big.byte(2) == 1 && big.byte(3) == 44 && big.len() == 304
+}

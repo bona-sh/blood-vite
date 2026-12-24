@@ -1,0 +1,17 @@
+namespace conf
+
+test "options as Vite takes them" {
+    let c = read_cli(["dev", "app", "--port", "5180", "--strict-port", "--host", "--base=/x/", "-m", "staging", "-l", "warn", "--no-cors", "--clearScreen=false"])?
+    assert c.root == "app" && c.port == .Some(5180) && c.strict_port == .Some(true) && c.host == .All && c.base == .Some("/x/")
+    assert c.mode == .Some("staging") && c.log_level == .Some(term.Level.Warn) && c.cors == .Some(false) && c.clear_screen == .Some(false)
+    assert read_cli(["--host", "0.0.0.0"])?.host == Host.Name("0.0.0.0")
+    assert read_cli([])?.host == .Default
+}
+
+test "what Node has to do" {
+    for line in ["build", "--open", "--wat", "--port x", "a b", "-d"] {
+        let args = line.split(" ")
+        assert (try read_cli(args)).is_err()
+    }
+    assert (try read_cli(["--help"])) is .Err(d) && d.quiet
+}

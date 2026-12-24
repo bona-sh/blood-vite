@@ -1,0 +1,33 @@
+namespace conf
+
+priv fn read(source: str) -> Vars {
+    let v = Vars {}
+    parse_env(source, mut v)
+    v
+}
+
+test "a .env file" {
+    let v = read("# x\nA=1\r\n B = two words # comment\nC='a # b'\nD=\"x\\ny\"\nexport E=5\nF=\nG=\"open\nnothing\nH=`a\"b`\nA=2\n")
+    assert v.names == ["A", "B", "C", "D", "E", "F", "G"]
+    assert v.values == ["2", "two words", "a # b", "x\ny", "5", "", "open\nnothing\nH=`a"]
+}
+
+test "a value of several lines" {
+    let v = read("A=\"one\ntwo\"\nB=3")
+    assert v.values == ["one\ntwo", "3"]
+}
+
+test "variables made of others" {
+    provide { std.sys.SystemEnv } {
+        let v = read(r"BV_A=1
+BV_B=$BV_A/${BV_A}2
+BV_C=${BV_NONE:-other}
+BV_D=\$BV_A
+BV_E=${BV_A:+yes}
+BV_F=${BV_NONE-x}$BV_NONE.
+BV_G=$BV_G
+")
+        expand(mut v)?
+        assert v.values == ["1", "1/12", "other", "$$BV_A", "yes", "x.", ""]
+    }
+}

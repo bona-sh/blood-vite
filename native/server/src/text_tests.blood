@@ -1,0 +1,33 @@
+namespace text
+
+test "columns are UTF-16" {
+    assert len16("a\u{e9}\u{20ac}\u{1f600}b") == 6
+    assert at16("a\u{e9}\u{20ac}\u{1f600}b", 5) == 10
+    assert pos_at("ab\nc\u{1f600}d", 8) == Pos { line: 2, column: 3 }
+}
+
+test "JSON.stringify" {
+    assert quote("a\"b\\c\n\t\r\u{1}\u{7f}/\u{2028}") == "\"a\\\"b\\\\c\\n\\t\\r\\u0001\u{7f}/\u{2028}\""
+}
+
+test "trim takes the white space of JavaScript" {
+    assert trim(" \n\u{a0}\u{feff}x y\t\u{2003}") == "x y"
+    assert trim("  \n ") == ""
+}
+
+test "an etag is what the package etag makes" {
+    // From `node -e 'require("etag")("hello", {weak: true})'`
+    assert etag(std.bytes.of_str("hello")) == "W/\"5-qvTGHdzF6KLavt4PO0gs2a6pQ00\""
+    assert etag([]) == "W/\"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk\""
+    assert hex(3584) == "e00"
+}
+
+test "a hash is the start of SHA-256" {
+    assert hash("hello") == "2cf24dba"
+}
+
+test "a code frame" {
+    let source = "one\ntwo\nthree four\nfive\nsix\nseven"
+    assert frame(source, 14, .Some(18)) == "1  |  one\n2  |  two\n3  |  three four\n   |        ^^^^\n4  |  five\n5  |  six"
+    assert frame(source, 0) == "1  |  one\n   |  ^\n2  |  two\n3  |  three four"
+}

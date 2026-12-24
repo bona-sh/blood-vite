@@ -1,0 +1,72 @@
+/// WebSocket frames of a server, RFC 6455.
+namespace ws
+
+/// `Sec-WebSocket-Accept` for the key of a client.
+pub fn accept_key(key: str) -> str {
+    let digest = std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+    std.enc.base64_str(digest, .Standard)
+}
+
+pub const TEXT: u8 = 1
+pub const CLOSE: u8 = 8
+pub const PING: u8 = 9
+pub const PONG: u8 = 10
+
+/// One whole frame, never in parts and never masked.
+pub fn push_frame(mut out: std.bytes.Bytes, opcode: u8, payload: [u8]) {
+    let n = payload.len()
+    out.push_byte(128 | opcode)
+    if n < 126 { out.push_byte(n.to_u8()) }
+    else if n < 65536 { out.push_byte(126); out.push_u16_be(n.to_u16()) }
+    else { out.push_byte(127); out.push_u64_be(n) }
+    out.push_bytes(payload)
+}
+
+/// A close frame with its code.
+pub fn push_close(mut out: std.bytes.Bytes, code: u16) {
+    let payload = std.bytes.Bytes.new()
+    payload.push_u16_be(code)
+    push_frame(mut out, CLOSE, payload.view_of())
+}
+
+/// More than this in one message closes the connection. `ws` in Vite takes 100 MB.
+pub const MAX_MESSAGE: u64 = 104857600
+
+pub enum Read {
+    /// Not all of it is here.
+    More
+    Frame { opcode: u8, last: bool, payload: Vec<u8>, taken: u64 }
+    /// The connection is to be closed with this code.
+    Bad(u16)
+}
+
+/// The frame at the start of `data`.
+pub fn read_frame(data: [u8]) -> Read {
+    if data.len() < 2 { return .More }
+    let first = data[0]
+    let opcode = first & 15
+    let last = (first & 128) != 0
+    if (first & 112) != 0 { return .Bad(1002) }
+    if opcode > 10 || (opcode > 2 && opcode < 8) { return .Bad(1002) }
+    // A client always masks.
+    if (data[1] & 128) == 0 { return .Bad(1002) }
+    let n = (data[1] & 127).to_u64()
+    if opcode >= 8 && (n > 125 || !last) { return .Bad(1002) }
+    let at: u64 = 2
+    if n == 126 {
+        if data.len() < 4 { return .More }
+        n = (data[2].to_u64() << 8) | data[3].to_u64()
+        at = 4
+    } else if n == 127 {
+        if data.len() < 10 { return .More }
+        if data[2] != 0 || data[3] != 0 || data[4] != 0 { return .Bad(1009) }
+        n = 0
+        for i in 2..10 { n = (n << 8) | data[i].to_u64() }
+        at = 10
+    }
+    if n > MAX_MESSAGE { return .Bad(1009) }
+    if data.len() < at + 4 + n { return .More }
+    let payload: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n { payload.push(data[at + 4 + i] ^ data[at + (i & 3)]) }
+    .Frame { opcode, last, payload: move payload, taken: at + 4 + n }
+}

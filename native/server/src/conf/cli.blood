@@ -1,0 +1,133 @@
+/// The command line, as `cac` reads it for Vite.
+namespace conf
+
+/// `--host`
+@derive(Eq, Show)
+pub enum Host {
+    /// Not given
+    Default
+    /// `true`: every address
+    All
+    /// `false`
+    Off
+    Name(str)
+}
+
+pub struct Cli {
+    root: str = ""
+    config: Option<str> = .None
+    base: Option<str> = .None
+    log_level: Option<term.Level> = .None
+    clear_screen: Option<bool> = .None
+    mode: Option<str> = .None
+    host: Host = .Default
+    port: Option<u16> = .None
+    strict_port: Option<bool> = .None
+    cors: Option<bool> = .None
+    bypass_lock: bool = false
+}
+
+/// Why Node has to do it. `quiet` for what has nothing to do with the server.
+pub struct Decline {
+    why: str
+    quiet: bool = false
+}
+
+priv fn is_value(args: Vec<str>, i: u64) -> bool { i < args.len() && (!args[i].starts_with("-") || args[i] == "-") }
+
+/// `--strict-port` is `--strictPort`.
+priv fn camel(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    let up = false
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '-' { up = true; continue }
+        out.push_byte(if up && b >= 'a' && b <= 'z' { b - 32 } else { b })
+        up = false
+    }
+    text.of(move out)
+}
+
+/// What it does not know goes to Vite's own command line, which knows it or explains it.
+pub fn read_cli(args: Vec<str>) -> Cli fails { Decline } {
+    let c = Cli {}
+    let i: u64 = 0
+    let positional: Vec<str> = []
+    while i < args.len() {
+        let arg: view str = args[i]
+        i += 1
+        if !arg.starts_with("-") || arg == "-" { positional.push(arg.to_owned()); continue }
+        if arg == "--" { fail Decline { why: "the command line has `--`" } }
+        let name: str = ""
+        let value: Option<str> = .None
+        if arg.starts_with("--") {
+            let end = text.find(arg, "=") ?? arg.len()
+            name = camel(arg[2..end])
+            if end < arg.len() { value = .Some(arg[end + 1..].clone()) }
+        } else {
+            name = match arg {
+                "-c" => "config"
+                "-l" => "logLevel"
+                "-m" => "mode"
+                _ => fail Decline { why: "the command line has `$arg`" }
+            }
+        }
+        let on = true
+        if name.starts_with("no") && name.len() > 2 && arg.starts_with("--no-") { on = false; name = camel(arg[5..]) }
+        // Options without a value take none.
+        if name == "strictPort" || name == "cors" || name == "force" || name == "bypassLock" || name == "clearScreen" {
+            if value is .Some(v) {
+                if v == "false" { on = false } else if v != "true" { fail Decline { why: "the command line has `$arg`" } }
+            } else if is_value(args, i) && (args[i] == "true" || args[i] == "false") { fail Decline { why: "the command line has `$arg ${args[i]}`" } }
+            match name {
+                "strictPort" => c.strict_port = .Some(on)
+                "cors" => c.cors = .Some(on)
+                "bypassLock" => c.bypass_lock = on
+                "clearScreen" => c.clear_screen = .Some(on)
+                _ => ()
+            }
+            continue
+        }
+        if !on {
+            if name == "host" { c.host = .Off; continue }
+            fail Decline { why: "the command line has `$arg`" }
+        }
+        if value.is_none() && is_value(args, i) { value = .Some(args[i].clone()); i += 1 }
+        if name == "host" {
+            c.host = if value is .Some(v) { Host.Name(v.clone()) } else { Host.All }
+            if c.host == Host.Name("true") { c.host = .All }
+            continue
+        }
+        let known = name == "config" || name == "base" || name == "logLevel" || name == "mode" || name == "port"
+        if !known { fail Decline { why: "the command line has `$arg`", quiet: name == "help" || name == "version" } }
+        let .Some(given) = move value else { fail Decline { why: "`$arg` has no value" } }
+        match name {
+            "config" => c.config = .Some(move given)
+            "base" => c.base = .Some(move given)
+            "mode" => c.mode = .Some(move given)
+            "logLevel" => {
+                c.log_level = .Some(match given {
+                    "info" => term.Level.Info
+                    "warn" => term.Level.Warn
+                    "error" => term.Level.Error
+                    "silent" => term.Level.Silent
+                    _ => fail Decline { why: "the log level `$given` is unknown" }
+                })
+            }
+            _ => {
+                let n = std.num.parse_u64(given) catch { _ => fail Decline { why: "the port `$given` is no number" } }
+                if n > 65535 { fail Decline { why: "the port $n is too high" } }
+                c.port = .Some(n.to_u16())
+            }
+        }
+    }
+    let from: u64 = 0
+    if positional.len() > 0 {
+        let first: view str = positional[0]
+        if first == "build" || first == "preview" || first == "optimize" { fail Decline { why: "`$first` is not the dev server", quiet: true } }
+        if first == "dev" || first == "serve" { from = 1 }
+    }
+    if positional.len() > from + 1 { fail Decline { why: "the command line has two folders" } }
+    if positional.len() == from + 1 { c.root = positional[from].clone() }
+    c
+}

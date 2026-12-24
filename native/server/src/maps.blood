@@ -1,0 +1,113 @@
+/// Source maps, as JSON.
+namespace maps
+
+priv const DIGITS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// A number of a mapping, as base64 VLQ.
+pub fn push_vlq(mut out: std.bytes.Bytes, n: i64) {
+    let v: u64 = if n < 0 { ((-n).to_u64() << 1) | 1 } else { n.to_u64() << 1 }
+    loop {
+        let digit = v & 31
+        v = v >> 5
+        if v > 0 { digit = digit | 32 }
+        out.push_byte(DIGITS.byte(digit))
+        if v == 0 { return }
+    }
+}
+
+/// The map Vite makes when no step made one: each word of the code goes to itself. It is what
+/// `new MagicString(code).generateMap({ source, hires: 'boundary', includeContent: true })` gives.
+pub fn of_itself(code: str, source: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(code.len() * 3 + 128)
+    out.push_str("{\"version\":3,\"sources\":[")
+    text.push_quoted(mut out, source)
+    out.push_str("],\"sourcesContent\":[")
+    text.push_quoted(mut out, code)
+    out.push_str("],\"names\":[],\"mappings\":\"")
+    // The numbers of a mapping are differences to the one before it.
+    let line: i64 = 0
+    let column: i64 = 0
+    let said_line: i64 = 0
+    let said_column: i64 = 0
+    let in_line: i64 = 0
+    let in_word = false
+    let first = true
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if b == '\n' {
+            out.push_byte(';')
+            line += 1
+            column = 0
+            in_line = 0
+            in_word = false
+            first = true
+            continue
+        }
+        // The rest of a character
+        if b >= 128 && b < 192 { continue }
+        let word = text.is_word(b)
+        let units: i64 = if b >= 240 { 2 } else { 1 }
+        for _ in 0..units {
+            if !word || !in_word {
+                if !first { out.push_byte(',') }
+                push_vlq(mut out, column - in_line)
+                out.push_byte('A')
+                push_vlq(mut out, line - said_line)
+                push_vlq(mut out, column - said_column)
+                in_line = column
+                said_line = line
+                said_column = column
+                first = false
+            }
+            in_word = word
+            column += 1
+        }
+    }
+    out.push_str("\"}")
+    text.of(move out)
+}
+
+/// The end of a module: its map as a comment.
+pub fn comment(map: str) -> str {
+    let out: str = "\n//# sourceMappingURL=data:application/json;base64,"
+    out.push(std.enc.base64_str(std.bytes.of_str(map), .Standard))
+    out
+}
+
+/// A map of oxc as Vite sends it: `sources` relative to the module's folder, and the files of
+/// `node_modules` listed as not to be stepped into. The order of the keys is that of rolldown.
+pub fn relative(map: str, dir: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(map))
+    let out = std.bytes.Bytes.with_capacity(map.len() + 32)
+    out.push_byte('{')
+    let some = false
+    let ignored: Vec<u64> = []
+    while c.next_field()? is .Some(f) {
+        if some { out.push_byte(',') }
+        some = true
+        let key = std.text.from_utf8_lossy(f.key_raw)
+        text.push_quoted(mut out, key)
+        out.push_byte(':')
+        if key != "sources" { out.push_bytes(f.value.raw()?); continue }
+        out.push_byte('[')
+        let n: u64 = 0
+        let list = f.value
+        while list.next_elem()? is .Some(e) {
+            if n > 0 { out.push_byte(',') }
+            let source = if e.kind()? == .Null { "" } else { e.as_str()? }
+            if url.in_node_modules(source) { ignored.push(n) }
+            text.push_quoted(mut out, if source.starts_with("/") { url.relative(dir, source) } else { source.clone() })
+            n += 1
+        }
+        out.push_byte(']')
+    }
+    if ignored.len() > 0 {
+        for name in ["ignoreList", "x_google_ignoreList"] {
+            out.push_str(",\"$name\":[")
+            for i in 0..ignored.len() { if i > 0 { out.push_byte(',') }; out.push_u64(ignored[i]) }
+            out.push_byte(']')
+        }
+    }
+    out.push_byte('}')
+    text.of(move out)
+}

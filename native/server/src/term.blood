@@ -1,0 +1,86 @@
+/// What Vite says in the terminal, and in which colours.
+namespace term
+
+@derive(Copy, Eq, Show)
+pub enum Level { Silent, Error, Warn, Info }
+
+pub struct Term {
+    level: Level = .Info
+    colors: bool = false
+    /// The screen can be cleared.
+    clears: bool = false
+}
+
+pub fn Term.new(level: Level, clear_screen: bool) -> Term needs { std.sys.Env, std.sys.Stdio } {
+    let set = fn_set("NO_COLOR")
+    let tty = std.sys.Stdio.is_tty(1)
+    let colors = !set && (fn_set("FORCE_COLOR") || (tty && std.sys.Env.var("TERM") != .Some("dumb")) || fn_set("CI"))
+    Term { level, colors, clears: clear_screen && tty && !fn_set("CI") }
+}
+
+/// A variable that is there and not empty.
+priv fn fn_set(name: str) -> bool needs { std.sys.Env } { std.sys.Env.var(name) is .Some(v) && !v.is_empty() }
+
+priv fn wrap(t: Term, open: str, close: str, again: str, s: str) -> str {
+    if !t.colors { return s.clone() }
+    // The end of a colour inside must not end this one.
+    let inner = s.replace(close, again)
+    "$open$inner$close"
+}
+
+pub fn Term.bold(t: Term, s: str) -> str { wrap(t, "\u{1b}[1m", "\u{1b}[22m", "\u{1b}[22m\u{1b}[1m", s) }
+pub fn Term.dim(t: Term, s: str) -> str { wrap(t, "\u{1b}[2m", "\u{1b}[22m", "\u{1b}[22m\u{1b}[2m", s) }
+pub fn Term.reset(t: Term, s: str) -> str { if t.colors { "\u{1b}[0m$s\u{1b}[0m" } else { s.clone() } }
+pub fn Term.red(t: Term, s: str) -> str { wrap(t, "\u{1b}[31m", "\u{1b}[39m", "\u{1b}[31m", s) }
+pub fn Term.green(t: Term, s: str) -> str { wrap(t, "\u{1b}[32m", "\u{1b}[39m", "\u{1b}[32m", s) }
+pub fn Term.yellow(t: Term, s: str) -> str { wrap(t, "\u{1b}[33m", "\u{1b}[39m", "\u{1b}[33m", s) }
+pub fn Term.blue(t: Term, s: str) -> str { wrap(t, "\u{1b}[34m", "\u{1b}[39m", "\u{1b}[34m", s) }
+pub fn Term.cyan(t: Term, s: str) -> str { wrap(t, "\u{1b}[36m", "\u{1b}[39m", "\u{1b}[36m", s) }
+pub fn Term.on_green(t: Term, s: str) -> str { wrap(t, "\u{1b}[42m", "\u{1b}[49m", "\u{1b}[42m", s) }
+
+priv fn rank(l: Level) -> u8 {
+    match l {
+        .Silent => 0
+        .Error => 1
+        .Warn => 2
+        .Info => 3
+    }
+}
+
+pub fn Term.says(t: Term, l: Level) -> bool { rank(t.level) >= rank(l) }
+
+pub fn Term.info(t: Term, s: str) needs { std.sys.Stdio } {
+    if t.says(.Info) { let _ = try std.sys.Stdio.write_out("$s\n") }
+}
+
+pub fn Term.warn(t: Term, s: str) needs { std.sys.Stdio } {
+    if t.says(.Warn) { std.sys.Stdio.eprintln(s) }
+}
+
+pub fn Term.error(t: Term, s: str) needs { std.sys.Stdio } {
+    if t.says(.Error) { std.sys.Stdio.eprintln(s) }
+}
+
+/// `1:22:07 PM [vite] ` in front of what happens while it runs.
+pub fn Term.stamp(t: Term, l: Level) -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let at = std.time.at_offset(now, std.sys.Clock.zone_offset(now) ?? 0)
+    let hour = at.time.hour.to_u64()
+    let twelve = if hour % 12 == 0 { 12 } else { hour % 12 }
+    let half = if hour < 12 { "AM" } else { "PM" }
+    let time = "$twelve:${two(at.time.minute.to_u64())}:${two(at.time.second.to_u64())} $half"
+    let tag = t.bold("[vite]")
+    let colored = match l {
+        .Info => t.cyan(tag)
+        .Warn => t.yellow(tag)
+        _ => t.red(tag)
+    }
+    "${t.dim(time)} $colored"
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Rows of the terminal are not known here, so this clears without the scrolling Vite does first.
+pub fn Term.clear(t: Term) needs { std.sys.Stdio } {
+    if t.clears && t.says(.Info) { let _ = try std.sys.Stdio.write_out("\u{1b}[2J\u{1b}[1;1H") }
+}

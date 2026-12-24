@@ -1,0 +1,325 @@
+/// The questions Vite asks of a URL or an id, most of them with a regular expression there.
+namespace url
+
+/// `cleanUrl()`: without the query and the hash.
+pub fn clean(u: str) -> view str { u[0..clean_len(u)] }
+
+pub fn clean_len(u: str) -> u64 {
+    for i in 0..u.len() {
+        if u.byte(i) == '?' || u.byte(i) == '#' { return i }
+    }
+    u.len()
+}
+
+/// `(\?|&)name(?:&|$)`; with `equals` a `=` may follow the name. Where it is, with what follows.
+priv fn flag_at(u: str, name: str, equals: bool) -> Option<(u64, u64)> {
+    let from: u64 = 0
+    loop {
+        let .Some(at) = text.find(u, name, from) else { return .None }
+        from = at + 1
+        if at == 0 || (u.byte(at - 1) != '?' && u.byte(at - 1) != '&') { continue }
+        let end = at + name.len()
+        if equals && end < u.len() && u.byte(end) == '=' { end += 1 }
+        if end == u.len() { return .Some((at, end)) }
+        if u.byte(end) == '&' { return .Some((at, end + 1)) }
+    }
+}
+
+/// `?name` or `&name`, and nothing behind it but another query.
+pub fn has(u: str, name: str) -> bool { flag_at(u, name, false).is_some() }
+
+/// `[?&]name\b`
+pub fn has_word(u: str, name: str) -> bool {
+    let from: u64 = 0
+    loop {
+        let .Some(at) = text.find(u, name, from) else { return false }
+        from = at + 1
+        if at == 0 || (u.byte(at - 1) != '?' && u.byte(at - 1) != '&') { continue }
+        let end = at + name.len()
+        if end == u.len() || !text.is_word(u.byte(end)) { return true }
+    }
+}
+
+priv fn cut(u: str, at: u64, end: u64) -> str {
+    let out: str = u[0..at].clone()
+    out.push(u[end..])
+    no_trailing(out)
+}
+
+/// Without a `?` or `&` at the end.
+priv fn no_trailing(u: str) -> str {
+    if u.ends_with("?") || u.ends_with("&") { return u[0..u.len() - 1].clone() }
+    u.clone()
+}
+
+/// Without the first `name` of its query.
+pub fn without(u: str, name: str) -> str {
+    let .Some((at, end)) = flag_at(u, name, true) else { return no_trailing(u) }
+    cut(u, at, end)
+}
+
+pub fn is_import(u: str) -> bool { flag_at(u, "import", true).is_some() }
+
+pub fn is_direct(u: str) -> bool { flag_at(u, "direct", true).is_some() }
+
+/// `t=` and 13 digits.
+priv fn timestamp_at(u: str) -> Option<(u64, u64)> {
+    let from: u64 = 0
+    loop {
+        let .Some(at) = text.find(u, "t=", from) else { return .None }
+        from = at + 1
+        if at == 0 || (u.byte(at - 1) != '?' && u.byte(at - 1) != '&') { continue }
+        let end = at + 2
+        while end < u.len() && text.is_digit(u.byte(end)) { end += 1 }
+        if end != at + 15 { continue }
+        if end == u.len() { return .Some((at, end)) }
+        if u.byte(end) == '&' { return .Some((at, end + 1)) }
+    }
+}
+
+pub fn without_timestamp(u: str) -> str {
+    let .Some((at, end)) = timestamp_at(u) else { return no_trailing(u) }
+    cut(u, at, end)
+}
+
+/// `injectQuery()`: in front of the query that is there.
+pub fn inject(u: str, query: str) -> str {
+    let n = clean_len(u)
+    let file: view str = u[0..n]
+    let rest: view str = u[n..]
+    if rest.starts_with("?") { "$file?$query&${rest[1..]}" } else { "$file?$query$rest" }
+}
+
+priv fn is_unreserved(b: u8) -> bool {
+    text.is_word(b) || b == '-' || b == '.' || b == '!' || b == '~' || b == '*' || b == '\'' || b == '(' || b == ')'
+}
+
+priv fn is_reserved(b: u8) -> bool {
+    b == ';' || b == '/' || b == '?' || b == ':' || b == '@' || b == '&' || b == '=' || b == '+' || b == '$' || b == ',' || b == '#'
+}
+
+priv fn push_escaped(mut out: std.bytes.Bytes, b: u8) {
+    out.push_byte('%')
+    out.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()))
+    out.push_byte(std.enc.hex_digit_upper((b & 15).to_u64()))
+}
+
+/// `encodeURI()`, which cannot fail for text that is UTF-8.
+pub fn encode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_unreserved(b) || is_reserved(b) { out.push_byte(b) } else { push_escaped(mut out, b) }
+    }
+    text.of(move out)
+}
+
+pub fn encode_component(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_unreserved(b) { out.push_byte(b) } else { push_escaped(mut out, b) }
+    }
+    text.of(move out)
+}
+
+/// `encodeURIPath()`: only what is in front of the query, and not a `data:` URL.
+pub fn encode_path(u: str) -> str {
+    if u.starts_with("data:") { return u.clone() }
+    let n = clean_len(u)
+    let out = encode(u[0..n])
+    out.push(u[n..])
+    out
+}
+
+/// What `decodeURI()` throws.
+@derive(Copy, Show)
+pub struct Bad {}
+
+/// `decodeURI()`: the escapes of `;/?:@&=+$,#` stay as they are.
+pub fn decode(s: str) -> str fails { Bad } { decode_with(s, true)? }
+
+pub fn decode_component(s: str) -> str fails { Bad } { decode_with(s, false)? }
+
+priv fn decode_with(s: str, keep_reserved: bool) -> str fails { Bad } {
+    if !s.contains("%") { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b != '%' { out.push_byte(b); i += 1; continue }
+        if i + 2 >= s.len() { fail Bad {} }
+        let .Some(h) = std.enc.hex_nibble(s.byte(i + 1)) else { fail Bad {} }
+        let .Some(l) = std.enc.hex_nibble(s.byte(i + 2)) else { fail Bad {} }
+        let c = (h << 4) | l
+        if keep_reserved && is_reserved(c) { out.push_str_range(s, i, 3) } else { out.push_byte(c) }
+        i += 3
+    }
+    // Escapes that are no UTF-8 are an error, as in JavaScript.
+    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => fail Bad {} }
+}
+
+/// The extension of a file as `path.extname` sees it, with the dot, or nothing.
+pub fn extension(path: str) -> view str {
+    let base = base_name(path)
+    let at = path.len() - base.len()
+    let .Some(dot) = text.rfind(base, ".") else { return path[path.len()..] }
+    if dot == 0 { return path[path.len()..] }
+    path[at + dot..]
+}
+
+pub fn base_name(path: str) -> view str {
+    let .Some(at) = text.rfind(path, "/") else { return path[0..] }
+    path[at + 1..]
+}
+
+/// `path.dirname` of an absolute path.
+pub fn dir(path: str) -> view str {
+    let .Some(at) = text.rfind(path, "/") else { return "." }
+    if at == 0 { return "/" }
+    path[0..at]
+}
+
+/// `path.posix.normalize` and `join`: `..`, `.` and double slashes are gone.
+pub fn normalize(path: str) -> str {
+    let parts: Vec<str> = []
+    let absolute = path.starts_with("/")
+    for p in path.split("/") {
+        if p.is_empty() || p == "." { continue }
+        if p == ".." {
+            if parts.len() > 0 && parts[parts.len() - 1] != ".." { let _ = try parts.pop(); continue }
+            if absolute { continue }
+        }
+        parts.push(p.clone())
+    }
+    let out: str = if absolute { "/" } else { "" }
+    out.push(std.text.join(parts, "/"))
+    if path.ends_with("/") && !out.ends_with("/") && !out.is_empty() { out.push("/") }
+    if out.is_empty() { "." } else { out }
+}
+
+/// `joinUrlSegments()`
+pub fn join(a: str, b: str) -> str {
+    if a.is_empty() || b.is_empty() { return if a.is_empty() { b.clone() } else { a.clone() } }
+    let head: view str = if a.ends_with("/") { a[0..a.len() - 1] } else { a[0..] }
+    if b.starts_with("/") { "$head$b" } else { "$head/$b" }
+}
+
+/// `path.posix.relative(from, to)` of two absolute paths.
+pub fn relative(from: str, to: str) -> str {
+    let a: Vec<str> = []
+    for p in from.split("/") { if !p.is_empty() { a.push(p.clone()) } }
+    let b: Vec<str> = []
+    for p in to.split("/") { if !p.is_empty() { b.push(p.clone()) } }
+    let same: u64 = 0
+    while same < a.len() && same < b.len() && a[same] == b[same] { same += 1 }
+    let out: Vec<str> = []
+    for _ in same..a.len() { out.push("..") }
+    for i in same..b.len() { out.push(b[i].clone()) }
+    std.text.join(out, "/")
+}
+
+/// Is `file` in `dir`? `dir` has no slash at its end, or is `/`.
+pub fn is_in(dir: str, file: str) -> bool {
+    file.starts_with(dir) && (dir.ends_with("/") || file.len() > dir.len() && file.byte(dir.len()) == '/')
+}
+
+/// `^([a-z]+:)?\/\/`
+pub fn is_external(u: str) -> bool {
+    if u.starts_with("//") { return true }
+    let i: u64 = 0
+    while i < u.len() && u.byte(i) >= 'a' && u.byte(i) <= 'z' { i += 1 }
+    i > 0 && u[i..].starts_with("://")
+}
+
+/// `^\s*data:` with any case.
+pub fn is_data(u: str) -> bool {
+    let i: u64 = 0
+    while i < u.len() && text.space_at(u, i) > 0 { i += text.space_at(u, i) }
+    u.len() >= i + 5 && u.is_char_boundary(i + 5) && text.lower(u[i..i + 5]) == "data:"
+}
+
+priv fn one_of(ext: str, list: [str]) -> bool {
+    for e in list { if ext == e { return true } }
+    false
+}
+
+/// `isJSRequest()`: by its extension, or because it has none.
+pub fn is_js(u: str) -> bool {
+    let file = clean(u)
+    let ext = extension(file)
+    if ext.is_empty() { return !file.ends_with("/") }
+    one_of(ext, [".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts", ".vue", ".marko", ".svelte", ".astro", ".imba", ".mdx"])
+}
+
+pub fn is_css(u: str) -> bool { css_language(u).is_some() }
+
+/// `css` of `/a/b.css?x`. The query starts at the first `?` behind such an extension.
+pub fn css_language(u: str) -> Option<str> {
+    let end = u.len()
+    for i in 0..u.len() { if u.byte(i) == '?' { end = i; break } }
+    let ext = extension(u[0..end])
+    if ext.is_empty() { return .None }
+    let name: view str = ext[1..]
+    if one_of(name, ["css", "less", "sass", "scss", "styl", "stylus", "pcss", "postcss", "sss"]) { .Some(name.to_owned()) } else { .None }
+}
+
+/// `x.module.css`
+pub fn is_css_module(u: str) -> bool {
+    if !is_css(u) { return false }
+    let file = clean(u)
+    let ext = extension(file)
+    file[0..file.len() - ext.len()].ends_with(".module")
+}
+
+/// The files that Vite serves as an asset when they are imported, without `assetsInclude`.
+pub fn is_asset(u: str) -> bool {
+    let end = u.len()
+    for i in 0..u.len() { if u.byte(i) == '?' { end = i; break } }
+    let ext = text.lower(extension(u[0..end]))
+    if ext.is_empty() { return false }
+    one_of(ext[1..], ["apng", "bmp", "png", "jpg", "jpeg", "jfif", "pjpeg", "pjp", "gif", "svg", "ico", "webp", "avif", "cur", "jxl", "mp4", "webm", "ogg", "mp3", "wav", "flac", "aac", "opus", "mov", "m4a", "vtt", "woff", "woff2", "eot", "ttf", "otf", "webmanifest", "pdf", "txt"])
+}
+
+/// `/@fs/`, `/@id/`, `/@vite/client`, `/@vite/env`
+pub fn is_internal(u: str) -> bool {
+    u.starts_with("/@fs/") || u.starts_with("/@id/") || u.starts_with("/@vite/client") || u.starts_with("/@vite/env")
+}
+
+pub fn is_html_proxy(u: str) -> bool { has_word(u, "html-proxy") }
+
+/// `[?&](v=[\w.-]+)\b`: a pre-bundled dependency, which never changes.
+pub fn has_version(u: str) -> bool {
+    let from: u64 = 0
+    loop {
+        let .Some(at) = text.find(u, "v=", from) else { return false }
+        from = at + 1
+        if at == 0 || (u.byte(at - 1) != '?' && u.byte(at - 1) != '&') { continue }
+        let i = at + 2
+        while i < u.len() && (text.is_word(u.byte(i)) || u.byte(i) == '.' || u.byte(i) == '-') {
+            if text.is_word(u.byte(i)) { return true }
+            i += 1
+        }
+    }
+}
+
+/// `/@id/` in front of an id that a browser cannot ask for, and a name for its NUL.
+pub fn wrap_id(id: str) -> str {
+    if id.starts_with("/@id/") { return id.clone() }
+    "/@id/${replace_first(id, "\0", "__x00__")}"
+}
+
+pub fn unwrap_id(u: str) -> str {
+    if !u.starts_with("/@id/") { return u.clone() }
+    let id: str = u[5..].clone()
+    replace_first(id, "__x00__", "\0")
+}
+
+pub fn replace_first(s: str, what: str, with: str) -> str {
+    let .Some(at) = text.find(s, what) else { return s.clone() }
+    "${s[0..at]}$with${s[at + what.len()..]}"
+}
+
+pub fn in_node_modules(id: str) -> bool {
+    id.contains("/node_modules/") || id.starts_with("node_modules/")
+}
