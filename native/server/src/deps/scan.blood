@@ -166,6 +166,7 @@ priv fn Scan.visit(mut s: Scan, spec: str, importer: str, kind: tools.Asked) nee
     }
     if is_package(spec) && spec.byte(0) != '#' {
         for own in ["@vite/client", "@vite/env"] { if spec == own || spec.starts_with("$own/") { return } }
+        if resolve.is_excluded(s.site.config, spec) { return }
         for d in s.deps { if d.id == spec { return } }
         if s.resolve(spec, importer, kind)? is .Some(id) {
             if !id.starts_with("/") || id == spec || id.contains("\0") { return }

@@ -92,7 +92,9 @@ priv fn is_outside(spec: str, site: state.Site) -> bool {
 }
 
 priv fn target(site: state.Site, id: str, source: str, spec: str, at: u64) -> Target needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Broken, state.Unsupported } {
-    if spec == "/@vite/client" || is_outside(spec, site) { return Target { browser: spec.clone(), module: "", own: "", id: "" } }
+    let client_url = resolve.browser_url(site.config, "/@vite/client")
+    if spec == "/@vite/client" || spec == client_url { return Target { browser: client_url, module: "", own: "", id: "" } }
+    if is_outside(spec, site) { return Target { browser: spec.clone(), module: "", own: "", id: "" } }
     if spec.starts_with("/") && !url.is_asset(url.clean(spec)) && !url.has_word(spec, "url") && resolve.is_public(site, spec) {
         fail fail_at(source, id, "Cannot import non-asset file $spec which is inside /public. JS/CSS files inside /public are copied as-is on build and can only be referenced via <script src> or <link href> in html. If you want to get the URL of that file, use ${url.inject(spec, "url")} instead.", at)
     }
@@ -323,15 +325,16 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
         }
     }
     let front: str = ""
+    let client_url = resolve.browser_url(site.config, "/@vite/client")
     if has_env { front = site.config.env_code() }
     if has_hot {
         let own = state.State.url_of(id) ?? id.clone()
-        front = "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(${text.quote(own)});$front"
+        front = "import { createHotContext as __vite__createHotContext } from \"$client_url\";import.meta.hot = __vite__createHotContext(${text.quote(own)});$front"
     }
     // A `#!` stays the first line.
     let bang: u64 = if source.starts_with("#!") { (text.find(source, "\n") ?? source.len() - 1) + 1 } else { 0 }
     if bang > 0 && !hoisted.is_empty() { edits.push(Edit { from: bang, to: bang, with: hoisted }); hoisted = "" }
-    if helper { front = "import { injectQuery as __vite__injectQuery } from \"/@vite/client\";$front" }
+    if helper { front = "import { injectQuery as __vite__injectQuery } from \"$client_url\";$front" }
     for d in accepts {
         let own = try { target(site, id, source, d.url, d.from)?.own } catch {
             state.Broken { .. } => fail fail_at(source, id, "Failed to resolve ${text.quote(d.url)} from $id.", d.from)

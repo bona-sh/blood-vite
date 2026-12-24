@@ -168,6 +168,14 @@ priv fn without_port(host: str) -> str {
     if at > 0 && at < host.len() && host.byte(at - 1) == ':' { host[0..at - 1].clone() } else { host.clone() }
 }
 
+/// `stripBase(u, rawBase)` for URLs that match `raw_base` or `with_slash`.
+priv fn strip_base(u: str, raw_base: str, with_slash: str) -> str {
+    let pathname = url.clean(u)
+    if pathname == raw_base { return "/${u[pathname.len()..]}" }
+    if u.starts_with(with_slash) { return u[with_slash.len() - 1..].clone() }
+    u.clone()
+}
+
 /// The answer to a request, or nothing when it is parked.
 priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answer> needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Unsupported } {
     let c = site.config
@@ -199,31 +207,61 @@ priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answ
     }
     let dest: str = r.value("sec-fetch-dest").to_owned()
     if is_document(dest) { vary.push(http.Header { name: "Vary", value: "Sec-Fetch-Dest" }) }
-    let low = text.lower(url.clean(r.target).to_owned())
+    // Middleware #7: `baseMiddleware`
+    let target = r.target.clone()
+    if c.base != "/" {
+        let pathname: str = url.clean(target).to_owned()
+        let raw_base = c.raw_base
+        let with_slash = c.base
+        if pathname == raw_base || pathname.starts_with(with_slash) {
+            target = strip_base(target, raw_base, with_slash)
+        } else if pathname == "/" || pathname == "/index.html" {
+            let a = http.Answer { status: 302, headers: move vary }
+            a.with("Location", "$raw_base${target[pathname.len()..]}")
+            return .Some(move a)
+        } else {
+            let with_end = if target.ends_with("/") { target.clone() } else { "$target/" }
+            let redirect = if with_end != raw_base { url.join(raw_base, target) } else { raw_base.clone() }
+            if r.value("accept").contains("text/html") {
+                let eb = text.escape_html(raw_base)
+                let er = text.escape_html(redirect)
+                let body = "The server is configured with a public base URL of $eb - did you mean to visit <a href=\"$er\">$er</a> instead?"
+                let a = http.Answer { status: 404, headers: move vary, body: std.bytes.of_str(body) }
+                a.with("Content-Type", "text/html")
+                return .Some(move a)
+            } else {
+                let body = "The server is configured with a public base URL of $raw_base - did you mean to visit $redirect instead?"
+                let a = http.Answer { status: 404, headers: move vary, body: std.bytes.of_str(body) }
+                a.with("Content-Type", "text/plain")
+                return .Some(move a)
+            }
+        }
+    }
+    let low = text.lower(url.clean(target).to_owned())
     if low == "/__open-in-editor" || low.starts_with("/__open-in-editor/") || low.starts_with("/__open-in-editor.") {
-        if r.target.contains("?file=") || r.target.contains("&file=") { fail state.Unsupported { why: "opening a file in the editor" } }
+        if target.contains("?file=") || target.contains("&file=") { fail state.Unsupported { why: "opening a file in the editor" } }
         return .Some(http.Answer { status: 500, headers: move vary, body: std.bytes.of_str("launch-editor-middleware: required query param \"file\" is missing.") })
     }
     if r.is("accept", "text/x-vite-ping") { return .Some(http.Answer { status: 204, headers: move vary, length: .Own }) }
     // `public/`
-    if !url.is_import(r.target) && !url.is_internal(r.target) && !url.has_word(r.target, "url") {
-        let name: str = url.clean(r.target).to_owned()
+    if !url.is_import(target) && !url.is_internal(target) && !url.has_word(target, "url") {
+        let name: str = url.clean(target).to_owned()
         name = (try url.decode(name)).ok() ?? name
         if resolve.is_public(site, name) {
-            let sent = try { file(site, r, vary, c.public_dir, r.target, false)? } catch { Denied { .. } => .None }
+            let sent = try { file(site, r, vary, c.public_dir, target, false)? } catch { Denied { .. } => .None }
             if sent.is_some() { return sent }
         }
     }
     let is_get = r.method == "GET" || r.method == "HEAD"
-    if is_get && r.target != "/" && r.target != "/favicon.ico" && !is_document(dest) {
-        match move transformed(site, conn, r, vary, dest)? {
+    if is_get && target != "/" && target != "/favicon.ico" && !is_document(dest) {
+        match move transformed(site, conn, r, target, vary, dest)? {
             .Answered(a) => return .Some(a)
             .Waits => return .None
             .Next => ()
         }
     }
-    try { if from_disk(site, r, vary)? is .Some(a) { return .Some(a.clone()) } } catch { Denied { path } => return .Some(restricted(site, vary, path)) }
-    let path = if is_get { page_of(site, r) } else { r.target.clone() }
+    try { if from_disk(site, r, target, vary)? is .Some(a) { return .Some(a.clone()) } } catch { Denied { path } => return .Some(restricted(site, vary, path)) }
+    let path = if is_get { page_of(site, r, target) } else { target.clone() }
     let bare: str = url.clean(path).to_owned()
     if bare.ends_with(".html") && dest != "script" {
         try { if page(site, r, vary, bare)? is .Some(a) { return .Some(a.clone()) } } catch {
@@ -241,9 +279,9 @@ priv enum Step {
 }
 
 /// `transformMiddleware`
-priv fn transformed(site: state.Site, conn: u64, r: http.Request, vary: Vec<http.Header>, dest: str) -> Step needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Unsupported } {
+priv fn transformed(site: state.Site, conn: u64, r: http.Request, target: str, vary: Vec<http.Header>, dest: str) -> Step needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Unsupported } {
     let t = site.term
-    let raw = url.without_timestamp(r.target)
+    let raw = url.without_timestamp(target)
     let u = url.decode(raw) catch {
         url.Bad { .. } => {
             t.warn(t.yellow("Malformed URI sequence in request URL: $raw"))
@@ -337,8 +375,8 @@ priv fn warn_public(site: state.Site, u: str) needs { std.sys.Stdio } {
 }
 
 /// `serveRawFsMiddleware` and `serveStaticMiddleware`
-priv fn from_disk(site: state.Site, r: http.Request, vary: Vec<http.Header>) -> Option<http.Answer> needs { state.State, std.sys.Fs } fails { Denied } {
-    let u = r.target
+priv fn from_disk(site: state.Site, r: http.Request, target: str, vary: Vec<http.Header>) -> Option<http.Answer> needs { state.State, std.sys.Fs } fails { Denied } {
+    let u = target
     let bare: str = url.clean(u).to_owned()
     if u.starts_with("/@fs/") {
         // `new URL` takes the `..` out before `/@fs/` goes.
@@ -361,11 +399,11 @@ priv fn from_disk(site: state.Site, r: http.Request, vary: Vec<http.Header>) -> 
 }
 
 /// `htmlFallbackMiddleware`: which page a target means.
-priv fn page_of(site: state.Site, r: http.Request) -> str needs { std.sys.Fs } {
+priv fn page_of(site: state.Site, r: http.Request, target: str) -> str needs { std.sys.Fs } {
     let accept: str = r.value("accept").to_owned()
-    if r.target == "/favicon.ico" || !(accept.is_empty() || accept.contains("text/html") || accept.contains("*/*")) { return r.target.clone() }
-    let u: str = url.clean(r.target).to_owned()
-    let path = url.decode_component(u) catch { url.Bad { .. } => return r.target.clone() }
+    if target == "/favicon.ico" || !(accept.is_empty() || accept.contains("text/html") || accept.contains("*/*")) { return target.clone() }
+    let u: str = url.clean(target).to_owned()
+    let path = url.decode_component(u) catch { url.Bad { .. } => return target.clone() }
     if path.contains("\0") { return "/index.html" }
     let more = if path.ends_with(".html") { "" } else if path.ends_with("/") { "index.html" } else { ".html" }
     let full = std.path.OsPath.from_str(url.normalize("${site.config.root}/$path$more"))

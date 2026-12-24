@@ -20,12 +20,18 @@ test "a tag and its attributes" {
 }
 
 test "a URL in a page is a request to this server or nothing" {
-    assert request_url("/a.js", "/p/index.html") == .Some("/a.js")
-    assert request_url("a.js?x#h", "/p/index.html") == .Some("/p/a.js?x")
-    assert request_url("../a.js", "/p/index.html") == .Some("/a.js")
-    assert request_url("https://a.example/a.js", "/").is_none()
-    assert request_url("//a.example/a.js", "/").is_none()
-    assert request_url("data:text/javascript,1", "/").is_none()
+    assert request_url("/a.js", "/", "/p/index.html") == .Some("/a.js")
+    assert request_url("a.js?x#h", "/", "/p/index.html") == .Some("/p/a.js?x")
+    assert request_url("../a.js", "/", "/p/index.html") == .Some("/a.js")
+    assert request_url("https://a.example/a.js", "/", "/").is_none()
+    assert request_url("//a.example/a.js", "/", "/").is_none()
+    assert request_url("data:text/javascript,1", "/", "/").is_none()
+    assert request_url("/app/src/main.ts", "/app/", "/app/") == .Some("/src/main.ts")
+    assert request_url("./style.css", "/app/", "/app/sub/page.html") == .Some("/sub/style.css")
+    assert request_url("/foo/foobar/a.js?t=1", "/foo/", "/foo") == .Some("/foobar/a.js?t=1")
+    assert strip_base("/app/src/a.ts", "/app/") == "/src/a.ts"
+    assert strip_base("/app", "/app/") == "/"
+    assert strip_base("/app?x=1", "/app/") == "/?x=1"
     assert has_import("a; import ('x')")
     assert !has_import("important(x)")
 }
