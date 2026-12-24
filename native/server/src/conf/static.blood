@@ -1,0 +1,424 @@
+/// Reads a config file without running it. One thing that is not proven declines the whole file.
+namespace conf
+
+/// A value the config file has for certain.
+@derive(Eq)
+pub enum Val {
+    Undefined
+    Null
+    Bool(bool)
+    /// As written
+    Number(str)
+    Str(str)
+    List(Vec<Val>)
+    Object { keys: Vec<str>, values: Vec<Val> }
+    /// `react()`, by the name of its package
+    Plugin { package: str, options: Vec<Val> }
+    /// Something that is only a problem when it is used, and why.
+    Unknown { why: str, at: u64 }
+    /// `defineConfig`, `resolve` and others, as `package.name`
+    Import(str)
+}
+
+/// Why the file cannot be read this way, and where.
+pub struct Unproven {
+    why: str
+    at: u64
+}
+
+pub fn Val.get(v: Val, key: str) -> Option<view Val> {
+    if v is .Object { keys, values } {
+        // The last one counts.
+        for n in 0..keys.len() { let i = keys.len() - 1 - n; if keys[i] == key { return .Some(values[i]) } }
+    }
+    .None
+}
+
+priv struct Scope {
+    names: Vec<str>
+    values: Vec<Val>
+}
+
+pub struct Reader {
+    /// The file, real path
+    file: str
+    source: str
+    mode: str
+    scope: Scope
+}
+
+priv fn kind_of(n: std.json.Value) -> str { if n.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" } }
+
+priv fn at_of(n: std.json.Value) -> u64 { if n.get_view("start") is .Some(t) { t.as_u64() ?? 0 } else { 0 } }
+
+priv fn name_of(n: std.json.Value) -> str { if n.get_view("name") is .Some(t) { t.as_str() ?? "" } else { "" } }
+
+priv fn is_true(n: std.json.Value, key: str) -> bool { n.get_view(key) is .Some(v) && v.as_bool() == .Some(true) }
+
+priv fn no(why: str, n: std.json.Value) -> Unproven { Unproven { why: why.clone(), at: at_of(n) } }
+
+priv fn child(n: std.json.Value, key: str) -> view std.json.Value fails { Unproven } {
+    let .Some(c) = n.get_view(key) else { fail no("something in it", n) }
+    if c.is_null() { fail no("something in it", n) }
+    c
+}
+
+/// The packages an import can be from without running anything.
+priv fn may_import(package: str, name: str) -> bool {
+    match package {
+        "vite" => name == "defineConfig" || name == "loadEnv"
+        "@vitejs/plugin-react" => name == "default"
+        "vitest/config" => name == "defineConfig"
+        "path" | "node:path" => name == "default" || name == "*" || name == "resolve" || name == "join" || name == "dirname"
+        "url" | "node:url" => name == "fileURLToPath" || name == "URL"
+        "process" | "node:process" => name == "default"
+        _ => false
+    }
+}
+
+/// The value of `export default` of `source`.
+pub fn read_static(file: str, source: str, mode: str) -> Val needs { tools.Native, std.sys.Env } fails { Unproven } {
+    let json = tools.syntax_tree(file, source) catch { tools.Failed { .. } => fail Unproven { why: "a syntax error", at: 0 } }
+    let tree = std.json.Value.parse(json) catch { std.json.Bad { .. } => fail Unproven { why: "its syntax tree", at: 0 } }
+    let r = Reader { file: file.clone(), source: source.clone(), mode: mode.clone(), scope: Scope { names: [], values: [] } }
+    let body = child(tree, "body")?
+    let found: Option<Val> = .None
+    for i in 0..body.len() {
+        let .Some(s) = body.at_view(i) else { continue }
+        match kind_of(s) {
+            "ImportDeclaration" => r.import(s)?
+            "VariableDeclaration" => r.declare(s)?
+            "FunctionDeclaration" => {
+                let name = name_of(child(s, "id")?)
+                r.scope.names.push(name.clone())
+                r.scope.values.push(Val.Unknown { why: "the function `$name`", at: at_of(s) })
+            }
+            "TSInterfaceDeclaration" | "TSTypeAliasDeclaration" | "EmptyStatement" => ()
+            "ExportDefaultDeclaration" => found = .Some(r.config(child(s, "declaration")?)?)
+            _ => fail no("a statement that has to run", s)
+        }
+    }
+    let .Some(v) = move found else { fail Unproven { why: "no `export default`", at: 0 } }
+    v
+}
+
+priv fn Reader.import(mut r: Reader, s: std.json.Value) fails { Unproven } {
+    if s.get_view("importKind") is .Some(k) && k.as_str() == .Some("type") { return }
+    let package = child(child(s, "source")?, "value")?.as_str() ?? ""
+    let list = child(s, "specifiers")?
+    if list.len() == 0 { fail no("`$package`, which can do anything", s) }
+    for i in 0..list.len() {
+        let .Some(one) = list.at_view(i) else { continue }
+        if one.get_view("importKind") is .Some(k) && k.as_str() == .Some("type") { continue }
+        let name = match kind_of(one) {
+            "ImportDefaultSpecifier" => "default"
+            "ImportNamespaceSpecifier" => "*"
+            _ => name_of(child(one, "imported")?)
+        }
+        if !may_import(package, name) { fail no("`$package`", s) }
+        r.scope.names.push(name_of(child(one, "local")?))
+        r.scope.values.push(Val.Import("$package.$name"))
+    }
+}
+
+priv fn Reader.declare(mut r: Reader, s: std.json.Value) needs { std.sys.Env } fails { Unproven } {
+    if child(s, "kind")?.as_str() != .Some("const") { fail no("a variable that can change", s) }
+    let list = child(s, "declarations")?
+    for i in 0..list.len() {
+        let .Some(d) = list.at_view(i) else { continue }
+        let id = child(d, "id")?
+        if kind_of(id) != "Identifier" { fail no("a variable that is taken apart", d) }
+        let value = try r.value(child(d, "init")?)
+        // Calling something can change other things, whether its result is used or not.
+        let kept = match move value {
+            .Ok(v) => v
+            .Err(e) => {
+                if runs(child(d, "init")?) { fail e }
+                Val.Unknown { why: e.why.clone(), at: e.at }
+            }
+        }
+        r.scope.names.push(name_of(id))
+        r.scope.values.push(move kept)
+    }
+}
+
+/// Does looking at it run something?
+priv fn runs(n: std.json.Value) -> bool {
+    match kind_of(n) {
+        "Identifier" | "Literal" | "ArrowFunctionExpression" | "FunctionExpression" | "MemberExpression" => false
+        _ => true
+    }
+}
+
+/// The object, or what a function of `{ command, mode }` returns.
+priv fn Reader.config(mut r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } fails { Unproven } {
+    let k = kind_of(n)
+    if k == "CallExpression" {
+        let callee = r.value(child(n, "callee")?)?
+        let args = child(n, "arguments")?
+        if callee is .Import(name) && (name == "vite.defineConfig" || name == "vitest/config.defineConfig") && args.len() == 1 {
+            let .Some(first) = args.at_view(0) else { fail no("`defineConfig`", n) }
+            return r.config(first)?
+        }
+    }
+    if k == "ArrowFunctionExpression" || k == "FunctionExpression" || k == "FunctionDeclaration" { return r.call(n)? }
+    r.value(n)?
+}
+
+priv fn Reader.call(mut r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } fails { Unproven } {
+    let env = Val.Object { keys: ["command", "mode", "isSsrBuild", "isPreview"], values: [Val.Str("serve"), Val.Str(r.mode.clone()), Val.Bool(false), Val.Bool(false)] }
+    let params = child(n, "params")?
+    if params.len() > 1 { fail no("a function of more than one value", n) }
+    if params.at_view(0) is .Some(p) {
+        match kind_of(p) {
+            "Identifier" => { r.scope.names.push(name_of(p)); r.scope.values.push(move env) }
+            "ObjectPattern" => {
+                let list = child(p, "properties")?
+                for i in 0..list.len() {
+                    let .Some(one) = list.at_view(i) else { continue }
+                    if kind_of(one) != "Property" || is_true(one, "computed") || kind_of(child(one, "value")?) != "Identifier" { fail no("the parameters of the function", p) }
+                    let .Some(v) = env.get(name_of(child(one, "key")?)) else { fail no("the parameters of the function", p) }
+                    r.scope.names.push(name_of(child(one, "value")?))
+                    r.scope.values.push(v.to_owned())
+                }
+            }
+            _ => fail no("the parameters of the function", p)
+        }
+    }
+    let body = child(n, "body")?
+    if kind_of(body) != "BlockStatement" { return r.value(body)? }
+    let list = child(body, "body")?
+    for i in 0..list.len() {
+        let .Some(s) = list.at_view(i) else { continue }
+        match kind_of(s) {
+            "VariableDeclaration" => r.declare(s)?
+            "ReturnStatement" => return r.value(child(s, "argument")?)?
+            _ => fail no("a statement that has to run", s)
+        }
+    }
+    fail no("a function that returns nothing", n)
+}
+
+/// `truthy`, or nothing for what is not known here.
+priv fn truth(v: Val) -> Option<bool> {
+    match v {
+        .Undefined | .Null => .Some(false)
+        .Bool(b) => .Some(b)
+        .Str(s) => .Some(!s.is_empty())
+        .List(_) | .Object { .. } => .Some(true)
+        _ => .None
+    }
+}
+
+/// What `v` is, when it is known at all.
+priv fn known(move v: Val) -> Val fails { Unproven } {
+    if v is .Unknown { why, at } { fail Unproven { why: why.clone(), at } }
+    v
+}
+
+priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } fails { Unproven } {
+    match kind_of(n) {
+        "ParenthesizedExpression" | "TSAsExpression" | "TSSatisfiesExpression" | "TSNonNullExpression" => return r.value(child(n, "expression")?)?
+        "Literal" => {
+            if n.get_view("regex") is .Some(x) && !x.is_null() { fail no("a regular expression", n) }
+            if n.get_view("bigint") is .Some(x) && !x.is_null() { fail no("a number of this kind", n) }
+            let .Some(v) = n.get_view("value") else { fail no("a literal", n) }
+            if v.is_null() { return .Null }
+            if v.as_bool() is .Some(b) { return .Bool(b) }
+            if v.as_str() is .Some(s) { return .Str(s) }
+            return .Number(child(n, "raw")?.as_str() ?? "")
+        }
+        "TemplateLiteral" => {
+            let quasis = child(n, "quasis")?
+            let expressions = child(n, "expressions")?
+            let out: str = ""
+            for i in 0..quasis.len() {
+                let .Some(q) = quasis.at_view(i) else { continue }
+                out.push(child(child(q, "value")?, "cooked")?.as_str() ?? "")
+                if expressions.at_view(i) is .Some(e) { out.push(r.text(e)?) }
+            }
+            return .Str(out)
+        }
+        "Identifier" => {
+            let name = name_of(n)
+            for k in 0..r.scope.names.len() {
+                let i = r.scope.names.len() - 1 - k
+                if r.scope.names[i] == name { return known(r.scope.values[i].clone())? }
+            }
+            return match name {
+                "undefined" => Val.Undefined
+                "__dirname" => Val.Str(url.dir(r.file).to_owned())
+                "__filename" => Val.Str(r.file.clone())
+                "process" => Val.Import("process.default")
+                "URL" => Val.Import("url.URL")
+                _ => fail no("`$name`", n)
+            }
+        }
+        "ArrayExpression" => {
+            let list = child(n, "elements")?
+            let out: Vec<Val> = []
+            for i in 0..list.len() {
+                let .Some(e) = list.at_view(i) else { continue }
+                if kind_of(e) == "SpreadElement" {
+                    let .List(more) = r.value(child(e, "argument")?)? else { fail no("a list with `...`", e) }
+                    for x in more { out.push(x.clone()) }
+                } else { out.push(r.value(e)?) }
+            }
+            return .List(out)
+        }
+        "ObjectExpression" => {
+            let list = child(n, "properties")?
+            let keys: Vec<str> = []
+            let values: Vec<Val> = []
+            for i in 0..list.len() {
+                let .Some(p) = list.at_view(i) else { continue }
+                if kind_of(p) == "SpreadElement" {
+                    let v = r.value(child(p, "argument")?)?
+                    match v {
+                        .Object { keys: k, values: w } => { for j in 0..k.len() { keys.push(k[j].clone()); values.push(w[j].clone()) } }
+                        .Undefined | .Null | .Bool(_) => ()
+                        _ => fail no("an object with `...`", p)
+                    }
+                    continue
+                }
+                if kind_of(p) != "Property" || is_true(p, "computed") || child(p, "kind")?.as_str() != .Some("init") { fail no("a computed name", p) }
+                let key = child(p, "key")?
+                let name = if kind_of(key) == "Identifier" { name_of(key) } else { child(key, "value")?.as_str() ?? { fail no("a name that is no text", p) } }
+                if name == "__proto__" { fail no("`__proto__`", p) }
+                let value = child(p, "value")?
+                // A function that nobody can call here is only a problem for who needs it.
+                let got = try r.value(value)
+                let v = match move got {
+                    .Ok(v) => v
+                    .Err(e) => if runs(value) { fail e } else { Val.Unknown { why: "`$name`", at: at_of(p) } }
+                }
+                keys.push(name)
+                values.push(move v)
+            }
+            return .Object { keys, values }
+        }
+        "UnaryExpression" => {
+            let v = r.value(child(n, "argument")?)?
+            let op = child(n, "operator")?.as_str() ?? ""
+            if op == "!" && truth(v) is .Some(b) { return .Bool(!b) }
+            if op == "-" && v is .Number(x) { return .Number("-$x") }
+            fail no("`$op`", n)
+        }
+        "LogicalExpression" => {
+            let a = r.value(child(n, "left")?)?
+            let op = child(n, "operator")?.as_str() ?? ""
+            let .Some(yes) = truth(a) else { fail no("`$op`", n) }
+            let left = if op == "&&" { !yes } else if op == "||" { yes } else { a != Val.Null && a != Val.Undefined }
+            return if left { a } else { r.value(child(n, "right")?)? }
+        }
+        "ConditionalExpression" => {
+            let .Some(yes) = truth(r.value(child(n, "test")?)?) else { fail no("a condition", n) }
+            return r.value(child(n, if yes { "consequent" } else { "alternate" })?)?
+        }
+        "BinaryExpression" => {
+            let op = child(n, "operator")?.as_str() ?? ""
+            let a = r.value(child(n, "left")?)?
+            let b = r.value(child(n, "right")?)?
+            if (op == "===" || op == "!==" || op == "==" || op == "!=") && plain(a) && plain(b) { return .Bool((a == b) == op.starts_with("=")) }
+            if op == "+" && a is .Str(x) && b is .Str(y) { return .Str("$x$y") }
+            fail no("`$op`", n)
+        }
+        "MemberExpression" => {
+            if is_true(n, "computed") && kind_of(child(n, "property")?) != "Literal" { fail no("a computed name", n) }
+            let p = child(n, "property")?
+            let name = if kind_of(p) == "Literal" { child(p, "value")?.as_str() ?? "" } else { name_of(p) }
+            let o = child(n, "object")?
+            if kind_of(o) == "MetaProperty" {
+                return match name {
+                    "dirname" => Val.Str(url.dir(r.file).to_owned())
+                    "filename" => Val.Str(r.file.clone())
+                    "url" => Val.Str("file://${url.encode(r.file)}")
+                    _ => fail no("`import.meta.$name`", n)
+                }
+            }
+            let v = r.value(o)?
+            if v is .Import(module) {
+                if module == "process.default" || module == "node:process.default" {
+                    if name == "env" { return .Import("process.env") }
+                    if name == "platform" { return .Str(if std.os.target() is .MacOs { "darwin" } else { "linux" }) }
+                    fail no("`process.$name`", n)
+                }
+                if module == "process.env" { return if std.sys.Env.var(name) is .Some(x) { Val.Str(x.clone()) } else { Val.Undefined } }
+                if module.ends_with("path.default") || module.ends_with("path.*") { return .Import("path.$name") }
+                fail no("`$name`", n)
+            }
+            if v is .Object { .. } { return if v.get(name) is .Some(x) { known(x.to_owned())? } else { Val.Undefined } }
+            fail no("`.$name`", n)
+        }
+        "NewExpression" => {
+            let callee = r.value(child(n, "callee")?)?
+            if callee is .Import(c) && c.ends_with("url.URL") { return .Str(r.new_url(n)?) }
+            fail no("`new`", n)
+        }
+        "CallExpression" => return r.called(n)?
+        "ArrowFunctionExpression" | "FunctionExpression" => fail no("a function", n)
+        _ => fail no("something that has to run", n)
+    }
+}
+
+priv fn plain(v: Val) -> bool { !(v is .List(_)) && !(v is .Object { .. }) && !(v is .Import(_)) && !(v is .Plugin { .. }) && !(v is .Unknown { .. }) && !(v is .Number(_)) }
+
+priv fn Reader.text(r: Reader, n: std.json.Value) -> str needs { std.sys.Env } fails { Unproven } {
+    match r.value(n)? {
+        .Str(s) => s.clone()
+        .Number(s) => {
+            for i in 0..s.len() { if !text.is_digit(s.byte(i)) { fail no("a number as text", n) } }
+            s.clone()
+        }
+        _ => fail no("something that is no text", n)
+    }
+}
+
+/// `new URL("./src", import.meta.url)`, as a `file:` URL.
+priv fn Reader.new_url(r: Reader, n: std.json.Value) -> str needs { std.sys.Env } fails { Unproven } {
+    let args = child(n, "arguments")?
+    if args.len() != 2 { fail no("`new URL`", n) }
+    let .Some(a) = args.at_view(0) else { fail no("`new URL`", n) }
+    let .Some(b) = args.at_view(1) else { fail no("`new URL`", n) }
+    let path = r.text(a)?
+    let base = r.text(b)?
+    // Only what cannot mean anything else.
+    if !(path.starts_with("./") || path.starts_with("../") || path == ".") || !base.starts_with("file:///") { fail no("`new URL`", n) }
+    for i in 0..path.len() { let c = path.byte(i); if !text.is_word(c) && c != '.' && c != '/' && c != '-' && c != '@' { fail no("`new URL`", n) } }
+    let whole = "${url.dir(base[7..])}/$path"
+    "file://${url.normalize(whole)}"
+}
+
+priv fn Reader.called(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } fails { Unproven } {
+    let args = child(n, "arguments")?
+    let callee = child(n, "callee")?
+    let .Import(name) = r.value(callee)? else { fail no("a call", n) }
+    if name == "@vitejs/plugin-react.default" {
+        let options: Vec<Val> = []
+        for i in 0..args.len() { if args.at_view(i) is .Some(a) { options.push(r.value(a)?) } }
+        return .Plugin { package: "@vitejs/plugin-react", options }
+    }
+    let function: str = if text.rfind(name, ".") is .Some(at) { name[at + 1..].clone() } else { "" }
+    let package: str = name[0..name.len() - function.len()].clone()
+    if package.ends_with("url.") && function == "fileURLToPath" && args.len() == 1 {
+        let .Some(a) = args.at_view(0) else { fail no("a call", n) }
+        let u = r.text(a)?
+        if !u.starts_with("file:///") { fail no("`fileURLToPath`", n) }
+        let escaped: str = u[7..].clone()
+        let path = url.decode_component(escaped) catch { url.Bad { .. } => fail no("`fileURLToPath`", n) }
+        return .Str(path)
+    }
+    if package.ends_with("path.") && (function == "resolve" || function == "join" || function == "dirname") {
+        let whole: str = ""
+        for i in 0..args.len() {
+            let .Some(a) = args.at_view(i) else { continue }
+            let part = r.text(a)?
+            if function == "resolve" && part.starts_with("/") { whole = part } else if whole.is_empty() { whole = part } else { whole = "$whole/$part" }
+        }
+        if !whole.starts_with("/") { fail no("a path from the current folder", n) }
+        if function == "dirname" { return .Str(url.dir(whole).to_owned()) }
+        let path = url.normalize(whole)
+        return .Str(if function == "resolve" && path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path })
+    }
+    fail no("`$function()`", n)
+}
