@@ -1,0 +1,62 @@
+name: Native program
+
+# Builds the native program for each system, tests its Blood, and leaves the packages as artifacts
+# native-<system>, each with a tar, because an artifact does not keep the permission to run a file.
+# ci.yml and release.yml call it.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native program (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: darwin-arm64, os: macos-15 }
+          # In Debian 12 for its older glibc, see scripts/debian-tools.sh.
+          - { system: linux-x64, os: ubuntu-24.04, container: "node:22-bookworm" }
+          - { system: linux-arm64, os: ubuntu-24.04-arm, container: "node:22-bookworm" }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: matrix.container
+        run: |
+          sh scripts/debian-tools.sh
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup
+        with:
+          blood: "true"
+          checkout: "false"
+      # The Rust library takes minutes to build and seldom changes.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            native/rust/target
+          key: rust-${{ matrix.system }}-${{ hashFiles('native/rust/Cargo.lock', 'native/rust/Cargo.toml', 'native/rust/rust-toolchain.toml', 'native/rust/src/**', 'native/rust/build.sh', 'scripts/debian-tools.sh') }}
+      - name: Build
+        run: node scripts/build.mjs --native
+      - name: Blood check, lint and tests
+        working-directory: native
+        run: |
+          blood check
+          blood lint
+          blood test
+      - run: tar -cf native-${{ matrix.system }}.tar packages/blood-vite-${{ matrix.system }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.system }}
+          path: native-${{ matrix.system }}.tar
+          if-no-files-found: error
+          retention-days: 7

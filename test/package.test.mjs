@@ -142,10 +142,11 @@ async function bothSides(dir, { direct = true, react = true, ...how } = {}) {
   assert.match(native.main, /jsxDEV/);
   assert.ok(native.output.includes(`BLOOD-VITE v${VERSION} (Vite ${VITE_VERSION})  ready in`), native.output);
   if (hasNative) {
-    for (const { engine, process: name, others, output } of [first, native]) {
+    // The script becomes the program. Node before 22.15 cannot do that, and waits for it.
+    for (const [{ engine, process: name, others, output }, script] of [[first, true], [native, !direct]]) {
       assert.equal(engine, "native", output);
       assert.match(name, /^(blood-)?vite$/);
-      assert.ok(!others.includes("node"), `Node is running too: ${others}`);
+      assert.equal(others.includes("node"), script && !process.execve, `running: ${others}`);
     }
     assert.doesNotMatch(native.output, /\[blood-vite\]/);
   } else assert.deepEqual([native.engine, native.process], ["node", "node"]);

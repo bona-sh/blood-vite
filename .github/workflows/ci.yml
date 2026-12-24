@@ -19,6 +19,9 @@ env:
   CONFORMANCE_TIMEOUT: "15000"
 
 jobs:
+  native:
+    uses: ./.github/workflows/native.yml
+
   build:
     name: Build and unit tests (${{ matrix.os }})
     strategy:
@@ -43,7 +46,7 @@ jobs:
           blood test --engine vm --tag fuzz --fuzz 200
       - name: Build
         run: |
-          node scripts/build.mjs
+          node scripts/build.mjs --node
           node scripts/build.mjs --worker
       - name: Vite's unit tests on our source
         run: node test/unit.mjs
@@ -64,7 +67,7 @@ jobs:
 
   suites:
     name: ${{ matrix.suite.name }} (${{ matrix.os }})
-    needs: build
+    needs: [build, native]
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +77,11 @@ jobs:
           - { name: "Conformance", run: "node test/conformance/run.mjs --vite && node test/conformance/run.mjs" }
           - { name: "Conformance, production builds", run: "node test/conformance/build.mjs" }
           - { name: "Transform and security", run: "node test/transform/run.mjs --control && node test/transform/run.mjs && node test/security.test.mjs" }
+          # The same against the command of a user, with who served what counted apart.
+          - { name: "Native or Node, for every shape of a config", run: "node test/decision.test.mjs && node test/decision.test.mjs --fuzz 1000 --seed 2" }
+          - { name: "Native, conformance", run: "node test/conformance/run.mjs --native" }
+          - { name: "Native, transform and plugin-react", run: "node test/transform/run.mjs --native && node test/react.test.mjs" }
+          - { name: "Native, whole projects and the handover", run: "node test/projects.test.mjs && node native/fixtures/handover.mjs" }
           - { name: "Templates", run: "node test/templates/run.mjs" }
           - { name: "Package", run: "node test/package.test.mjs" }
     runs-on: ${{ matrix.os }}
@@ -87,11 +95,15 @@ jobs:
         with:
           name: package-${{ matrix.os }}
       - run: tar -xf package.tar
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-${{ matrix.os == 'macos-15' && 'darwin-arm64' || 'linux-x64' }}
+      - run: tar -xf native-*.tar
       - run: ${{ matrix.suite.run }}
 
   node:
     name: Package on Node ${{ matrix.node }}
-    needs: build
+    needs: [build, native]
     strategy:
       fail-fast: false
       matrix:
@@ -109,4 +121,8 @@ jobs:
         with:
           name: package-ubuntu-24.04
       - run: tar -xf package.tar
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-linux-x64
+      - run: tar -xf native-*.tar
       - run: node test/package.test.mjs

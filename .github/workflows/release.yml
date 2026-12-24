@@ -1,6 +1,6 @@
 name: Release
 
-# The tagged commit must hold the built package, see scripts/release.mjs.
+# The tagged commit must hold the built packages, see scripts/release.mjs.
 on:
   push:
     tags:
@@ -20,13 +20,17 @@ env:
   CONFORMANCE_TIMEOUT: "15000"
 
 jobs:
+  native:
+    uses: ./.github/workflows/native.yml
+
   verify:
     name: Check, test and pack (${{ matrix.os }})
+    needs: native
     strategy:
       matrix:
         os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,8 +50,12 @@ jobs:
           blood lint engine/blood packages/blood-vite-worker/core packages/blood-vite-worker/wasm
           blood test --skip-tag fuzz --guard
           blood test --engine vm --tag fuzz --fuzz 200
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: ${{ runner.temp }}/native
       - name: The commit holds what its source builds to
-        run: node scripts/release.mjs check
+        run: node scripts/release.mjs check "$RUNNER_TEMP/native"
       - name: Unit tests
         run: node test/unit.mjs
       - name: Suites, on the committed files
@@ -59,13 +67,19 @@ jobs:
           node test/templates/run.mjs
           node test/security.test.mjs
           node test/package.test.mjs
+          node test/decision.test.mjs
+          node test/conformance/run.mjs --native
+          node test/transform/run.mjs --native
+          node test/react.test.mjs
+          node test/projects.test.mjs
+          node native/fixtures/handover.mjs
           npm install --prefix "$RUNNER_TEMP/workerd" --no-audit --no-fund workerd
           WORKERD_BIN="$RUNNER_TEMP/workerd/node_modules/.bin/workerd" node test/worker.test.mjs
       - name: Pack
         if: matrix.os == 'ubuntu-24.04'
         run: |
           mkdir release-assets
-          npm pack ./packages/blood-vite ./packages/blood-vite-worker --pack-destination release-assets
+          npm pack ./packages/blood-vite ./packages/blood-vite-darwin-arm64 ./packages/blood-vite-linux-arm64 ./packages/blood-vite-linux-x64 ./packages/blood-vite-worker --pack-destination release-assets
           (cd release-assets && sha256sum -- *.tgz > SHA256SUMS.txt && cat SHA256SUMS.txt)
       - if: matrix.os == 'ubuntu-24.04'
         uses: actions/upload-artifact@v4
@@ -108,8 +122,9 @@ jobs:
       BROKER: julionav/npm-publisher
       SOURCE: ${{ github.repository }}
       REF: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
-      # Add packages/blood-vite-worker once the broker's ownership list has it.
-      DIRS: packages/blood-vite
+      # The packages with the native programs first: blood-vite asks npm for them.
+      # The broker's ownership list has to have all of them. Add packages/blood-vite-worker once it has that.
+      DIRS: packages/blood-vite-darwin-arm64,packages/blood-vite-linux-arm64,packages/blood-vite-linux-x64,packages/blood-vite
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
     steps:
       - run: |
