@@ -1,0 +1,1604 @@
+{
+ "alias/__tests__/alias.spec.ts": {
+  "counted": 10,
+  "passed": 9,
+  "functions": [
+   "resolve.alias[9].customResolver"
+  ],
+  "regexps": [
+   "resolve.alias[3].find",
+   "resolve.alias[5].find"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without resolve.alias[9].customResolver",
+  "failed": [
+   "custom resolver"
+  ]
+ },
+ "assets-sanitize/__tests__/assets-sanitize.spec.ts": {
+  "counted": 2,
+  "passed": 2,
+  "withoutJavaScript": true
+ },
+ "assets/__tests__/assets.spec.ts": {
+  "counted": 82,
+  "passed": 80,
+  "plugins": [
+   "emitted-worker-url"
+  ],
+  "withoutJavaScript": false,
+  "why": "2 fail without plugin emitted-worker-url",
+  "failed": [
+   "?raw import",
+   "relative path in html asset"
+  ]
+ },
+ "assets/__tests__/encoded-base/assets-encoded-base.spec.ts": {
+  "counted": 31,
+  "passed": 30,
+  "plugins": [
+   "emitted-worker-url"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin emitted-worker-url",
+  "failed": [
+   "relative path in html asset"
+  ]
+ },
+ "assets/__tests__/relative-base/assets-relative-base.spec.ts": {
+  "counted": 32,
+  "passed": 31,
+  "plugins": [
+   "emitted-worker-url"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin emitted-worker-url",
+  "failed": [
+   "relative path in html asset"
+  ]
+ },
+ "assets/__tests__/runtime-base/assets-runtime-base.spec.ts": {
+  "counted": 31,
+  "passed": 30,
+  "plugins": [
+   "emitted-worker-url",
+   "dynamic-base-assets-globals"
+  ],
+  "functions": [
+   "experimental.renderBuiltUrl"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin emitted-worker-url, plugin dynamic-base-assets-globals, experimental.renderBuiltUrl",
+  "failed": [
+   "relative path in html asset"
+  ]
+ },
+ "assets/__tests__/url-base/assets-url-base.spec.ts": {
+  "counted": 31,
+  "passed": 30,
+  "plugins": [
+   "emitted-worker-url"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin emitted-worker-url",
+  "failed": [
+   "relative path in html asset"
+  ]
+ },
+ "backend-integration/__tests__/backend-integration.spec.ts": {
+  "counted": 7,
+  "passed": 0,
+  "plugins": [
+   "backend-integration",
+   "@tailwindcss/vite:scan",
+   "@tailwindcss/vite:generate:serve"
+  ],
+  "withoutJavaScript": false,
+  "why": "7 fail without plugin backend-integration, plugin @tailwindcss/vite:scan, plugin @tailwindcss/vite:generate:serve"
+ },
+ "base-conflict/__tests__/base-conflict.spec.ts": {
+  "counted": 1,
+  "passed": 0,
+  "plugins": [
+   "absolute-path-import"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin absolute-path-import"
+ },
+ "base/__tests__/base.spec.ts": {
+  "counted": 4,
+  "passed": 4,
+  "withoutJavaScript": true
+ },
+ "build-old/__tests__/build-old.spec.ts": {
+  "counted": 3,
+  "passed": 3,
+  "withoutJavaScript": true
+ },
+ "chunk-importmap/__tests__/chunk-importmap.spec.ts": {
+  "counted": 10,
+  "passed": 10,
+  "withoutJavaScript": true
+ },
+ "chunk-importmap/__tests__/partial/chunk-importmap-partial.spec.ts": {
+  "counted": 3,
+  "passed": 3,
+  "withoutJavaScript": true
+ },
+ "cli-module/__tests__/cli-module.spec.ts": {
+  "counted": 8,
+  "passed": 8,
+  "startedBy": "the command line",
+  "withoutJavaScript": true
+ },
+ "cli/__tests__/cli.spec.ts": {
+  "counted": 3,
+  "passed": 3,
+  "startedBy": "the command line",
+  "withoutJavaScript": true
+ },
+ "client-reload/__tests__/client-reload.spec.ts": {
+  "counted": 3,
+  "passed": 3,
+  "withoutJavaScript": true
+ },
+ "csp/__tests__/csp.spec.ts": {
+  "counted": 10,
+  "passed": 9,
+  "plugins": [
+   "nonce-inject"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin nonce-inject",
+  "failed": [
+   "meta[property=csp-nonce] is injected"
+  ]
+ },
+ "css-codesplit/__tests__/css-codesplit.spec.ts": {
+  "counted": 4,
+  "passed": 4,
+  "withoutJavaScript": true
+ },
+ "css-dynamic-import/__tests__/css-dynamic-import.spec.ts": {
+  "counted": 2,
+  "passed": 2,
+  "withoutJavaScript": true
+ },
+ "css-lightningcss-proxy/__tests__/css-lightningcss-proxy.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "reads": [
+   "middlewares",
+   "transformIndexHtml"
+  ],
+  "middlewareMode": true,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, transformIndexHtml"
+ },
+ "css-lightningcss-root/__tests__/css-lightningcss-root.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "withoutJavaScript": true
+ },
+ "css-lightningcss/__tests__/css-lightningcss.spec.ts": {
+  "counted": 9,
+  "passed": 9,
+  "withoutJavaScript": true
+ },
+ "css-no-codesplit/__tests__/css-no-codesplit.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "withoutJavaScript": true
+ },
+ "css-sourcemap/__tests__/css-sourcemap.spec.ts": {
+  "counted": 10,
+  "passed": 9,
+  "plugins": [
+   "virtual-html"
+  ],
+  "functions": [
+   "css.preprocessorOptions.styl.additionalData"
+  ],
+  "tools": [
+   "sass",
+   "less",
+   "styl"
+  ],
+  "withoutJavaScript": false,
+  "why": "needs sass, less, styl; 1 fail without plugin virtual-html, css.preprocessorOptions.styl.additionalData",
+  "failed": [
+   "serve imported stylus"
+  ]
+ },
+ "css-sourcemap/__tests__/lightningcss/lightningcss.spec.ts": {
+  "counted": 9,
+  "passed": 8,
+  "plugins": [
+   "virtual-html"
+  ],
+  "functions": [
+   "css.preprocessorOptions.styl.additionalData"
+  ],
+  "tools": [
+   "sass",
+   "less",
+   "styl"
+  ],
+  "withoutJavaScript": false,
+  "why": "needs sass, less, styl; 1 fail without plugin virtual-html, css.preprocessorOptions.styl.additionalData",
+  "failed": [
+   "serve imported stylus"
+  ]
+ },
+ "css/__tests__/css.spec.ts": {
+  "counted": 58,
+  "passed": 5,
+  "plugins": [
+   "treeshake-scoped-css"
+  ],
+  "functions": [
+   "css.preprocessorOptions.scss.importers[0].canonicalize",
+   "css.preprocessorOptions.scss.importers[0].load",
+   "css.preprocessorOptions.scss.importers[1].canonicalize",
+   "css.preprocessorOptions.scss.importers[1].load",
+   "css.preprocessorOptions.styl.define.$definedColor (RGBA)",
+   "css.preprocessorOptions.styl.define.definedFunction"
+  ],
+  "regexps": [
+   "resolve.alias[1].find"
+  ],
+  "tools": [
+   "scss",
+   "less",
+   "styl",
+   "a PostCSS config"
+  ],
+  "withoutJavaScript": false,
+  "why": "needs scss, less, styl, a PostCSS config; 53 fail without plugin treeshake-scoped-css, css.preprocessorOptions.scss.importers[0].canonicalize, css.preprocessorOptions.scss.importers[0].load, css.preprocessorOptions.scss.importers[1].canonicalize, css.preprocessorOptions.scss.importers[1].load, css.preprocessorOptions.styl.define.$definedColor (RGBA), css.preprocessorOptions.styl.define.definedFunction",
+  "failed": [
+   "imported css",
+   "linked css HMR",
+   "css import from js",
+   "css import from js HMR",
+   "css import asset with space",
+   "postcss config",
+   "postcss config HMR",
+   "postcss plugin that injects url()",
+   "sass",
+   "less",
+   "less-plugin",
+   "stylus",
+   "css modules",
+   "css modules composes/from path resolving",
+   "css modules HMR for a composed dependency (#16074)",
+   "sass modules composes/from path resolving",
+   "css modules w/ sass",
+   "less modules composes/from path resolving",
+   "inline css modules",
+   "layers",
+   "@import external css",
+   "@import dependency w/ style entry",
+   "@import dependency w/ style export mapping",
+   "@import dependency that @import another dependency",
+   "@import scss dependency that has @import with a css extension pointing to another dependency",
+   "@import dependency w/ sass entry",
+   "@import dependency w/ sass export mapping",
+   "@import dependency w/ sass export mapping (deep)",
+   "@import dependency w/ sass export wildcard to `_partial.scss`",
+   "@import dependency w/out package scss",
+   "async chunk",
+   "treeshaken async chunk",
+   "PostCSS dir-dependency",
+   "import dependency includes css import",
+   "URL separation",
+   "inlined-code",
+   "?url",
+   "?url applies imported rules",
+   "?url rewrites asset URLs",
+   "?raw",
+   "?raw HMR",
+   "import css in less",
+   "relative path rewritten in Less's data-uri",
+   "PostCSS source.input.from includes query",
+   "aliased css has content",
+   "resolve imports field in CSS",
+   "resolve imports field in CSS URLs",
+   "sugarss",
+   "async css order",
+   "async css order with css modules",
+   "preprocessor imported from css resolves relative imports",
+   "postcss plugin that injects url() at OnceExit",
+   "linked CSS HMR preserves bare query flags"
+  ]
+ },
+ "css/__tests__/lightningcss/lightningcss.spec.ts": {
+  "counted": 55,
+  "passed": 4,
+  "plugins": [
+   "treeshake-scoped-css"
+  ],
+  "functions": [
+   "css.preprocessorOptions.scss.importers[0].canonicalize",
+   "css.preprocessorOptions.scss.importers[0].load",
+   "css.preprocessorOptions.scss.importers[1].canonicalize",
+   "css.preprocessorOptions.scss.importers[1].load",
+   "css.preprocessorOptions.styl.define.$definedColor (RGBA)",
+   "css.preprocessorOptions.styl.define.definedFunction",
+   "css.lightningcss.visitor"
+  ],
+  "regexps": [
+   "resolve.alias[1].find"
+  ],
+  "tools": [
+   "scss",
+   "less",
+   "styl",
+   "a PostCSS config"
+  ],
+  "withoutJavaScript": false,
+  "why": "needs scss, less, styl, a PostCSS config; 51 fail without plugin treeshake-scoped-css, css.preprocessorOptions.scss.importers[0].canonicalize, css.preprocessorOptions.scss.importers[0].load, css.preprocessorOptions.scss.importers[1].canonicalize, css.preprocessorOptions.scss.importers[1].load, css.preprocessorOptions.styl.define.$definedColor (RGBA), css.preprocessorOptions.styl.define.definedFunction, css.lightningcss.visitor",
+  "failed": [
+   "imported css",
+   "linked css HMR",
+   "css import from js",
+   "css import from js HMR",
+   "css import asset with space",
+   "postcss config",
+   "postcss config HMR",
+   "postcss plugin that injects url()",
+   "sass",
+   "less",
+   "less-plugin",
+   "stylus",
+   "css modules",
+   "css modules composes/from path resolving",
+   "css modules HMR for a composed dependency (#16074)",
+   "sass modules composes/from path resolving",
+   "css modules w/ sass",
+   "less modules composes/from path resolving",
+   "inline css modules",
+   "layers",
+   "@import external css",
+   "@import dependency w/ style entry",
+   "@import dependency w/ style export mapping",
+   "@import dependency that @import another dependency",
+   "@import scss dependency that has @import with a css extension pointing to another dependency",
+   "@import dependency w/ sass entry",
+   "@import dependency w/ sass export mapping",
+   "@import dependency w/ sass export mapping (deep)",
+   "@import dependency w/ sass export wildcard to `_partial.scss`",
+   "@import dependency w/out package scss",
+   "async chunk",
+   "treeshaken async chunk",
+   "PostCSS dir-dependency",
+   "import dependency includes css import",
+   "URL separation",
+   "inlined-code",
+   "?url",
+   "?url applies imported rules",
+   "?url rewrites asset URLs",
+   "?raw",
+   "?raw HMR",
+   "import css in less",
+   "relative path rewritten in Less's data-uri",
+   "PostCSS source.input.from includes query",
+   "aliased css has content",
+   "resolve imports field in CSS",
+   "resolve imports field in CSS URLs",
+   "sugarss",
+   "async css order",
+   "async css order with css modules",
+   "preprocessor imported from css resolves relative imports"
+  ]
+ },
+ "css/__tests__/postcss-plugins-different-dir/css-postcss-plugins-different-dir.spec.ts": {
+  "counted": 1,
+  "passed": 0,
+  "plugins": [
+   "delay view",
+   "delay-index-css",
+   "@tailwindcss/vite:scan",
+   "@tailwindcss/vite:generate:serve"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin delay view, plugin delay-index-css, plugin @tailwindcss/vite:scan, plugin @tailwindcss/vite:generate:serve"
+ },
+ "css/postcss-caching/css.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "tools": [
+   "a PostCSS config"
+  ],
+  "withoutJavaScript": false,
+  "why": "needs a PostCSS config"
+ },
+ "data-uri/__tests__/data-uri.spec.ts": {
+  "counted": 3,
+  "passed": 1,
+  "plugins": [
+   "post-plugin"
+  ],
+  "withoutJavaScript": false,
+  "why": "2 fail without plugin post-plugin",
+  "failed": [
+   "plain",
+   "base64"
+  ]
+ },
+ "define/__tests__/define.spec.ts": {
+  "counted": 6,
+  "passed": 5,
+  "plugins": [
+   "test-env-query-params"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin test-env-query-params",
+  "failed": [
+   "env import with query parameters works correctly"
+  ]
+ },
+ "dynamic-import/__tests__/dynamic-import.spec.ts": {
+  "counted": 35,
+  "passed": 35,
+  "plugins": [
+   "copy"
+  ],
+  "withoutJavaScript": false,
+  "why": "passes, but the config has plugin copy"
+ },
+ "env-nested/__tests__/env-nested.spec.ts": {
+  "counted": 3,
+  "passed": 3,
+  "withoutJavaScript": true
+ },
+ "env/__tests__/env.spec.ts": {
+  "counted": 17,
+  "passed": 17,
+  "withoutJavaScript": true
+ },
+ "environment-react-ssr/__tests__/environment-react-ssr.spec.ts": {
+  "counted": 5,
+  "passed": 2,
+  "plugins": [
+   "vitePluginSsrMiddleware",
+   "global-server",
+   "build-client"
+  ],
+  "functions": [
+   "builder.buildApp"
+  ],
+  "withoutJavaScript": false,
+  "why": "3 fail without plugin vitePluginSsrMiddleware, plugin global-server, plugin build-client, builder.buildApp",
+  "failed": [
+   "basic",
+   "pre-bundling deps reload (client)",
+   "pre-bundling deps reload (ssr)"
+  ]
+ },
+ "extensions/__tests__/extensions.spec.ts": {
+  "counted": 2,
+  "passed": 2,
+  "withoutJavaScript": true
+ },
+ "external/__tests__/external.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "plugins": [
+   "serve-npm-code-directly"
+  ],
+  "withoutJavaScript": false,
+  "why": "passes, but the config has plugin serve-npm-code-directly"
+ },
+ "forward-console/__test__/forward-console.spec.ts": {
+  "counted": 5,
+  "passed": 5,
+  "withoutJavaScript": true
+ },
+ "fs-serve/__tests__/base/fs-serve-base.spec.ts": {
+  "counted": 80,
+  "passed": 10,
+  "plugins": [
+   "svg-virtual-module",
+   "safe-module-path",
+   "matrix-test-result"
+  ],
+  "withoutJavaScript": false,
+  "why": "70 fail without plugin svg-virtual-module, plugin safe-module-path, plugin matrix-test-result",
+  "failed": [
+   "normal default import",
+   "normal named import",
+   "normal nested entry",
+   "normal virtual svg module",
+   "matrix safe fetch (normal)",
+   "matrix safe fetch (/@fs/)",
+   "matrix safe fetch with query (normal)",
+   "matrix safe fetch with query (/@fs/)",
+   "matrix safe fetch in subdir (normal)",
+   "matrix safe fetch in subdir (/@fs/)",
+   "matrix safe fetch with special characters (normal)",
+   "matrix safe fetch with special characters (/@fs/)",
+   "matrix safe fetch with special characters 2 (normal)",
+   "matrix safe fetch with special characters 2 (/@fs/)",
+   "matrix safe fetch imported (/@fs/)",
+   "matrix safe fetch imported with query (/@fs/)",
+   "matrix unsafe WASM import (normal)",
+   "matrix unsafe WASM import (/@fs/)",
+   "matrix unsafe fetch (normal)",
+   "matrix unsafe fetch (/@fs/)",
+   "matrix unsafe JSON fetch (/@fs/)",
+   "matrix unsafe HTML fetch (normal)",
+   "matrix unsafe HTML fetch (/@fs/)",
+   "matrix unsafe HTML fetch outside root (/@fs/)",
+   "matrix unsafe fetch with special characters (#8498) (normal)",
+   "matrix unsafe fetch with special characters (#8498) (/@fs/)",
+   "matrix unsafe fetch with special characters 2 (#8498) (normal)",
+   "matrix unsafe fetch with special characters 2 (#8498) (/@fs/)",
+   "matrix unsafe fetch import inline (normal)",
+   "matrix unsafe fetch import inline (/@fs/)",
+   "matrix unsafe fetch raw query import (normal)",
+   "matrix unsafe fetch raw query import (/@fs/)",
+   "matrix unsafe fetch raw import raw outside root (/@fs/)",
+   "matrix unsafe fetch raw import raw outside root 1 (/@fs/)",
+   "matrix unsafe fetch raw import raw outside root 2 (/@fs/)",
+   "matrix unsafe fetch with ?url query (normal)",
+   "matrix unsafe fetch with ?url query (/@fs/)",
+   "matrix unsafe fetch ?.svg?import (normal)",
+   "matrix unsafe fetch ?.svg?import (/@fs/)",
+   "matrix unsafe fetch .svg?import (normal)",
+   "matrix unsafe fetch .svg?import (/@fs/)",
+   "matrix unsafe fetch import inline wasm init (normal)",
+   "matrix unsafe fetch import inline wasm init (/@fs/)",
+   "matrix unsafe fetch with vite wasm instance query (/@fs/)",
+   "matrix unsafe fetch with worker import query (normal)",
+   "matrix unsafe fetch with worker import query (/@fs/)",
+   "matrix unsafe fetch with sharedworker import query (normal)",
+   "matrix unsafe fetch with sharedworker import query (/@fs/)",
+   "matrix unsafe fetch after a worker import query (normal)",
+   "matrix unsafe fetch after a worker import query (/@fs/)",
+   "matrix unsafe fetch with relative path after query (normal)",
+   "matrix unsafe fetch with relative path after query (/@fs/)",
+   "matrix denied .env (normal)",
+   "matrix denied .env (/@fs/)",
+   "matrix denied env casing (normal)",
+   "matrix denied env casing (/@fs/)",
+   "matrix denied .env with raw query (normal)",
+   "matrix denied .env with raw query (/@fs/)",
+   "matrix denied .env with url query (normal)",
+   "matrix denied .env with url query (/@fs/)",
+   "matrix denied .env with inline query (normal)",
+   "matrix denied .env with inline query (/@fs/)",
+   "matrix denied env with ?.svg?.wasm?init (normal)",
+   "matrix denied env with ?.svg?.wasm?init (/@fs/)",
+   "matrix denied .env with import and raw query (normal)",
+   "matrix denied .env with import and raw query (/@fs/)",
+   "matrix denied .env with vite wasm instance query (normal)",
+   "matrix denied .env with vite wasm instance query (/@fs/)",
+   "matrix denied .env with NTFS ADS suffix (normal)",
+   "matrix denied .env with NTFS ADS suffix (/@fs/)"
+  ]
+ },
+ "fs-serve/__tests__/deny/fs-serve-deny.spec.ts": {
+  "counted": 6,
+  "passed": 6,
+  "plugins": [
+   "svg-virtual-module",
+   "safe-module-path"
+  ],
+  "withoutJavaScript": false,
+  "why": "passes, but the config has plugin svg-virtual-module, safe-module-path"
+ },
+ "fs-serve/__tests__/extended/fs-serve-extended.spec.ts": {
+  "counted": 82,
+  "passed": 10,
+  "plugins": [
+   "svg-virtual-module",
+   "safe-module-path",
+   "matrix-test-result",
+   "path-based-virtual-modules"
+  ],
+  "withoutJavaScript": false,
+  "why": "72 fail without plugin svg-virtual-module, plugin safe-module-path, plugin matrix-test-result, plugin path-based-virtual-modules",
+  "failed": [
+   "normal default import",
+   "normal named import",
+   "normal nested entry",
+   "normal virtual svg module",
+   "matrix safe fetch (normal)",
+   "matrix safe fetch (/@fs/)",
+   "matrix safe fetch with query (normal)",
+   "matrix safe fetch with query (/@fs/)",
+   "matrix safe fetch in subdir (normal)",
+   "matrix safe fetch in subdir (/@fs/)",
+   "matrix safe fetch with special characters (normal)",
+   "matrix safe fetch with special characters (/@fs/)",
+   "matrix safe fetch with special characters 2 (normal)",
+   "matrix safe fetch with special characters 2 (/@fs/)",
+   "matrix safe fetch imported (/@fs/)",
+   "matrix safe fetch imported with query (/@fs/)",
+   "matrix unsafe WASM import (normal)",
+   "matrix unsafe WASM import (/@fs/)",
+   "matrix unsafe fetch (normal)",
+   "matrix unsafe fetch (/@fs/)",
+   "matrix unsafe JSON fetch (/@fs/)",
+   "matrix unsafe HTML fetch (normal)",
+   "matrix unsafe HTML fetch (/@fs/)",
+   "matrix unsafe HTML fetch outside root (/@fs/)",
+   "matrix unsafe fetch with special characters (#8498) (normal)",
+   "matrix unsafe fetch with special characters (#8498) (/@fs/)",
+   "matrix unsafe fetch with special characters 2 (#8498) (normal)",
+   "matrix unsafe fetch with special characters 2 (#8498) (/@fs/)",
+   "matrix unsafe fetch import inline (normal)",
+   "matrix unsafe fetch import inline (/@fs/)",
+   "matrix unsafe fetch raw query import (normal)",
+   "matrix unsafe fetch raw query import (/@fs/)",
+   "matrix unsafe fetch raw import raw outside root (/@fs/)",
+   "matrix unsafe fetch raw import raw outside root 1 (/@fs/)",
+   "matrix unsafe fetch raw import raw outside root 2 (/@fs/)",
+   "matrix unsafe fetch with ?url query (normal)",
+   "matrix unsafe fetch with ?url query (/@fs/)",
+   "matrix unsafe fetch ?.svg?import (normal)",
+   "matrix unsafe fetch ?.svg?import (/@fs/)",
+   "matrix unsafe fetch .svg?import (normal)",
+   "matrix unsafe fetch .svg?import (/@fs/)",
+   "matrix unsafe fetch import inline wasm init (normal)",
+   "matrix unsafe fetch import inline wasm init (/@fs/)",
+   "matrix unsafe fetch with vite wasm instance query (/@fs/)",
+   "matrix unsafe fetch with worker import query (normal)",
+   "matrix unsafe fetch with worker import query (/@fs/)",
+   "matrix unsafe fetch with sharedworker import query (normal)",
+   "matrix unsafe fetch with sharedworker import query (/@fs/)",
+   "matrix unsafe fetch after a worker import query (normal)",
+   "matrix unsafe fetch after a worker import query (/@fs/)",
+   "matrix unsafe fetch with relative path after query (normal)",
+   "matrix unsafe fetch with relative path after query (/@fs/)",
+   "matrix denied .env (normal)",
+   "matrix denied .env (/@fs/)",
+   "matrix denied env casing (normal)",
+   "matrix denied env casing (/@fs/)",
+   "matrix denied .env with raw query (normal)",
+   "matrix denied .env with raw query (/@fs/)",
+   "matrix denied .env with url query (normal)",
+   "matrix denied .env with url query (/@fs/)",
+   "matrix denied .env with inline query (normal)",
+   "matrix denied .env with inline query (/@fs/)",
+   "matrix denied env with ?.svg?.wasm?init (normal)",
+   "matrix denied env with ?.svg?.wasm?init (/@fs/)",
+   "matrix denied .env with import and raw query (normal)",
+   "matrix denied .env with import and raw query (/@fs/)",
+   "matrix denied .env with vite wasm instance query (normal)",
+   "matrix denied .env with vite wasm instance query (/@fs/)",
+   "matrix denied .env with NTFS ADS suffix (normal)",
+   "matrix denied .env with NTFS ADS suffix (/@fs/)",
+   "extended filesystem checks allows a path-based virtual js module through fs.allow",
+   "extended filesystem checks allows a path-based virtual svg module through fs.allow"
+  ]
+ },
+ "fs-serve/__tests__/fs-serve.spec.ts": {
+  "counted": 90,
+  "passed": 19,
+  "plugins": [
+   "svg-virtual-module",
+   "safe-module-path",
+   "matrix-test-result"
+  ],
+  "withoutJavaScript": false,
+  "why": "71 fail without plugin svg-virtual-module, plugin safe-module-path, plugin matrix-test-result",
+  "failed": [
+   "normal default import",
+   "normal named import",
+   "normal nested entry",
+   "normal virtual svg module",
+   "matrix safe fetch (normal)",
+   "matrix safe fetch (/@fs/)",
+   "matrix safe fetch with query (normal)",
+   "matrix safe fetch with query (/@fs/)",
+   "matrix safe fetch in subdir (normal)",
+   "matrix safe fetch in subdir (/@fs/)",
+   "matrix safe fetch with special characters (normal)",
+   "matrix safe fetch with special characters (/@fs/)",
+   "matrix safe fetch with special characters 2 (normal)",
+   "matrix safe fetch with special characters 2 (/@fs/)",
+   "matrix safe fetch imported (/@fs/)",
+   "matrix safe fetch imported with query (/@fs/)",
+   "matrix unsafe WASM import (normal)",
+   "matrix unsafe WASM import (/@fs/)",
+   "matrix unsafe fetch (normal)",
+   "matrix unsafe fetch (/@fs/)",
+   "matrix unsafe JSON fetch (/@fs/)",
+   "matrix unsafe HTML fetch (normal)",
+   "matrix unsafe HTML fetch (/@fs/)",
+   "matrix unsafe HTML fetch outside root (/@fs/)",
+   "matrix unsafe fetch with special characters (#8498) (normal)",
+   "matrix unsafe fetch with special characters (#8498) (/@fs/)",
+   "matrix unsafe fetch with special characters 2 (#8498) (normal)",
+   "matrix unsafe fetch with special characters 2 (#8498) (/@fs/)",
+   "matrix unsafe fetch import inline (normal)",
+   "matrix unsafe fetch import inline (/@fs/)",
+   "matrix unsafe fetch raw query import (normal)",
+   "matrix unsafe fetch raw query import (/@fs/)",
+   "matrix unsafe fetch raw import raw outside root (/@fs/)",
+   "matrix unsafe fetch raw import raw outside root 1 (/@fs/)",
+   "matrix unsafe fetch raw import raw outside root 2 (/@fs/)",
+   "matrix unsafe fetch with ?url query (normal)",
+   "matrix unsafe fetch with ?url query (/@fs/)",
+   "matrix unsafe fetch ?.svg?import (normal)",
+   "matrix unsafe fetch ?.svg?import (/@fs/)",
+   "matrix unsafe fetch .svg?import (normal)",
+   "matrix unsafe fetch .svg?import (/@fs/)",
+   "matrix unsafe fetch import inline wasm init (normal)",
+   "matrix unsafe fetch import inline wasm init (/@fs/)",
+   "matrix unsafe fetch with vite wasm instance query (/@fs/)",
+   "matrix unsafe fetch with worker import query (normal)",
+   "matrix unsafe fetch with worker import query (/@fs/)",
+   "matrix unsafe fetch with sharedworker import query (normal)",
+   "matrix unsafe fetch with sharedworker import query (/@fs/)",
+   "matrix unsafe fetch after a worker import query (normal)",
+   "matrix unsafe fetch after a worker import query (/@fs/)",
+   "matrix unsafe fetch with relative path after query (normal)",
+   "matrix unsafe fetch with relative path after query (/@fs/)",
+   "matrix denied .env (normal)",
+   "matrix denied .env (/@fs/)",
+   "matrix denied env casing (normal)",
+   "matrix denied env casing (/@fs/)",
+   "matrix denied .env with raw query (normal)",
+   "matrix denied .env with raw query (/@fs/)",
+   "matrix denied .env with url query (normal)",
+   "matrix denied .env with url query (/@fs/)",
+   "matrix denied .env with inline query (normal)",
+   "matrix denied .env with inline query (/@fs/)",
+   "matrix denied env with ?.svg?.wasm?init (normal)",
+   "matrix denied env with ?.svg?.wasm?init (/@fs/)",
+   "matrix denied .env with import and raw query (normal)",
+   "matrix denied .env with import and raw query (/@fs/)",
+   "matrix denied .env with vite wasm instance query (normal)",
+   "matrix denied .env with vite wasm instance query (/@fs/)",
+   "matrix denied .env with NTFS ADS suffix (normal)",
+   "matrix denied .env with NTFS ADS suffix (/@fs/)",
+   "safe module paths keeps root-relative module URLs separate from absolute filesystem paths"
+  ]
+ },
+ "glob-import/__tests__/glob-import.spec.ts": {
+  "counted": 24,
+  "passed": 23,
+  "plugins": [
+   "test:transform-visibility"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin test:transform-visibility",
+  "failed": [
+   "import.meta.glob and dynamic import vars transformations should be visible to post transform plugins"
+  ]
+ },
+ "hmr-full-bundle-mode/__tests__/build-hooks.spec.ts": {
+  "counted": 1,
+  "passed": 0,
+  "plugins": [
+   "wait-bundle-complete-until-access",
+   "delay-transform-comment",
+   "count-build-hooks"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin wait-bundle-complete-until-access, plugin delay-transform-comment, plugin count-build-hooks"
+ },
+ "hmr-full-bundle-mode/__tests__/fallback-page.spec.ts": {
+  "counted": 4,
+  "passed": 0,
+  "plugins": [
+   "wait-bundle-complete-until-access",
+   "delay-transform-comment",
+   "hold-build"
+  ],
+  "reads": [
+   "ws"
+  ],
+  "withoutJavaScript": false,
+  "why": "the spec uses ws; 4 fail without plugin wait-bundle-complete-until-access, plugin delay-transform-comment, plugin hold-build"
+ },
+ "hmr-full-bundle-mode/__tests__/hmr-full-bundle-mode.spec.ts": {
+  "counted": 26,
+  "passed": 26,
+  "plugins": [
+   "wait-bundle-complete-until-access",
+   "delay-transform-comment"
+  ],
+  "withoutJavaScript": false,
+  "why": "passes, but the config has plugin wait-bundle-complete-until-access, delay-transform-comment"
+ },
+ "hmr-root/__tests__/hmr-root.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "withoutJavaScript": true
+ },
+ "hmr-ssr/__tests__/hmr-ssr.spec.ts": {
+  "counted": 43,
+  "passed": 2,
+  "plugins": [
+   "mock-custom",
+   "virtual-file",
+   "transform-count",
+   "query-resolver",
+   "hot-events"
+  ],
+  "functions": [
+   "environments.ssr.dev.createEnvironment"
+  ],
+  "reads": [
+   "environments.ssr",
+   "watcher",
+   "moduleGraph"
+  ],
+  "middlewareMode": true,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "middleware mode: the server runs inside a Node program; the spec uses environments.ssr, watcher, moduleGraph; 41 fail without plugin mock-custom, plugin virtual-file, plugin transform-count, plugin query-resolver, plugin hot-events, environments.ssr.dev.createEnvironment",
+  "failed": [
+   "hmr works correctly should connect",
+   "hmr works correctly self accept",
+   "hmr works correctly hot data persists across module instances",
+   "hmr works correctly accept dep",
+   "hmr works correctly nested dep propagation",
+   "hmr works correctly invalidate",
+   "hmr works correctly soft invalidate",
+   "hmr works correctly invalidate in circular dep should not trigger infinite HMR",
+   "hmr works correctly invalidate in circular dep should be hot updated if possible",
+   "hmr works correctly plugin hmr handler + custom event",
+   "hmr works correctly plugin hmr remove custom events",
+   "hmr works correctly plugin client-server communication",
+   "hmr works correctly queries are correctly resolved",
+   "self accept with different entry point formats accepts if entry point is relative to root ./unresolved.ts",
+   "self accept with different entry point formats accepts if entry point is relative to root ./unresolved",
+   "self accept with different entry point formats accepts if entry point is relative to root /unresolved",
+   "acceptExports when all used exports are accepted the callback is called with the new version the module",
+   "acceptExports when all used exports are accepted stops HMR bubble on dependency change",
+   "acceptExports when all used exports are accepted accepts itself and refreshes on change",
+   "acceptExports when all used exports are accepted accepts itself and refreshes on 2nd change",
+   "acceptExports when all used exports are accepted does not accept itself anymore after acceptedExports change",
+   "acceptExports when some used exports are not accepted does not stop the HMR bubble on change to dep",
+   "acceptExports when some used exports are not accepted does not stop the HMR bubble on change to self with named exports",
+   "acceptExports when some used exports are not accepted does not stop the HMR bubble on change to self with default export",
+   "acceptExports when some used exports are not accepted doesn't reload if files not in the entrypoint importers chain is changed does not full reload",
+   "acceptExports when some used exports are not accepted doesn't reload if files not in the entrypoint importers chain is changed does not update",
+   "acceptExports accepts itself when imported for side effects only (no bindings imported)",
+   "acceptExports acceptExports([]) accepts itself if no exports are imported",
+   "acceptExports acceptExports([]) doesn't accept itself if any of its exports is imported",
+   "acceptExports indiscriminate imports: import * import * from ... accepts itself if all its exports are accepted",
+   "acceptExports indiscriminate imports: import * import * from ... doesn't accept itself if one export is not accepted",
+   "acceptExports indiscriminate imports: import * dynamic import(...) accepts itself if all its exports are accepted",
+   "acceptExports indiscriminate imports: import * dynamic import(...) doesn't accept itself if one export is not accepted",
+   "handle virtual module updates",
+   "invalidate virtual module",
+   "should hmr when file is deleted and restored",
+   "delete file should not break hmr",
+   "deleted file should trigger dispose and prune callbacks",
+   "import.meta.hot?.accept",
+   "not inlined assets HMR",
+   "inlined assets HMR"
+  ]
+ },
+ "hmr/__tests__/hmr.spec.ts": {
+  "counted": 62,
+  "passed": 27,
+  "plugins": [
+   "mock-custom",
+   "virtual-file",
+   "virtual-invalidation-file",
+   "transform-count",
+   "watch-css-deps",
+   "watch-css-deps-load",
+   "test-css-link",
+   "test-css-style",
+   "hot-events"
+  ],
+  "withoutJavaScript": false,
+  "why": "35 fail without plugin mock-custom, plugin virtual-file, plugin virtual-invalidation-file, plugin transform-count, plugin watch-css-deps, plugin watch-css-deps-load, plugin test-css-link, plugin test-css-style, plugin hot-events",
+  "failed": [
+   "should render",
+   "hot events",
+   "self accept",
+   "hot data persists across module instances",
+   "accept dep",
+   "nested dep propagation",
+   "invalidate",
+   "invalidate works with multiple tabs",
+   "invalidate virtual module propagates to importers",
+   "soft invalidate",
+   "invalidate in circular dep should not trigger infinite HMR",
+   "invalidate in circular dep should be hot updated if possible",
+   "plugin hmr handler + custom event",
+   "plugin hmr remove custom events",
+   "plugin client-server communication",
+   "CSS update preserves query params",
+   "it swaps out link tags",
+   "importing reloaded",
+   "handle virtual module updates",
+   "invalidate virtual module",
+   "handle virtual module accept updates",
+   "invalidate virtual module and accept",
+   "should hmr when file is deleted and restored",
+   "delete file should not break hmr",
+   "deleted file should trigger dispose and prune callbacks",
+   "restoring a deleted file that is still imported hot updates",
+   "deleting import from non-self-accepting module can trigger prune event",
+   "importing an unused file again should not use old code",
+   "updating a file that only an unused file imports should not keep old code",
+   "import.meta.hot?.accept",
+   "hmr should not reload if no accepted within circular imported files",
+   "not inlined assets HMR",
+   "inlined assets HMR",
+   "CSS HMR with this.addWatchFile",
+   "CSS HMR with this.addWatchFile in load hook (#23860)"
+  ]
+ },
+ "hmr/__tests__/no-partial-accept/hmr-no-partial-accept.spec.ts": {
+  "counted": 2,
+  "passed": 2,
+  "plugins": [
+   "mock-custom",
+   "virtual-file",
+   "virtual-invalidation-file",
+   "transform-count",
+   "watch-css-deps",
+   "watch-css-deps-load",
+   "test-css-link",
+   "test-css-style",
+   "hot-events"
+  ],
+  "withoutJavaScript": false,
+  "why": "passes, but the config has plugin mock-custom, virtual-file, virtual-invalidation-file, transform-count, watch-css-deps, watch-css-deps-load, test-css-link, test-css-style, hot-events"
+ },
+ "html/__tests__/html.spec.ts": {
+  "counted": 50,
+  "passed": 25,
+  "plugins": [
+   "pre-transform",
+   "string-transform",
+   "tags-transform",
+   "combined-transform",
+   "serve-only-transform",
+   "build-only-transform",
+   "path-conditional-transform",
+   "body-prepend-transform",
+   "head-prepend-importmap",
+   "escape-html-attribute",
+   "transform-inline-js",
+   "serve-external-path"
+  ],
+  "withoutJavaScript": false,
+  "why": "25 fail without plugin pre-transform, plugin string-transform, plugin tags-transform, plugin combined-transform, plugin serve-only-transform, plugin build-only-transform, plugin path-conditional-transform, plugin body-prepend-transform, plugin head-prepend-importmap, plugin escape-html-attribute, plugin transform-inline-js, plugin serve-external-path",
+  "failed": [
+   "main pre transform",
+   "main string transform",
+   "main tags transform",
+   "main combined transform",
+   "main server only transform",
+   "main body prepend/append transform",
+   "main preserve comments",
+   "main external paths works with vite-ignore attribute",
+   "nested pre transform",
+   "nested tags transform",
+   "nested combined transform",
+   "nested server only transform",
+   "nested conditional transform",
+   "nested body prepend/append transform",
+   "nested css",
+   "nested w/ query pre transform",
+   "nested w/ query tags transform",
+   "nested w/ query combined transform",
+   "nested w/ query server only transform",
+   "nested w/ query conditional transform",
+   "nested w/ query body prepend/append transform",
+   "nested w/ query css",
+   "noHead noHead tags injection",
+   "noBody noBody tags injection",
+   "SPA fallback should serve index.html via page navigation even when path matches file basename"
+  ]
+ },
+ "import-attribute/__tests__/import-attribute.spec.ts": {
+  "counted": 2,
+  "passed": 2,
+  "withoutJavaScript": true
+ },
+ "js-sourcemap/__tests__/js-sourcemap.spec.ts": {
+  "counted": 8,
+  "passed": 6,
+  "plugins": [
+   "transform-foo-with-inline-sourcemap",
+   "test-babel-transformed-optimized-dep",
+   "test-oxc-transformed-optimized-dep"
+  ],
+  "withoutJavaScript": false,
+  "why": "2 fail without plugin transform-foo-with-inline-sourcemap, plugin test-babel-transformed-optimized-dep, plugin test-oxc-transformed-optimized-dep",
+  "failed": [
+   "js with inline sourcemap injected by a plugin",
+   "oxc-transformed downleveled optimized dep maps to the correct original name"
+  ]
+ },
+ "json/__tests__/csr/json-csr.spec.ts": {
+  "counted": 11,
+  "passed": 11,
+  "withoutJavaScript": true
+ },
+ "legacy/__tests__/chunk-importmap/legacy-chunk-importmap.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "plugins": [
+   "vite:legacy-config"
+  ],
+  "functions": [
+   "__test__"
+  ],
+  "withoutJavaScript": false,
+  "why": "passes, but the config has plugin vite:legacy-config"
+ },
+ "legacy/__tests__/legacy.spec.ts": {
+  "counted": 10,
+  "passed": 9,
+  "plugins": [
+   "vite:legacy-config"
+  ],
+  "functions": [
+   "__test__"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin vite:legacy-config, __test__",
+  "failed": [
+   "import.meta.env.LEGACY"
+  ]
+ },
+ "legacy/__tests__/modern-target/legacy-modern-target.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "plugins": [
+   "vite:legacy-config"
+  ],
+  "withoutJavaScript": false,
+  "why": "passes, but the config has plugin vite:legacy-config"
+ },
+ "legacy/__tests__/no-polyfills/legacy-no-polyfills.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "plugins": [
+   "vite:legacy-config",
+   "remove crossorigin attribute"
+  ],
+  "withoutJavaScript": false,
+  "why": "passes, but the config has plugin vite:legacy-config, remove crossorigin attribute"
+ },
+ "lib/__tests__/lib.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "plugins": [
+   "emit-index"
+  ],
+  "withoutJavaScript": false,
+  "why": "passes, but the config has plugin emit-index"
+ },
+ "module-graph/__tests__/module-graph.spec.ts": {
+  "counted": 1,
+  "passed": 0,
+  "plugins": [
+   "slow-module"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin slow-module"
+ },
+ "multiple-entrypoints/__tests__/multiple-entrypoints.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "tools": [
+   "scss"
+  ],
+  "withoutJavaScript": false,
+  "why": "needs scss"
+ },
+ "nested-deps/__tests__/nested-deps.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "withoutJavaScript": true
+ },
+ "object-hooks/__tests__/object-hooks.spec.ts": {
+  "counted": 1,
+  "passed": 0,
+  "plugins": [
+   "plugin1",
+   "plugin2",
+   "plugin3",
+   "plugin4"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin plugin1, plugin plugin2, plugin plugin3, plugin plugin4"
+ },
+ "optimize-deps-no-discovery/__tests__/optimize-deps-no-discovery.spec.ts": {
+  "counted": 3,
+  "passed": 3,
+  "withoutJavaScript": true
+ },
+ "optimize-deps/__tests__/optimize-deps.spec.ts": {
+  "counted": 49,
+  "passed": 22,
+  "plugins": [
+   "testvue",
+   "notjs",
+   "svelte-deep-import",
+   "test-virtual-module",
+   "inject-import-into-optimized-dep",
+   "test-astro"
+  ],
+  "functions": [
+   "optimizeDeps.rolldownOptions.plugins[0].load"
+  ],
+  "tools": [
+   "vue",
+   "svelte"
+  ],
+  "withoutJavaScript": false,
+  "why": "needs vue, svelte; 27 fail without plugin testvue, plugin notjs, plugin svelte-deep-import, plugin test-virtual-module, plugin inject-import-into-optimized-dep, plugin test-astro, optimizeDeps.rolldownOptions.plugins[0].load",
+  "failed": [
+   "optimize-deps default + named imports from cjs dep (react)",
+   "optimize-deps named import injected into an optimized dep by a plugin (dep-with-injected-import)",
+   "optimize-deps dedupe",
+   "optimize-deps cjs browser field (axios)",
+   "optimize-deps cjs browser field bare",
+   "optimize-deps dep from linked dep (lodash-es)",
+   "optimize-deps forced include",
+   "optimize-deps import * from optimized dep",
+   "optimize-deps import from dep with process.env.NODE_ENV",
+   "optimize-deps import from dep with subpath imports (#) conditions",
+   "optimize-deps import from dep with .notjs files",
+   "optimize-deps Import from dependency which uses relative path which needs to be resolved by main field",
+   "optimize-deps dep with dynamic import",
+   "optimize-deps dep with css import",
+   "optimize-deps CJS dep with css import",
+   "optimize-deps CJS dep requiring dep with css main field",
+   "optimize-deps externalize known non-js files in optimize included dep",
+   "optimize-deps vue + vuex",
+   "optimize-deps esbuild-plugin",
+   "optimize-deps import from hidden dir",
+   "optimize-deps import optimize-excluded package that imports optimized-included package",
+   "optimize-deps import aliased package with colon",
+   "optimize-deps import aliased package using absolute path",
+   "optimize-deps non optimized module is not duplicated",
+   "optimize-deps pre bundle css require",
+   "optimize-deps discovers deep imports with custom html-like extensions during dep scan",
+   "optimize-deps virtual module with .vue extension does not error during scan"
+  ]
+ },
+ "optimize-missing-deps/__test__/optimize-missing-deps.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "reads": [
+   "environments.client.addSafeModule",
+   "environments.ssr",
+   "middlewares",
+   "ssrLoadModule",
+   "transformIndexHtml"
+  ],
+  "middlewareMode": true,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "middleware mode: the server runs inside a Node program; the spec uses environments.client.addSafeModule, environments.ssr, middlewares, ssrLoadModule, transformIndexHtml"
+ },
+ "preload/__tests__/preload-disabled/preload-disabled.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "withoutJavaScript": true
+ },
+ "preload/__tests__/preload.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "withoutJavaScript": true
+ },
+ "preload/__tests__/resolve-deps/preload-resolve-deps.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "functions": [
+   "experimental.renderBuiltUrl"
+  ],
+  "withoutJavaScript": false,
+  "why": "passes, but the config has functions: experimental.renderBuiltUrl"
+ },
+ "preserve-symlinks/__tests__/preserve-symlinks.spec.ts": {
+  "counted": 2,
+  "passed": 2,
+  "withoutJavaScript": true
+ },
+ "proxy-bypass/__tests__/proxy-bypass.spec.ts": {
+  "counted": 3,
+  "passed": 1,
+  "plugins": [
+   "handle-error-in-preview"
+  ],
+  "functions": [
+   "server.proxy./nonExistentApp.bypass",
+   "server.proxy./asyncResponse.bypass",
+   "server.proxy./asyncThrowingError.bypass"
+  ],
+  "withoutJavaScript": false,
+  "why": "2 fail without plugin handle-error-in-preview, server.proxy./nonExistentApp.bypass, server.proxy./asyncResponse.bypass, server.proxy./asyncThrowingError.bypass",
+  "failed": [
+   "async-proxy-bypass",
+   "async-proxy-bypass-with-error"
+  ]
+ },
+ "proxy-hmr/__tests__/proxy-hmr.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "withoutJavaScript": true
+ },
+ "resolve-tsconfig-paths/__tests__/resolve.spec.ts": {
+  "counted": 9,
+  "passed": 9,
+  "tools": [
+   "scss",
+   "less"
+  ],
+  "withoutJavaScript": false,
+  "why": "needs scss, less"
+ },
+ "resolve/__tests__/mainfields-custom-first/resolve-mainfields-custom-first.spec.ts": {
+  "counted": 1,
+  "passed": 0,
+  "plugins": [
+   "virtual-module",
+   "virtual-module-9036",
+   "virtual-module-has-import",
+   "custom-resolve",
+   "virtual-url-scheme-test",
+   "generated-content",
+   "resolve to non normalized absolute"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin virtual-module, plugin virtual-module-9036, plugin virtual-module-has-import, plugin custom-resolve, plugin virtual-url-scheme-test, plugin generated-content, plugin resolve to non normalized absolute"
+ },
+ "resolve/__tests__/resolve.spec.ts": {
+  "counted": 63,
+  "passed": 3,
+  "plugins": [
+   "virtual-module",
+   "virtual-module-9036",
+   "virtual-module-has-import",
+   "custom-resolve",
+   "virtual-url-scheme-test",
+   "generated-content",
+   "resolve to non normalized absolute"
+  ],
+  "withoutJavaScript": false,
+  "why": "60 fail without plugin virtual-module, plugin virtual-module-9036, plugin virtual-module-has-import, plugin custom-resolve, plugin virtual-url-scheme-test, plugin generated-content, plugin resolve to non normalized absolute",
+  "failed": [
+   "bom import",
+   "deep import",
+   "exports and a nested package scope with a different type",
+   "entry with exports field",
+   "deep import with exports field",
+   "deep import with query with exports field",
+   "deep import with exports field + exposed dir",
+   "deep import with exports field + mapped dir",
+   "exports read from the root package.json",
+   "deep import with exports and legacy fallback",
+   "Respect exports field env key priority",
+   "Respect production/development conditionals",
+   "Respect exports to take precedence over mainFields",
+   "import and require resolve using module condition",
+   "implicit dir/index.js",
+   "implicit dir/index.js vs explicit file",
+   "nested extension",
+   "exact extension vs. duplicated (.js.js)",
+   "don't add extension to directory name (./dir-with-ext.js/index.js)",
+   "a ts module can import another ts module using its corresponding js file name",
+   "a js module can import another ts module using its corresponding js file name",
+   "filename with dot",
+   "absolute path",
+   "file url",
+   "browser field",
+   "access property of browser:false module",
+   "Resolve browser field even if module field exists",
+   "css entry",
+   "monorepo linked dep",
+   "plugin resolved virtual file",
+   "plugin resolved virtual file that has import",
+   "plugin resolved custom virtual file",
+   "virtual file with URL scheme should not be rewritten (#20803)",
+   "resolve inline package",
+   "resolve.extensions",
+   "resolve.mainFields",
+   "resolve.mainFields.browser-first",
+   "resolve.conditions",
+   "resolve package that contains # in path",
+   "Resolving top level with imports field",
+   "Resolving nested path with imports field",
+   "Resolving star with imports filed",
+   "Resolving star with $$ in filename with imports field",
+   "Resolving slash with imports filed",
+   "Resolving from other package with imports field",
+   "Resolving with query with imports field",
+   "Resolving dot-prefixed directory with imports field",
+   "Resolving #/ root alias pattern with imports field",
+   "Resolving ## prefixed pattern with imports field",
+   "Resolving key containing # with imports field",
+   "Resolving key containing ? with imports field",
+   "Resolving with hash postfix with imports field",
+   "Resolving #hash?query with imports field",
+   "Resolving #mid#hash#fragment?query with imports field",
+   "Resolving #question?mark?query#fragment with imports field",
+   "Resolve doesn't interrupt page request with trailing query and .css",
+   "resolve non-normalized absolute path",
+   "Resolve doesn't interrupt page request that clashes with local project package.json",
+   "import utf8-bom package",
+   "HEAD request handling HEAD request to JS file returns correct Content-Type"
+  ]
+ },
+ "ssr-alias/__tests__/ssr-alias.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "modules run in Node"
+ },
+ "ssr-bundled-dev/__tests__/ssr.spec.ts": {
+  "counted": 8,
+  "passed": 7,
+  "reads": [
+   "environments.ssr",
+   "middlewares",
+   "transformIndexHtml"
+  ],
+  "middlewareMode": true,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "middleware mode: the server runs inside a Node program; the spec uses environments.ssr, middlewares, transformIndexHtml; 1 fail without the code of the project ()",
+  "failed": [
+   "should restart ssr"
+  ]
+ },
+ "ssr-conditions/__tests__/ssr-conditions.spec.ts": {
+  "counted": 3,
+  "passed": 3,
+  "reads": [
+   "middlewares",
+   "ssrLoadModule",
+   "transformIndexHtml"
+  ],
+  "middlewareMode": true,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, ssrLoadModule, transformIndexHtml"
+ },
+ "ssr-css/__tests__/ssr-css.spec.ts": {
+  "counted": 3,
+  "passed": 0,
+  "plugins": [
+   "ssr-middleware"
+  ],
+  "withoutJavaScript": false,
+  "why": "3 fail without plugin ssr-middleware"
+ },
+ "ssr-deps/__tests__/ssr-deps.spec.ts": {
+  "counted": 18,
+  "passed": 0,
+  "plugins": [
+   "dep-virtual",
+   "virtual-isomorphic-module"
+  ],
+  "reads": [
+   "middlewares",
+   "ssrFixStacktrace",
+   "ssrLoadModule",
+   "transformIndexHtml"
+  ],
+  "middlewareMode": true,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, ssrFixStacktrace, ssrLoadModule, transformIndexHtml; 18 fail without plugin dep-virtual, plugin virtual-isomorphic-module"
+ },
+ "ssr-html/__tests__/ssr-html.spec.ts": {
+  "counted": 5,
+  "passed": 4,
+  "plugins": [
+   "virtual-file"
+  ],
+  "reads": [
+   "middlewares",
+   "transformIndexHtml"
+  ],
+  "middlewareMode": true,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, transformIndexHtml; 1 fail without plugin virtual-file",
+  "failed": [
+   "hmr handle virtual module updates"
+  ]
+ },
+ "ssr-noexternal/__tests__/ssr-noexternal.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "reads": [
+   "middlewares",
+   "ssrLoadModule",
+   "transformIndexHtml"
+  ],
+  "middlewareMode": true,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, ssrLoadModule, transformIndexHtml"
+ },
+ "ssr-pug/__tests__/ssr-pug.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "tools": [
+   "pug"
+  ],
+  "reads": [
+   "middlewares",
+   "transformIndexHtml"
+  ],
+  "middlewareMode": true,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, transformIndexHtml; needs pug"
+ },
+ "ssr-wasm/__tests__/ssr-wasm.spec.ts": {
+  "counted": 4,
+  "passed": 4,
+  "reads": [
+   "middlewares",
+   "ssrLoadModule"
+  ],
+  "middlewareMode": true,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, ssrLoadModule"
+ },
+ "ssr/__tests__/ssr.spec.ts": {
+  "counted": 8,
+  "passed": 7,
+  "reads": [
+   "middlewares",
+   "ssrLoadModule",
+   "transformIndexHtml"
+  ],
+  "middlewareMode": true,
+  "ssr": true,
+  "withoutJavaScript": false,
+  "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, ssrLoadModule, transformIndexHtml; 1 fail without the code of the project ()",
+  "failed": [
+   "should restart ssr"
+  ]
+ },
+ "tailwind-v3/__test__/tailwind-v3.spec.ts": {
+  "counted": 4,
+  "passed": 4,
+  "plugins": [
+   "delay view",
+   "delay-index-css"
+  ],
+  "tools": [
+   "a PostCSS config"
+  ],
+  "withoutJavaScript": false,
+  "why": "needs a PostCSS config"
+ },
+ "tailwind/__test__/tailwind.spec.ts": {
+  "counted": 6,
+  "passed": 1,
+  "plugins": [
+   "delay view",
+   "delay-index-css",
+   "@tailwindcss/vite:scan",
+   "@tailwindcss/vite:generate:serve"
+  ],
+  "withoutJavaScript": false,
+  "why": "5 fail without plugin delay view, plugin delay-index-css, plugin @tailwindcss/vite:scan, plugin @tailwindcss/vite:generate:serve",
+  "failed": [
+   "transforms Tailwind in CSS ?url imports",
+   "full reload happens when the HTML is changed",
+   "regenerate CSS and HMR (glob pattern)",
+   "same file duplicated in module graph (#4267)",
+   "regenerate CSS and HMR (relative path)"
+  ]
+ },
+ "transform-plugin/__tests__/base/transform-plugin.spec.ts": {
+  "counted": 1,
+  "passed": 0,
+  "plugins": [
+   "transform",
+   "module-type-pre",
+   "module-type-post",
+   "module-type-load",
+   "lazy-hook-filter"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin transform, plugin module-type-pre, plugin module-type-post, plugin module-type-load, plugin lazy-hook-filter"
+ },
+ "transform-plugin/__tests__/transform-plugin.spec.ts": {
+  "counted": 3,
+  "passed": 0,
+  "plugins": [
+   "transform",
+   "module-type-pre",
+   "module-type-post",
+   "module-type-load",
+   "lazy-hook-filter"
+  ],
+  "withoutJavaScript": false,
+  "why": "3 fail without plugin transform, plugin module-type-pre, plugin module-type-post, plugin module-type-load, plugin lazy-hook-filter"
+ },
+ "tsconfig-json-load-error/__tests__/tsconfig-json-load-error.spec.ts": {
+  "counted": 3,
+  "passed": 3,
+  "withoutJavaScript": true
+ },
+ "tsconfig-json/__tests__/tsconfig-json.spec.ts": {
+  "counted": 1,
+  "passed": 1,
+  "withoutJavaScript": true
+ },
+ "wasm/__tests__/wasm.spec.ts": {
+  "counted": 15,
+  "passed": 15,
+  "withoutJavaScript": true
+ },
+ "worker/__tests__/es/worker-es.spec.ts": {
+  "counted": 20,
+  "passed": 17,
+  "plugins": [
+   "plugin-for-worker",
+   "resolve-format-es"
+  ],
+  "functions": [
+   "worker.plugins"
+  ],
+  "withoutJavaScript": false,
+  "why": "3 fail without plugin plugin-for-worker, plugin resolve-format-es, worker.plugins",
+  "failed": [
+   "normal",
+   "emit chunk",
+   "import.meta.glob in worker"
+  ]
+ },
+ "worker/__tests__/iife/worker-iife.spec.ts": {
+  "counted": 17,
+  "passed": 16,
+  "plugins": [
+   "plugin-for-worker",
+   "config-test"
+  ],
+  "functions": [
+   "worker.plugins"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin plugin-for-worker, plugin config-test, worker.plugins",
+  "failed": [
+   "normal"
+  ]
+ },
+ "worker/__tests__/relative-base-iife/worker-relative-base-iife.spec.ts": {
+  "counted": 1,
+  "passed": 0,
+  "plugins": [
+   "plugin-for-worker"
+  ],
+  "functions": [
+   "worker.plugins"
+  ],
+  "withoutJavaScript": false,
+  "why": "1 fail without plugin plugin-for-worker, worker.plugins"
+ },
+ "worker/__tests__/relative-base/worker-relative-base.spec.ts": {
+  "counted": 13,
+  "passed": 11,
+  "plugins": [
+   "plugin-for-worker",
+   "resolve-format-es"
+  ],
+  "functions": [
+   "worker.plugins"
+  ],
+  "withoutJavaScript": false,
+  "why": "2 fail without plugin plugin-for-worker, plugin resolve-format-es, worker.plugins",
+  "failed": [
+   "normal",
+   "import.meta.glob in worker"
+  ]
+ }
+}

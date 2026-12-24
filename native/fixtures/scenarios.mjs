@@ -3,6 +3,52 @@ import fs from "node:fs";
 import path from "node:path";
 import { DOCUMENT, FETCH, IMAGE, SCRIPT, STYLE } from "./harness.mjs";
 
+/**
+ * A page in Chromium. `did(step, act)` does something and records which requests that led to, with
+ * the status the server gave (304 too) or "cache" when it was not asked, and what the page says.
+ */
+async function inBrowser(t) {
+  const { launchBrowser } = await import("../../test/templates/projects.mjs");
+  const browser = await launchBrowser();
+  const page = await browser.newPage();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Network.enable");
+  const requests = new Map();
+  let said = [];
+  const of = (id) => requests.get(id) ?? requests.set(id, {}).get(id);
+  cdp.on("Network.requestWillBeSent", (e) => Object.assign(of(e.requestId), { url: e.request.url, type: e.type }));
+  cdp.on("Network.requestWillBeSentExtraInfo", (e) => Object.assign(of(e.requestId), { sent: e.headers }));
+  cdp.on("Network.responseReceived", (e) => { of(e.requestId).seen = e.response.fromDiskCache || of(e.requestId).memory ? "cache" : e.response.status; });
+  cdp.on("Network.requestServedFromCache", (e) => { of(e.requestId).memory = true; });
+  cdp.on("Network.responseReceivedExtraInfo", (e) => { of(e.requestId).status = e.statusCode; });
+  const plain = (text) => t.name(text).replace(/<t\d+>/g, "<t>"); // a save that is reported twice is loaded twice
+  page.on("console", (m) => said.push(`${m.type()}: ${plain(m.text())}`));
+  page.on("pageerror", (e) => said.push(`page error: ${t.name(e.message)}`));
+  const kinds = {};
+  return {
+    page,
+    close: () => browser.close(),
+    async did(step, act) {
+      // Let what is still going on end first.
+      requests.clear();
+      said = [];
+      await act();
+      for (let last = -1, quiet = 0; quiet < 12; ) {
+        await page.waitForTimeout(100).catch(() => {});
+        if (requests.size + said.length === last) quiet++;
+        else { last = requests.size + said.length; quiet = 0; }
+      }
+      const seen = [...requests.values()].filter((r) => r.url && !r.url.startsWith("data:") && r.type !== "Ping" && !r.url.includes("/favicon"));
+      const list = seen.filter((r) => r.sent?.accept !== "text/x-vite-ping").map((r) => `${r.seen === "cache" ? "cache" : (r.status ?? "failed")} ${r.type} ${plain(new URL(r.url).pathname + new URL(r.url).search).replace(/token=[\w-]+/, "token=<token>")}`);
+      for (const r of seen) {
+        const sent = Object.fromEntries(Object.entries(r.sent ?? {}).map(([k, v]) => [k.toLowerCase(), v]).filter(([k]) => /^(accept|sec-fetch-\w+|origin|cache-control|sec-websocket-protocol)$/.test(k)));
+        if (r.sent) kinds[r.type] ??= Object.fromEntries(Object.entries(sent).map(([k, v]) => [k, t.name(v)]));
+      }
+      t.record(step, { requests: [...new Set(list)].sort(), says: [...new Set(said)].sort(), overlay: await page.locator("vite-error-overlay").count() });
+    },
+    kinds: () => t.record("what the browser sends", kinds),
+  };
+}
 const REVALIDATE = "asked again with its etag";
 /** Asks for everything on the page again, as a reload does. */
 async function reload(t, urls) {
@@ -320,6 +366,23 @@ export const scenarios = {
     },
   },
 
+  "react-ts with a CSS module and JSON": {
+    app: "react-ts",
+    prepare(root) {
+      write("src/Card.module.css", ".card { color: green; }\n")(root);
+      write("src/card.json", '{ "title": "Card" }\n')(root);
+      write("src/Card.tsx", "import styles from './Card.module.css'\nimport data from './card.json'\n\nexport function Card() {\n  return <b className={styles.card}>{data.title}</b>\n}\n")(root);
+      const app = path.join(root, "src/App.tsx");
+      fs.writeFileSync(app, `import { Card } from './Card'\n${fs.readFileSync(app, "utf8").replace("<h1>", "<Card /><h1>")}`);
+    },
+    async run(t) {
+      await t.page("load", "/");
+      const css = await t.change("CSS module edit", t.edit("src/Card.module.css", (s) => s.replace("green", "teal")));
+      await t.get("the component after it", `/src/Card.tsx?t=${stamp(css)}`, SCRIPT);
+      await t.change("JSON edit", t.edit("src/card.json", (s) => s.replace("Card", "Title")));
+    },
+  },
+
   "configuration changes": {
     app: "react-ts",
     async run(t) {
@@ -354,6 +417,41 @@ export const scenarios = {
       await t.change("package-lock.json edit", t.edit("package-lock.json", (s) => `${s}\n`));
       await t.change("edit in node_modules", t.edit("node_modules/react/index.js", (s) => `${s}\n`));
       await t.change("new file in node_modules/.vite", write("node_modules/.vite/x.txt", "x"));
+    },
+  },
+
+  "react-ts in a browser": {
+    app: "react-ts",
+    async run(t) {
+      const b = await inBrowser(t);
+      try {
+        const url = `http://localhost:${t.port}/`;
+        await b.did("first load", () => b.page.goto(url));
+        await b.did("reload", () => b.page.reload());
+        await b.page.click("button.counter");
+        await b.did("component edit", () => t.edit("src/App.tsx", (s) => s.replace("Explore Vite", "Explore the edit"))(t.root));
+        t.record("the page after it", { counter: await b.page.textContent("button.counter"), edited: await b.page.getByText("Explore the edit").count() });
+        await b.did("CSS edit", () => t.edit("src/App.css", (s) => `${s}\nbody { outline: 0 solid rgb(1, 2, 3); }\n`)(t.root));
+        t.record("the page after the CSS edit", { counter: await b.page.textContent("button.counter"), outline: await b.page.evaluate(() => getComputedStyle(document.body).outlineColor) });
+        await b.did("syntax error", () => t.edit("src/App.tsx", (s) => s.replace("import viteLogo from", "import viteLogo form"))(t.root));
+        await b.did("the syntax error is fixed", () => t.edit("src/App.tsx", (s) => s.replace("import viteLogo form", "import viteLogo from"))(t.root));
+        t.record("the page after the fix", { counter: await b.page.textContent("button.counter") });
+        await b.did("edit of the entry", () => t.edit("src/main.tsx", (s) => `${s}\nconsole.log('entry')\n`)(t.root));
+        await b.kinds();
+      } finally { await b.close(); }
+    },
+  },
+
+  "vanilla-ts in a browser": {
+    app: "vanilla-ts",
+    async run(t) {
+      const b = await inBrowser(t);
+      try {
+        await b.did("first load", () => b.page.goto(`http://localhost:${t.port}/`));
+        await b.did("edit of a module", () => t.edit("src/counter.ts", (s) => s.replace("Count is", "Count:"))(t.root));
+        await b.did("CSS edit", () => t.edit("src/style.css", (s) => `${s}\nbody { outline: 0 solid rgb(1, 2, 3); }\n`)(t.root));
+        await b.did("HTML edit", () => t.edit("index.html", (s) => s.replace("<title>scaffold", "<title>edited"))(t.root));
+      } finally { await b.close(); }
     },
   },
 };

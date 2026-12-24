@@ -402,7 +402,11 @@ export async function open({ app, overlay, command, prepare, expected, save }) {
     const before = fs.readFileSync(full, "utf8");
     const after = change(before);
     if (after === before) throw new Error(`the edit to ${file} changes nothing`);
-    fs.writeFileSync(full, after);
+    // One write where possible: emptying the file first is a change of its own.
+    const fd = fs.openSync(full, "r+");
+    fs.writeSync(fd, after, 0);
+    if (Buffer.byteLength(after) < Buffer.byteLength(before)) fs.ftruncateSync(fd, Buffer.byteLength(after));
+    fs.closeSync(fd);
   };
   const waitForServer = async () => {
     const until = Date.now() + 10_000;

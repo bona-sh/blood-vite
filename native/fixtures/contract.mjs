@@ -5,7 +5,7 @@
 //   node native/fixtures/contract.mjs -- ./blood-vite dev --port '{port}' --strictPort
 //   node native/fixtures/contract.mjs --vite                 real Vite: has to be equal everywhere
 //   node native/fixtures/contract.mjs --record               write the recordings again from real Vite
-//   node native/fixtures/contract.mjs --only "react-ts load,websocket" -- ...
+//   node native/fixtures/contract.mjs --only "react-ts load; websocket" -- ...
 //   node native/fixtures/contract.mjs --engine native -- ... also fail when Node had any part in it
 //   node native/fixtures/contract.mjs --engine fallback -- . also fail when the server did not say it fell back
 //   node native/fixtures/contract.mjs --skip map,log -- ...  do not compare these, and say so
@@ -36,7 +36,7 @@ if (!own && !command.some((a) => a.includes("{port}"))) stop("the command does n
 if (!own && command[0].includes("/")) command[0] = path.resolve(command[0]);
 const skip = new Set(options.skip?.split(",") ?? []);
 for (const part of skip) if (!PARTS.includes(part)) stop(`there is no part "${part}", only ${PARTS.join(" ")}`);
-const names = options.only?.split(",").map((s) => s.trim()) ?? Object.keys(scenarios);
+const names = options.only?.split(";").map((s) => s.trim()) ?? Object.keys(scenarios);
 for (const n of names) if (!scenarios[n]) stop(`no scenario "${n}", only:\n  ${Object.keys(scenarios).join("\n  ")}`);
 const fileOf = (n) => path.join(here, "recordings", `${n.replaceAll(" ", "-")}.json`);
 
