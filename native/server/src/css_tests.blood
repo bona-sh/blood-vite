@@ -284,3 +284,37 @@ test "HMR graph: editing an @imported CSS file triggers js-update on importer; e
         }
     }
 }
+
+test "CSS modules reject unclosed blocks and unexpected closing braces while ignoring strings and comments" {
+    provide { std.sys.Host, tools.Native } {
+        let dir = std.r#test.TempDir.with_prefix("bv-css-braces-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        write_file(root, "package.json", "{}")?
+        let site = test_site(root)?
+        let poller = std.sys.Poll.open()?
+        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+        provide { state.Live(move waker) } {
+            let files: Vec<graph.Stamp> = []
+            // Braces inside strings and comments are valid.
+            let ok = compile(site, "$root/src/ok.module.css", ".a::after { content: \"}\"; /* { */ }\n", mut files)?
+            assert ok.exports.len() == 1
+
+            // Unclosed `{` fails with Unclosed block.
+            let msg: str = ""
+            let _ = compile(site, "$root/src/bad.module.css", ".title { color: red; }\n.broken {\n", mut files) catch {
+                state.Broken { message, .. } => { msg = message; Compiled { code: "", exports: [], deps: [] } }
+                state.Unsupported { .. } => Compiled { code: "", exports: [], deps: [] }
+            }
+            assert msg.contains("Unclosed block")
+
+            // Stray `}` fails with Unexpected }.
+            let msg2: str = ""
+            let _ = compile(site, "$root/src/bad2.module.css", ".title { color: red; } }\n", mut files) catch {
+                state.Broken { message, .. } => { msg2 = message; Compiled { code: "", exports: [], deps: [] } }
+                state.Unsupported { .. } => Compiled { code: "", exports: [], deps: [] }
+            }
+            assert msg2.contains("Unexpected }")
+        }
+    }
+}

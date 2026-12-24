@@ -38,7 +38,7 @@
  },
  "backend-integration/__tests__/backend-integration.spec.ts": {
   "side": "fallback",
-  "reason": "`@tailwindcss/vite` in vite.config.js:2",
+  "reason": "`tinyglobby` in vite.config.js:3",
   "counted": 7
  },
  "base-conflict/__tests__/base-conflict.spec.ts": {
@@ -47,8 +47,7 @@
   "counted": 1
  },
  "base/__tests__/base.spec.ts": {
-  "side": "fallback",
-  "reason": "`input` in vite.config.ts",
+  "side": "native",
   "counted": 4
  },
  "build-old/__tests__/build-old.spec.ts": {
@@ -56,8 +55,7 @@
   "counted": 3
  },
  "chunk-importmap/__tests__/chunk-importmap.spec.ts": {
-  "side": "fallback",
-  "reason": "`?worker`",
+  "side": "native",
   "counted": 10
  },
  "chunk-importmap/__tests__/partial/chunk-importmap-partial.spec.ts": {
@@ -83,8 +81,7 @@
   "counted": 10
  },
  "css-codesplit/__tests__/css-codesplit.spec.ts": {
-  "side": "fallback",
-  "reason": "`input` in vite.config.js",
+  "side": "native",
   "counted": 4
  },
  "css-dynamic-import/__tests__/css-dynamic-import.spec.ts": {
@@ -96,8 +93,7 @@
   "counted": 1
  },
  "css-lightningcss-root/__tests__/css-lightningcss-root.spec.ts": {
-  "side": "fallback",
-  "reason": "`url(` in url-dep.css",
+  "side": "native",
   "counted": 1
  },
  "css-lightningcss/__tests__/css-lightningcss.spec.ts": {
@@ -106,8 +102,7 @@
   "counted": 9
  },
  "css-no-codesplit/__tests__/css-no-codesplit.spec.ts": {
-  "side": "fallback",
-  "reason": "`input` in vite.config.js",
+  "side": "native",
   "counted": 1
  },
  "css-sourcemap/__tests__/css-sourcemap.spec.ts": {
@@ -244,8 +239,7 @@
   "counted": 50
  },
  "import-attribute/__tests__/import-attribute.spec.ts": {
-  "side": "fallback",
-  "reason": "a JSON file (data.json)",
+  "side": "native",
   "counted": 2
  },
  "js-sourcemap/__tests__/js-sourcemap.spec.ts": {
@@ -254,8 +248,7 @@
   "counted": 8
  },
  "json/__tests__/csr/json-csr.spec.ts": {
-  "side": "fallback",
-  "reason": "a JSON file (package.json)",
+  "side": "native",
   "counted": 11
  },
  "legacy/__tests__/chunk-importmap/legacy-chunk-importmap.spec.ts": {
@@ -288,12 +281,12 @@
  },
  "multiple-entrypoints/__tests__/multiple-entrypoints.spec.ts": {
   "side": "fallback",
-  "reason": "`input` in vite.config.js",
+  "reason": "a .scss file",
   "counted": 1
  },
  "nested-deps/__tests__/nested-deps.spec.ts": {
   "side": "fallback",
-  "reason": "`optimizeDeps` in vite.config.js",
+  "reason": "`optimizeDeps.include` in vite.config.js",
   "counted": 1
  },
  "object-hooks/__tests__/object-hooks.spec.ts": {
@@ -316,13 +309,11 @@
   "counted": 1
  },
  "preload/__tests__/preload-disabled/preload-disabled.spec.ts": {
-  "side": "fallback",
-  "reason": "CSS modules (hello.module.css)",
+  "side": "native",
   "counted": 1
  },
  "preload/__tests__/preload.spec.ts": {
-  "side": "fallback",
-  "reason": "CSS modules (hello.module.css)",
+  "side": "native",
   "counted": 1
  },
  "preload/__tests__/resolve-deps/preload-resolve-deps.spec.ts": {
@@ -406,7 +397,7 @@
  },
  "tailwind/__test__/tailwind.spec.ts": {
   "side": "fallback",
-  "reason": "`@tailwindcss/vite` in vite.config.ts:1",
+  "reason": "the function `delayIndexCssPlugin` in vite.config.ts:5",
   "counted": 6
  },
  "transform-plugin/__tests__/base/transform-plugin.spec.ts": {

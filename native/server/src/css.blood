@@ -189,6 +189,7 @@ priv fn compile_plain(mut ctx: Ctx, file: str, source: str) -> str needs { state
 
 /// Validates CSS syntax via lightningcss without altering formatting.
 priv fn validate_css(site: state.Site, file: str, source: str) needs { tools.Native } fails { state.Broken, state.Unsupported } {
+    check_braces(file, source)?
     let root = text.quote(site.config.root)
     let opts = "{\"projectRoot\":$root,\"minify\":false,\"analyzeDependencies\":{\"preserveImports\":true}}"
     let _ = tools.lightningcss(file, source, opts) catch {
@@ -339,6 +340,7 @@ priv fn rewrite_image_set_entry(mut ctx: Ctx, file: str, seg: str) -> str needs 
 /// `:global`/`:local`, compiles with lightningcss CSS Modules, resolves `composes: ... from "..."`,
 /// rewrites `url()`/`image-set()`, and returns scoped CSS + ordered exports.
 priv fn compile_module(mut ctx: Ctx, file: str, source: str) -> Compiled needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+    check_braces(file, source)?
     let parts = split_imports(mut ctx, file, source)?
     let combined = std.bytes.Bytes.with_capacity(source.len() + 64)
     for part in parts {
@@ -1117,6 +1119,30 @@ priv fn rewrite_keyframe_refs(code: str, pairs: Vec<(str, str)>) -> str {
 }
 
 // ---------------------------------------------------------------- Error helpers
+
+/// Rejects unbalanced `{` / `}` outside comments, strings, and backslash escapes
+/// (lightningcss auto-closes `{` at EOF per CSS Syntax Level 3, whereas Vite/PostCSS errors).
+priv fn check_braces(file: str, source: str) fails { state.Broken } {
+    let opens: Vec<u64> = []
+    let i: u64 = 0
+    let n = source.len()
+    while i < n {
+        let b = source.byte(i)
+        if b == '/' && i + 1 < n && source.byte(i + 1) == '*' { i = skip_comment(source, i); continue }
+        if b == '"' || b == '\'' { i = skip_string(source, i); continue }
+        if b == '\\' && i + 1 < n { i += 2; continue }
+        if b == '{' { opens.push(i) }
+        else if b == '}' {
+            if opens.is_empty() { fail css_broken(file, source, "Unexpected }", i) }
+            let _ = try opens.pop()
+        }
+        i += 1
+    }
+    if !opens.is_empty() {
+        let at = opens[opens.len() - 1]
+        fail css_broken(file, source, "Unclosed block", at)
+    }
+}
 
 priv fn css_broken(file: str, source: str, message: str, byte_offset: u64) -> state.Broken {
     let pos = text.pos_at(source, byte_offset)

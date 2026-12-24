@@ -167,11 +167,19 @@ async function loadCorpus() {
 // Vite looks here for what to bundle, so that no case starts that again.
 function pageWithDependencies(cases, files) {
   const have = new Set(files.map(([f]) => f));
+  const pkgExports = new Map();
+  for (const [f, text] of files) {
+    if (/^\/node_modules\/(?:@[^/]+\/)?[^/]+\/package\.json$/.test(f)) {
+      try { pkgExports.set(f.slice(14, -13), JSON.parse(text).exports); } catch {}
+    }
+  }
   const names = new Set(["react", "react/jsx-dev-runtime"]);
   for (const [, source] of cases.flatMap((c) => c.files)) {
     for (const [, spec] of source.matchAll(/(?:from|import|import\()\s*['"]([@\w][^'"\n]*)['"]/g)) {
       const file = `/node_modules/${spec}`;
-      if (["", ".js", "/index.js", "/package.json"].some((e) => have.has(file + e))) names.add(spec);
+      const pkg = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
+      const sub = `./${spec.slice(pkg.length + 1)}`;
+      if (["", ".js", "/index.js", "/package.json"].some((e) => have.has(file + e)) || (!spec.endsWith(".css") && spec.length > pkg.length && pkgExports.get(pkg)?.[sub])) names.add(spec);
     }
   }
   return [["/index.html", '<script type="module" src="/dependencies.js"></script>'], ["/dependencies.js", [...names].map((n) => `import(${JSON.stringify(n)})\n`).join("")]];
@@ -383,7 +391,7 @@ class Command extends Target {
         const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await res.arrayBuffer());
         if (res.status !== 503) return { status: res.status, mime: res.headers.get("content-type") || "", text };
       } catch (e) {
-        if (!/ECONNREFUSED|ECONNRESET|other side closed/.test(`${e.cause?.code} ${e.cause?.message}`)) throw e;
+        if (!/ECONNREFUSED|ECONNRESET|EPIPE|UND_ERR_SOCKET|other side closed|socket|terminated/i.test(`${e.cause?.code} ${e.cause?.message} ${e.message}`)) throw e;
       }
       if (Date.now() > until) throw new Error("no answer in 15 s");
       await new Promise((ok) => setTimeout(ok, 20));

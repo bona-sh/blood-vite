@@ -115,7 +115,7 @@ const PROJECTS = {
     },
   },
   "a CSS module in a package of the workspace": {
-    manager: "pnpm", cwd: "apps/web", engine: /^CSS modules \(.*Button\.module\.css\)$/, steps: { "a component of the package": WORKSPACE_STEPS["a component of the package"] },
+    manager: "pnpm", cwd: "apps/web", engine: "native", steps: { "a component of the package": WORKSPACE_STEPS["a component of the package"] },
     files: {
       ...workspace({}), "pnpm-workspace.yaml": "packages:\n  - apps/*\n  - packages/*\n", "packages/ui/src/Button.module.css": ".b { color: rgb(7, 7, 7) }\n",
       "packages/ui/src/Button.tsx": "import styles from './Button.module.css'\nexport function Button() { const n = 1; return <button className={styles.b}>ui {n}</button> }\n",
@@ -204,7 +204,7 @@ async function play(name, spec, side) {
     page: await page.evaluate(() => {
       const h = document.querySelector("h1");
       const b = document.querySelector("button");
-      return { html: document.querySelector("#root")?.innerHTML, title: document.body.title, overlay: !!document.querySelector("vite-error-overlay"), h1: h && getComputedStyle(h).color, padding: h && getComputedStyle(h).padding, button: b && getComputedStyle(b).color };
+      return { html: document.querySelector("#root")?.innerHTML.replace(/class="_([a-zA-Z0-9-]+)_[A-Za-z0-9_-]+"/g, 'class="_$1_<hash>"'), title: document.body.title, overlay: !!document.querySelector("vite-error-overlay"), h1: h && getComputedStyle(h).color, padding: h && getComputedStyle(h).padding, button: b && getComputedStyle(b).color };
     }).catch(() => "loading"),
     loads, errors, said: said(),
   });
