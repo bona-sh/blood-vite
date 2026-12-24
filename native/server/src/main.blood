@@ -140,6 +140,8 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
         }
         let .Some(n) = move next else { continue }
         let moves = n.port != c.port || n.host != c.host
+        let old_base = c.base.clone()
+        let urls_changed = moves || n.base != old_base
         c = move n
         t = term.Term.new(c.log_level, c.clear_screen)
         again = true
@@ -147,8 +149,10 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
             for raw in l.raws { let_go(raw) }
             l.raws.clear()
             l = listen(c, t) catch { NoPort { message } => break not_started(t, message) }
+        } else if c.base != old_base {
+            rebase_urls(mut l, old_base, c.base)
         }
-        moved = moves
+        moved = urls_changed
     }
     for raw in l.raws { let_go(raw) }
     ended

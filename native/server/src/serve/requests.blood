@@ -216,7 +216,7 @@ priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answ
         if pathname == raw_base || pathname.starts_with(with_slash) {
             target = strip_base(target, raw_base, with_slash)
         } else if pathname == "/" || pathname == "/index.html" {
-            let a = http.Answer { status: 302, headers: move vary }
+            let a = http.Answer { status: 302, headers: move vary, length: .Chunked }
             a.with("Location", "$raw_base${target[pathname.len()..]}")
             return .Some(move a)
         } else {
@@ -226,12 +226,12 @@ priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answ
                 let eb = text.escape_html(raw_base)
                 let er = text.escape_html(redirect)
                 let body = "The server is configured with a public base URL of $eb - did you mean to visit <a href=\"$er\">$er</a> instead?"
-                let a = http.Answer { status: 404, headers: move vary, body: std.bytes.of_str(body) }
+                let a = http.Answer { status: 404, headers: move vary, body: std.bytes.of_str(body), length: .Chunked }
                 a.with("Content-Type", "text/html")
                 return .Some(move a)
             } else {
                 let body = "The server is configured with a public base URL of $raw_base - did you mean to visit $redirect instead?"
-                let a = http.Answer { status: 404, headers: move vary, body: std.bytes.of_str(body) }
+                let a = http.Answer { status: 404, headers: move vary, body: std.bytes.of_str(body), length: .Chunked }
                 a.with("Content-Type", "text/plain")
                 return .Some(move a)
             }

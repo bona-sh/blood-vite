@@ -78,6 +78,8 @@ pub fn exports_to_esm(exports: Vec<Export>) -> str {
         if is_js_ident(e.key) {
             if e.key == "default" {
                 props.push("\t\"default\": ${text.quote(e.value)}")
+            } else if e.key == "__proto__" {
+                props.push("\t[\"__proto__\"]: ${text.quote(e.value)}")
             } else if is_js_reserved(e.key) {
                 let alias = "_arbitrary${arbitrary.len()}"
                 out.push_str("const $alias = ${text.quote(e.value)};\n")

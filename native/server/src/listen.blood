@@ -160,6 +160,18 @@ priv fn interfaces() -> Vec<(str, str)> needs { std.sys.Process } {
     out
 }
 
+/// Update printed URLs when `base` changes without rebinding sockets.
+pub fn rebase_urls(mut l: Listening, old_base: str, new_base: str) {
+    for i in 0..l.local.len() {
+        let u = l.local[i].clone()
+        if u.ends_with(old_base) { l.local[i] = "${u[0..u.len() - old_base.len()]}$new_base" }
+    }
+    for i in 0..l.network.len() {
+        let u = l.network[i].clone()
+        if u.ends_with(old_base) { l.network[i] = "${u[0..u.len() - old_base.len()]}$new_base" }
+    }
+}
+
 /// `printServerUrls`
 pub fn print_urls(l: Listening, c: conf.Config, t: term.Term) needs { std.sys.Stdio } {
     let arrow = t.green("➜")

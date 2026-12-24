@@ -305,7 +305,7 @@ await check("invalid JSON is an error and never runs as code", async ({ plain: {
   const good = await request(port, "/src/good.json?import");
   assert.equal(good.status, 200);
   assert.match(good.body, /export default/);
-}, /a JSON file/);
+});
 
 await check("odd sources do not hang or stop the server", async ({ plain: { port } }) => {
   const statuses = {};
