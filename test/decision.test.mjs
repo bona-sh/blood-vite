@@ -33,6 +33,8 @@ const HTML = '<!doctype html><div id="root"></div><script type="module" src="/sr
 const BASE = { "index.html": HTML, "src/main.ts": "export {}", "package.json": '{"name":"app","private":true,"type":"module"}' };
 const REACT = 'import react from "@vitejs/plugin-react";\n';
 const TSCONFIG_PATHS = 'import tsconfigPaths from "vite-tsconfig-paths";\n';
+const SOLID_V3 = 'import solid from "@solidjs/vite-plugin";\n';
+const SOLID_V2 = 'import solid from "vite-plugin-solid";\n';
 const TS = (body, before = "") => ({ "vite.config.ts": `import { defineConfig } from "vite";\n${before}export default defineConfig(${body});\n` });
 const react = (options = "") => TS(`{ plugins: [react(${options})] }`, REACT);
 const PATH = 'import path from "node:path";\n';
@@ -191,6 +193,16 @@ const table = [
   ["vite-tsconfig-paths with options", TS('{ plugins: [tsconfigPaths({ root: "." })] }', TSCONFIG_PATHS), /`vite-tsconfig-paths` with options/],
   ["vite-tsconfig-paths twice", TS("{ plugins: [tsconfigPaths(), tsconfigPaths()] }", TSCONFIG_PATHS), /`vite-tsconfig-paths` twice/],
   ["vite-tsconfig-paths that is not installed", TS("{ plugins: [tsconfigPaths()] }", TSCONFIG_PATHS), /`vite-tsconfig-paths` is not installed/, { without: ["vite-tsconfig-paths"] }],
+  ["@solidjs/vite-plugin", TS("{ plugins: [solid()] }", SOLID_V3), native],
+  ["@solidjs/vite-plugin with empty object", TS("{ plugins: [solid({}), undefined] }", SOLID_V3), native],
+  ["@solidjs/vite-plugin with options", TS("{ plugins: [solid({ dev: false })] }", SOLID_V3), /`@solidjs\/vite-plugin` with options/],
+  ["@solidjs/vite-plugin twice", TS("{ plugins: [solid(), solid()] }", SOLID_V3), /`@solidjs\/vite-plugin` twice/],
+  ["@solidjs/vite-plugin that is not installed", TS("{ plugins: [solid()] }", SOLID_V3), /`@solidjs\/vite-plugin` is not installed/, { without: ["@solidjs/vite-plugin"] }],
+  ["vite-plugin-solid", TS("{ plugins: [solid()] }", SOLID_V2), native],
+  ["vite-plugin-solid with empty object", TS("{ plugins: [solid({}), undefined] }", SOLID_V2), native],
+  ["vite-plugin-solid with options", TS("{ plugins: [solid({ ssr: true })] }", SOLID_V2), /`vite-plugin-solid` with options/],
+  ["vite-plugin-solid twice", TS("{ plugins: [solid(), solid()] }", SOLID_V2), /`vite-plugin-solid` twice/],
+  ["vite-plugin-solid that is not installed", TS("{ plugins: [solid()] }", SOLID_V2), /`vite-plugin-solid` is not installed/, { without: ["vite-plugin-solid"] }],
   ["a plugin in the file", { "vite.config.ts": `${REACT}export default { plugins: [react(), { name: "own", transform: (code) => code }] }` }, /a plugin in vite\.config\.ts/],
   ["react with options", react('{ jsxRuntime: "classic" }'), /`@vitejs\/plugin-react` with options/],
   ["react with the compiler", react("{ compiler: true }"), /`@vitejs\/plugin-react` with options/],
@@ -242,6 +254,33 @@ function make(files, { folder, cwd = ".", without = [], patch = {} } = {}) {
     fs.mkdirSync(path.join(into, "vite-tsconfig-paths"));
     fs.writeFileSync(path.join(into, "vite-tsconfig-paths/package.json"), '{"name":"vite-tsconfig-paths","type":"module","exports":{".":"./index.js"}}');
     fs.writeFileSync(path.join(into, "vite-tsconfig-paths/index.js"), 'export default function tsconfigPaths() { return { name: "vite-tsconfig-paths" }; }');
+  }
+  fs.mkdirSync(path.join(into, "solid-js"));
+  fs.writeFileSync(path.join(into, "solid-js/package.json"), '{"name":"solid-js","type":"module","exports":{".":"./index.js"}}');
+  fs.writeFileSync(path.join(into, "solid-js/index.js"), "export {};");
+  if (!without.includes("@solidjs/vite-plugin")) {
+    fs.mkdirSync(path.join(into, "@solidjs/vite-plugin"), { recursive: true });
+    fs.mkdirSync(path.join(into, "@solidjs/compiler"), { recursive: true });
+    fs.mkdirSync(path.join(into, "@solidjs/web"), { recursive: true });
+    fs.writeFileSync(path.join(into, "@solidjs/compiler/package.json"), '{"name":"@solidjs/compiler","type":"module"}');
+    fs.writeFileSync(path.join(into, "@solidjs/web/package.json"), '{"name":"@solidjs/web","type":"module"}');
+    fs.writeFileSync(path.join(into, "@solidjs/vite-plugin/package.json"), '{"name":"@solidjs/vite-plugin","type":"module","exports":{".":"./index.js"}}');
+    fs.writeFileSync(
+      path.join(into, "@solidjs/vite-plugin/index.js"),
+      'export default function solid() { return { name: "solid", config: () => ({ define: { __SOLID_SERVER_COMPONENTS__: "false" }, optimizeDeps: { include: ["solid-js", "@solidjs/web", "solid-js/refresh", "solid-js/attribution", "@solidjs/web/performance-tracks"] } }) }; }',
+    );
+  }
+  if (!without.includes("vite-plugin-solid")) {
+    fs.mkdirSync(path.join(into, "vite-plugin-solid"), { recursive: true });
+    fs.mkdirSync(path.join(into, "@babel/core"), { recursive: true });
+    fs.mkdirSync(path.join(into, "babel-preset-solid"), { recursive: true });
+    fs.writeFileSync(path.join(into, "@babel/core/package.json"), '{"name":"@babel/core","type":"module"}');
+    fs.writeFileSync(path.join(into, "babel-preset-solid/package.json"), '{"name":"babel-preset-solid","type":"module"}');
+    fs.writeFileSync(path.join(into, "vite-plugin-solid/package.json"), '{"name":"vite-plugin-solid","type":"module","exports":{".":"./index.js"}}');
+    fs.writeFileSync(
+      path.join(into, "vite-plugin-solid/index.js"),
+      'export default function solid() { return { name: "solid", config: () => ({ optimizeDeps: { include: ["solid-js", "solid-js/web"] } }) }; }',
+    );
   }
   for (const [name, change] of Object.entries(patch)) {
     const file = path.join(into, name);

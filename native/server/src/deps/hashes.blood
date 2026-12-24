@@ -91,8 +91,13 @@ priv fn config_hash(c: conf.Config) -> str {
     aliases.push_str("{\"find\":\"/^\\\\/?@vite\\\\/env/\",\"replacement\":${text.quote("/@fs$client/env.mjs")}},{\"find\":\"/^\\\\/?@vite\\\\/client/\",\"replacement\":${text.quote("/@fs$client/client.mjs")}}")
     let plugins: Vec<str> = ["vite:optimized-deps", "vite:watch-package-data", "vite:pre-alias", "alias"]
     if !c.tailwind.is_empty() { for p in ["@tailwindcss/vite:scan", "@tailwindcss/vite:generate:serve"] { plugins.push(p.clone()) } }
+    if !c.solid.is_empty() {
+        if c.solid_kind == "v3" { plugins.push("solid:boundary-modules") }
+        plugins.push("solid")
+    }
     if react { for p in ["vite:react-babel", "vite:react-refresh-fbm", "vite:react-refresh"] { plugins.push(p.clone()) } }
     for p in ["vite:modulepreload-polyfill", "vite:resolve-dev", "vite:resolve-builtin:get-environment", "builtin:vite-resolve", "vite:html-inline-proxy", "vite:css", "builtin:oxc-runtime", "vite:oxc", "builtin:vite-json", "vite:wasm-helper", "vite:worker", "vite:asset"] { plugins.push(p.clone()) }
+    if !c.solid.is_empty() && c.solid_kind == "v3" { for p in ["solid:diagnostics", "solid:performance-tracks"] { plugins.push(p.clone()) } }
     if c.forward_console { plugins.push("vite:forward-console") }
     if !c.tsconfig_paths_plugin.is_empty() { plugins.push("vite-tsconfig-paths") }
     if react { for p in ["builtin:vite-react-refresh-wrapper", "vite:react-virtual-preamble"] { plugins.push(p.clone()) } }
@@ -101,7 +106,8 @@ priv fn config_hash(c: conf.Config) -> str {
     for p in ["vite:client-inject", "vite:css-analysis", "vite:import-analysis"] { plugins.push(p.clone()) }
     let assets = "assetsInclude(file) {\n\t\t\treturn DEFAULT_ASSETS_RE.test(file) || assetsFilter(file);\n\t\t}"
     let tsconfig_paths = if c.tsconfig_paths { "true" } else { "false" }
-    text.hash("{\"define\":${text.quote(c.node_env)},\"root\":${text.quote(c.root)},\"resolve\":{\"externalConditions\":[\"node\",\"module-sync\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"dedupe\":[],\"noExternal\":[],\"external\":[],\"preserveSymlinks\":false,\"tsconfigPaths\":$tsconfig_paths,\"alias\":[${text.of(move aliases)}],\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"builtins\":[]},\"assetsInclude\":${text.quote(assets)},\"plugins\":${std.json.encode<Vec<str>>(plugins)},\"optimizeDeps\":{\"include\":${std.json.encode<Vec<str>>(unique_sorted(included(c)))},\"exclude\":${std.json.encode<Vec<str>>(unique_sorted(c.optimize_exclude))},\"rolldownOptions\":{${if react { "\"transform\":{\"jsx\":{\"runtime\":\"automatic\"}}," } else { "" }}\"resolve\":{\"symlinks\":true},\"output\":{\"topLevelVar\":true}}},\"optimizeDepsPluginNames\":[]}")
+    let conditions = if !c.solid.is_empty() { "[\"solid\",\"development\",\"module\",\"browser\",\"development|production\"]" } else { "[\"module\",\"browser\",\"development|production\"]" }
+    text.hash("{\"define\":${text.quote(c.node_env)},\"root\":${text.quote(c.root)},\"resolve\":{\"externalConditions\":[\"node\",\"module-sync\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"dedupe\":[],\"noExternal\":[],\"external\":[],\"preserveSymlinks\":false,\"tsconfigPaths\":$tsconfig_paths,\"alias\":[${text.of(move aliases)}],\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\"],\"conditions\":$conditions,\"builtins\":[]},\"assetsInclude\":${text.quote(assets)},\"plugins\":${std.json.encode<Vec<str>>(plugins)},\"optimizeDeps\":{\"include\":${std.json.encode<Vec<str>>(unique_sorted(included(c)))},\"exclude\":${std.json.encode<Vec<str>>(unique_sorted(c.optimize_exclude))},\"rolldownOptions\":{${if react { "\"transform\":{\"jsx\":{\"runtime\":\"automatic\"}}," } else { "" }}\"resolve\":{\"symlinks\":true},\"output\":{\"topLevelVar\":true}}},\"optimizeDepsPluginNames\":[]}")
 }
 
 /// `optimizeDeps.include`

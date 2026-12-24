@@ -5,7 +5,12 @@ namespace resolve
 pub fn options(c: conf.Config) -> str {
     let root = text.quote(c.root)
     let tsconfig_paths = if c.tsconfig_paths || !c.tsconfig_paths_plugin.is_empty() { "true" } else { "false" }
-    "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false,\"tsconfigPaths\":$tsconfig_paths},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+    let conditions = if !c.solid.is_empty() {
+        "[\"solid\",\"development\",\"module\",\"browser\",\"development|production\"]"
+    } else {
+        "[\"module\",\"browser\",\"development|production\"]"
+    }
+    "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":$conditions,\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false,\"tsconfigPaths\":$tsconfig_paths},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
 }
 
 /// What an alias makes of `spec`, or nothing when none is for it.

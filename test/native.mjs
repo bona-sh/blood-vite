@@ -59,13 +59,14 @@ export async function startCommand(file, root, { args = [], env = {}, native, on
   return {
     child, url, origin, port: Number(port), events: () => readLines(log),
     /** Who has served until now: `node` is the reason why it is Node, or null. `wrong` when not everything says the same. */
-    who({ allowCssWorker = false, allowTanstackSsrWorker = false } = {}) {
+    who({ allowCssWorker = false, allowSolidWorker = false, allowTanstackSsrWorker = false } = {}) {
       const events = readLines(log);
       const node = events.find((e) => e.event === "fallback")?.reason ?? null;
       const is = program(child.pid, port);
-      const extraChildren = (allowCssWorker || allowTanstackSsrWorker)
+      const extraChildren = (allowCssWorker || allowSolidWorker || allowTanstackSsrWorker)
         ? is.startedArgs.filter((a) =>
             !(allowCssWorker && a.includes("blood/css-worker.mjs")) &&
+            !(allowSolidWorker && a.includes("blood/solid-worker.mjs")) &&
             !(allowTanstackSsrWorker && a.includes("blood/tanstack-ssr-worker.mjs")))
         : is.started;
       const wrong = child.exitCode !== null ? `it had ended with ${child.exitCode}`
@@ -99,6 +100,7 @@ export async function valuesOf(vite, inline = {}) {
     outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"), tailwind: c.plugins.some((p) => p.name === "@tailwindcss/vite:scan"),
     tsconfigPathsPlugin: c.plugins.some((p) => p.name === "vite-tsconfig-paths"),
     tanstackStart: c.plugins.some((p) => p.name === "tanstack-react-start:config"),
+    solid: c.plugins.some((p) => p.name === "solid"),
     strictPort: !!c.server.strictPort, cors: c.server.cors !== false, allHosts: c.server.allowedHosts === true, overlay: c.server.hmr?.overlay !== false, tsconfigPaths: !!c.resolve.tsconfigPaths, fsStrict: c.server.fs.strict !== false,
     forwardConsole: !!(c.server.forwardConsole?.enabled ?? c.server.forwardConsole), clearScreen: c.clearScreen !== false,
     port: c.server.port, inlineLimit: c.build.assetsInlineLimit, host: host === undefined ? null : host, logLevel: c.logLevel ?? "info",
@@ -137,6 +139,7 @@ export function differences(ours, theirs) {
   mine.tailwind = !!mine.tailwind;
   mine.tsconfigPathsPlugin = !!mine.tsconfigPathsPlugin;
   mine.tanstackStart = !!mine.tanstackStart;
+  mine.solid = !!mine.solid;
   mine.env = sorted(mine.env);
   mine.define = sorted(mine.define);
   // Vite adds the name in `host` more than once.

@@ -170,7 +170,12 @@ pub fn needs_interop(e: Exports, made: Option<Vec<str>>) -> bool {
 
 /// The resolver Vite makes for the optimizer: `asSrc` is off, and `require` prefers what Node would take.
 priv fn options_of(c: conf.Config, require: bool) -> str {
-    "{\"resolveOptions\":{\"asSrc\":false,\"root\":${text.quote(c.root)},\"scan\":true,\"isRequire\":$require,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+    let conditions = if !c.solid.is_empty() {
+        "[\"solid\",\"development\",\"module\",\"browser\",\"development|production\"]"
+    } else {
+        "[\"module\",\"browser\",\"development|production\"]"
+    }
+    "{\"resolveOptions\":{\"asSrc\":false,\"root\":${text.quote(c.root)},\"scan\":true,\"isRequire\":$require,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":$conditions,\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
 }
 
 /// Where the bundles go in the end: `getDepsCacheDir`
@@ -229,7 +234,11 @@ pub fn bundle(c: conf.Config, t: tools.Transformer, known: Vec<Dep>, hashes: Boo
         defer import.free()
         let require = tools.Resolver.new(options_of(c, true))?
         defer require.free()
-        let transform = "\"transform\":{\"target\":[\"chrome111\",\"edge111\",\"firefox114\",\"safari16.4\",\"ios16.4\"],\"define\":{\"process.env.NODE_ENV\":${text.quote(text.quote(c.node_env))}}${if c.react.is_empty() { "" } else { ",\"jsx\":{\"runtime\":\"automatic\"}" }}}"
+        let extra_define = if !c.solid.is_empty() && c.solid_kind == "v3" {
+            let sc = c.define.find("__SOLID_SERVER_COMPONENTS__") ?? "false"
+            ",\"__SOLID_SERVER_COMPONENTS__\":${text.quote(sc)}"
+        } else { "" }
+        let transform = "\"transform\":{\"target\":[\"chrome111\",\"edge111\",\"firefox114\",\"safari16.4\",\"ios16.4\"],\"define\":{\"process.env.NODE_ENV\":${text.quote(text.quote(c.node_env))}$extra_define}${if c.react.is_empty() { "" } else { ",\"jsx\":{\"runtime\":\"automatic\"}" }}}"
         let options = "{\"cwd\":${text.quote(c.root)},\"input\":[${text.of(move input)}],\"platform\":\"browser\",\"dir\":${text.quote(dir)},\"format\":\"esm\",\"sourcemap\":\"Hidden\",\"entryFilenames\":\"[name].js\",\"logLevel\":\"silent\",\"topLevelVar\":true,$transform,\"resolve\":{\"extensions\":[\".tsx\",\".ts\",\".jsx\",\".js\",\".css\",\".json\"],\"symlinks\":true},\"moduleTypes\":{\".css\":\"js\"${if jsx { ",\".js\":\"jsx\"" } else { "" }}}}"
         let hook = Hooks.deps_hook()
         tools.bundle(options, true, .Some(hook), import.number() + require.number() * SECOND)?
