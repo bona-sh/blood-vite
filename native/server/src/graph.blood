@@ -1,0 +1,132 @@
+/// Which module is which, and who imports whom: Vite's `EnvironmentModuleGraph`.
+namespace graph
+
+/// What a file was when it was read.
+@derive(Eq)
+pub struct Stamp {
+    path: str
+    len: u64
+    changed: i64
+    inode: u64
+}
+
+/// A module as the browser gets it.
+pub struct Built {
+    /// With its map, when it has one
+    body: str
+    /// The map alone, or `""`
+    map: str
+    /// Of the code without the map
+    etag: str
+    is_css: bool
+    /// The files it is made of. When one is different, this is not valid any more.
+    files: Vec<Stamp>
+}
+
+pub struct Module {
+    url: str
+    id: str
+    file: str
+    importers: Vec<u64>
+    imported: Vec<u64>
+    accepted: Vec<u64>
+    self_accepting: bool
+    /// Not known before it was built once
+    known: bool
+    /// When it last changed, for `?t=`. 0 for never.
+    hmr: u64
+    built: Option<Built>
+    building: bool
+    /// Counts the changes, so that what was built of the text before is not kept.
+    turn: u64
+}
+
+pub struct Graph {
+    modules: Vec<Module>
+    priv by_url: Map<str, u64>
+    priv by_id: Map<str, u64>
+    priv by_file: Map<str, Vec<u64>>
+}
+
+pub fn Graph.new() -> Graph { Graph { modules: [], by_url: Map.new(), by_id: Map.new(), by_file: Map.new() } }
+
+/// The URL of a module without what is only for the browser.
+pub fn plain(asked: str) -> str {
+    let u = url.without_timestamp(asked)
+    if url.is_import(u) { url.without(u, "import") } else { u }
+}
+
+pub fn Graph.of_url(g: Graph, asked: str) -> Option<u64> { g.by_url.lookup(plain(asked)) }
+
+pub fn Graph.of_id(g: Graph, id: str) -> Option<u64> { g.by_id.lookup(id) }
+
+pub fn Graph.of_file(g: Graph, file: str) -> Vec<u64> { g.by_file.lookup(file) ?? [] }
+
+/// The module for `asked`, which is `id`. `self_accepting` when it is known that nothing will tell whether it is.
+pub fn Graph.enter(mut g: Graph, asked: str, id: str, known: bool) -> u64 {
+    let raw = plain(asked)
+    if g.by_url.lookup(raw) is .Some(i) { return i }
+    let i = g.by_id.lookup(id) ?? g.add(raw, id, known)
+    if !g.by_url.contains(g.modules[i].url) { g.by_url.insert(g.modules[i].url.clone(), i) }
+    g.by_url.insert(raw, i)
+    i
+}
+
+priv fn Graph.add(mut g: Graph, raw: str, id: str, known: bool) -> u64 {
+    let file = url.clean(id).to_owned()
+    // `/src/App` is `/src/App.tsx`.
+    let name = raw.clone()
+    let end = url.extension(file)
+    if raw != id && !raw.contains("\0") && !raw.starts_with("virtual:") && !end.is_empty() && !url.clean(raw).ends_with(end) {
+        let at = url.clean_len(raw)
+        name = "${raw[0..at]}$end${raw[at..]}"
+    }
+    let i = g.modules.len()
+    g.by_id.insert(id.clone(), i)
+    let same = g.by_file.lookup(file) ?? []
+    same.push(i)
+    g.by_file.insert(file.clone(), same)
+    g.modules.push(Module {
+        url: name, id: id.clone(), file, importers: [], imported: [], accepted: [], self_accepting: false, known, hmr: 0
+        built: .None, building: false, turn: 0
+    })
+    i
+}
+
+/// What `i` imports and accepts now. Gives back what nobody imports any more.
+pub fn Graph.link(mut g: Graph, i: u64, imported: Vec<u64>, accepted: Vec<u64>, self_accepting: bool) -> Vec<u64> {
+    g.modules[i].self_accepting = self_accepting
+    g.modules[i].known = true
+    let next: Vec<u64> = []
+    for d in imported {
+        if !next.contains(d) { next.push(d) }
+        if !g.modules[d].importers.contains(i) { g.modules[d].importers.push(i) }
+    }
+    let before = std.mem.replace(mut g.modules[i].imported, next.clone())
+    g.modules[i].accepted = accepted.clone()
+    let gone: Vec<u64> = []
+    for d in before {
+        if next.contains(d) { continue }
+        let rest: Vec<u64> = []
+        for x in g.modules[d].importers { if x != i { rest.push(x) } }
+        if rest.is_empty() { gone.push(d) }
+        g.modules[d].importers = rest
+    }
+    gone
+}
+
+/// The module changed: what was built of it is over, and so is what has its timestamp in it.
+pub fn Graph.invalidate(mut g: Graph, i: u64, now: u64) {
+    let seen: Vec<u64> = []
+    g.invalidate_from(i, now, mut seen)
+}
+
+priv fn Graph.invalidate_from(mut g: Graph, i: u64, now: u64, mut seen: Vec<u64>) {
+    if seen.contains(i) { return }
+    seen.push(i)
+    g.modules[i].built = .None
+    g.modules[i].turn += 1
+    if now > 0 { g.modules[i].hmr = now }
+    let importers = g.modules[i].importers.clone()
+    for p in importers { if !g.modules[p].accepted.contains(i) { g.invalidate_from(p, now, mut seen) } }
+}
