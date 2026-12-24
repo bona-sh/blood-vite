@@ -1,0 +1,148 @@
+/// What `@preact/preset-vite` and `@prefresh/vite` do in the dev server, natively in Blood + Oxc.
+namespace preact
+
+/// `/@prefresh`: the virtual runtime module that initializes `@prefresh/core` and exposes Prefresh helpers.
+pub const RUNTIME: str = "/@prefresh"
+
+/// Which Prefresh helpers a transformed module needs.
+@derive(Copy, Eq)
+pub struct Wrap {
+    has_reg: bool
+    has_sig: bool
+}
+
+/// Exact byte range of the runtime import URL (inside quotes) appended by `append_suffix`.
+@derive(Copy)
+pub struct Wrapped {
+    rt_from: u64
+    rt_to: u64
+}
+
+/// HTML `<head>` preamble that loads `/@prefresh` before user modules and installs safe defaults.
+pub fn preamble() -> str {
+    "import \"$RUNTIME\";\nwindow.$$RefreshReg$$ = () => {};\nwindow.$$RefreshSig$$ = () => (type) => type;"
+}
+
+priv fn read_json(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let source = (try std.sys.Fs.read_text(path)).ok() ?? { return .None }
+    (try std.json.Value.parse(if source.starts_with("\u{feff}") { source[3..].clone() } else { source })).ok()
+}
+
+/// Walks up from `from` looking for `node_modules/<pkg>/package.json` and returns the package's real path.
+priv fn find_up(from: str, pkg: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = from.clone()
+    loop {
+        let candidate = "$dir/node_modules/$pkg"
+        if conf.is_file("$candidate/package.json") {
+            return (try std.sys.Fs.resolve(candidate)).ok()
+        }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+/// Finds a package directory reachable from `@preact/preset-vite` (including nested `@prefresh/vite`
+/// in pnpm stores) or from the project/config directory.
+pub fn find_package(preact_dir: str, fallback_dir: str, pkg: str) -> Option<str> needs { std.sys.Fs } {
+    if find_up(preact_dir, "@prefresh/vite") is .Some(pv) {
+        if find_up(pv, pkg) is .Some(found) { return .Some(found) }
+    }
+    if find_up(preact_dir, pkg) is .Some(found) { return .Some(found) }
+    find_up(fallback_dir, pkg)
+}
+
+/// Verifies that `preact`, `@prefresh/core`, and `@prefresh/utils` are installed and resolvable.
+pub fn has_deps(preact_dir: str, config_dir: str) -> bool needs { std.sys.Fs } {
+    find_up(config_dir, "preact").is_some()
+        && find_package(preact_dir, config_dir, "@prefresh/core").is_some()
+        && find_package(preact_dir, config_dir, "@prefresh/utils").is_some()
+}
+
+/// Resolves the ESM entry file inside a package directory from its `package.json`.
+priv fn entry_of(pkg_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let manifest = read_json("$pkg_dir/package.json") ?? { return .None }
+    if manifest.get_view("exports") is .Some(exp) && exp.get_view(".") is .Some(dot) {
+        if dot.as_str() is .Some(rel) {
+            let p = conf.resolve_path(pkg_dir, rel)
+            if conf.is_file(p) { return .Some(p) }
+        }
+        for key in ["import", "default"] {
+            if dot.get_view(key) is .Some(v) && v.as_str() is .Some(rel) {
+                let p = conf.resolve_path(pkg_dir, rel)
+                if conf.is_file(p) { return .Some(p) }
+            }
+        }
+    }
+    for key in ["module", "main"] {
+        if manifest.get_view(key) is .Some(v) && v.as_str() is .Some(rel) {
+            let p = conf.resolve_path(pkg_dir, rel)
+            if conf.is_file(p) { return .Some(p) }
+        }
+    }
+    let fallback = "$pkg_dir/src/index.js"
+    if conf.is_file(fallback) { .Some(fallback) } else { .None }
+}
+
+/// Source code for the virtual `/@prefresh` module.
+pub fn runtime(c: conf.Config) -> Option<str> needs { std.sys.Fs } {
+    if c.preact.is_empty() { return .None }
+    let core_dir = find_package(c.preact, c.root, "@prefresh/core") ?? { return .None }
+    let utils_dir = find_package(c.preact, c.root, "@prefresh/utils") ?? { return .None }
+    let core_entry = entry_of(core_dir) ?? { return .None }
+    let utils_entry = entry_of(utils_dir) ?? { return .None }
+    let core_q = text.quote(core_entry)
+    let utils_q = text.quote(utils_entry)
+    .Some(
+        "import \"preact/debug\";\nimport $core_q;\nimport { flush } from $utils_q;\n\nexport function register(type, id) {\n  if (self.__PREFRESH__) self.__PREFRESH__.register(type, id);\n}\n\nexport function createSignature() {\n  let status = \"begin\";\n  let savedType;\n  return function (type, key, forceReset, getCustomHooks) {\n    if (!savedType) savedType = type;\n    if (self.__PREFRESH__) {\n      status = self.__PREFRESH__.sign(type || savedType, key, forceReset, getCustomHooks, status);\n    }\n    return type;\n  };\n}\n\nexport function flushUpdates() {\n  try {\n    flush();\n  } catch (e) {\n    console.log(\"[PREFRESH] Failed to flush updates:\", e);\n    self.location.reload();\n  }\n}\n"
+    )
+}
+
+/// Project source files handled by `@preact/preset-vite` / `@prefresh/vite`: `/\.[cm]?[tj]sx?$/`, not in `node_modules/`.
+pub fn is_for(c: conf.Config, id: str) -> bool {
+    if c.preact.is_empty() || id.contains("/node_modules/") { return false }
+    for name in [id.clone(), id[0..text.find(id, "?") ?? id.len()].clone()] {
+        for end in [".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts", ".cjs", ".cts"] {
+            if name.ends_with(end) { return true }
+        }
+    }
+    false
+}
+
+/// Whether the transformed module contains Prefresh registrations or hook signatures.
+pub fn needs_wrap(code: str) -> Option<Wrap> {
+    let has_reg = code.contains("$$RefreshReg$$(")
+    let has_sig = code.contains("$$RefreshSig$$(")
+    if !has_reg && !has_sig { return .None }
+    .Some(Wrap { has_reg, has_sig })
+}
+
+/// Appends the Prefresh ESM import, hoisted `$RefreshReg$` / `$RefreshSig$` functions, and
+/// `import.meta.hot.accept` flush handler without shifting line numbers of user code.
+pub fn append_suffix(mut out: std.bytes.Bytes, id: str, runtime_url: str, w: Wrap) -> Wrapped {
+    let own = text.quote(id)
+    let rt_quoted = text.quote(runtime_url)
+    out.push_str("\nimport * as __prefresh from ")
+    let rt_from = out.len() + 1
+    out.push_str(rt_quoted)
+    let rt_to = out.len() - 1
+    out.push_str(";\n")
+    if w.has_reg {
+        out.push_str("function $$RefreshReg$$(type, id) { return __prefresh.register(type, $own + \" \" + id); }\n")
+    }
+    if w.has_sig {
+        out.push_str("function $$RefreshSig$$() { return __prefresh.createSignature(); }\n")
+    }
+    if w.has_reg {
+        out.push_str("if (import.meta.hot) {\n  import.meta.hot.accept(() => {\n    __prefresh.flushUpdates();\n  });\n}\n")
+    }
+    Wrapped { rt_from, rt_to }
+}
+
+/// Convenience helper for unit tests.
+priv fn wrap(code: str, id: str) -> Option<str> {
+    let w = needs_wrap(code)?
+    let out = std.bytes.Bytes.with_capacity(code.len() + 512)
+    out.push_str(code)
+    let _ = append_suffix(mut out, id, RUNTIME, w)
+    .Some(text.of(move out))
+}

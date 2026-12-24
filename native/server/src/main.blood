@@ -113,7 +113,7 @@ priv fn serve_project(cli: conf.Cli, c: conf.Config, cwd: str, begun: u64) -> En
 priv fn site_of(cli: conf.Cli, c: conf.Config, cwd: str, t: term.Term, port: u16, host: str) -> state.Site needs { tools.Native } fails { tools.Failed } {
     state.Site {
         config: c.clone(), cwd: cwd.clone(), cli: cli.clone(), term: t, port, host: host.clone()
-        transformer: tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{${if c.react.is_empty() { "" } else { "\"runtime\":\"automatic\",\"refresh\":true," }}\"development\":true}}")?
+        transformer: tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{${if !c.react.is_empty() { "\"runtime\":\"automatic\",\"refresh\":true," } else if !c.preact.is_empty() { "\"runtime\":\"automatic\",\"importSource\":\"preact\",\"refresh\":true," } else { "" }}\"development\":true}}")?
         definer: state.definer(c)?
         resolver: tools.Resolver.new(resolve.options(c))?
     }

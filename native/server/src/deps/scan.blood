@@ -284,7 +284,7 @@ priv fn Scan.round(mut s: Scan, entries: Vec<str>, most: u64) needs { tools.Nati
         let lang = if f.ends_with(".tsx") { tools.Lang.Tsx } else if f.ends_with(".ts") { tools.Lang.Ts } else if f.ends_with(".jsx") { tools.Lang.Jsx } else { tools.Lang.Js }
         items.push(Item { name: f.clone(), source, lang, importer: f.clone() })
     }
-    let need_transform = s.looks || site.config.react.is_empty()
+    let need_transform = s.looks || (site.config.react.is_empty() && site.config.preact.is_empty())
     let batch = tools.Batch.new()
     for i in items {
         let src = js.transform_wasm_source_phase(i.source) ?? i.source.clone()

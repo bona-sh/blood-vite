@@ -96,7 +96,7 @@ export async function valuesOf(vite, inline = {}) {
   const input = c.input ?? c.build.rolldownOptions.input;
   return {
     root: c.root, base: c.base, mode: c.mode, nodeEnv: process.env.NODE_ENV, configFile: c.configFile ?? "", publicDir: c.publicDir, cacheDir: c.cacheDir,
-    outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"), tailwind: c.plugins.some((p) => p.name === "@tailwindcss/vite:scan"),
+    outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"), preact: c.plugins.some((p) => p.name === "vite:preact-jsx"), tailwind: c.plugins.some((p) => p.name === "@tailwindcss/vite:scan"),
     tsconfigPathsPlugin: c.plugins.some((p) => p.name === "vite-tsconfig-paths"),
     tanstackStart: c.plugins.some((p) => p.name === "tanstack-react-start:config"),
     strictPort: !!c.server.strictPort, cors: c.server.cors !== false, allHosts: c.server.allowedHosts === true, overlay: c.server.hmr?.overlay !== false, tsconfigPaths: !!c.resolve.tsconfigPaths, fsStrict: c.server.fs.strict !== false,
@@ -134,6 +134,7 @@ export async function valuesOf(vite, inline = {}) {
 export function differences(ours, theirs) {
   const { force, ...mine } = ours;
   mine.react = !!mine.react;
+  mine.preact = !!mine.preact;
   mine.tailwind = !!mine.tailwind;
   mine.tsconfigPathsPlugin = !!mine.tsconfigPathsPlugin;
   mine.tanstackStart = !!mine.tanstackStart;

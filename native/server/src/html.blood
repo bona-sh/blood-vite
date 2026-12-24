@@ -306,6 +306,10 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
         let pre = if site.config.base == "/" { react.preamble() } else { url.replace_first(react.preamble(), "\"${react.RUNTIME}\"", "\"${resolve.browser_url(site.config, react.RUNTIME)}\"") }
         page = put_script(page, "<script type=\"module\">$pre</script>")
     }
+    if !site.config.preact.is_empty() {
+        let pre = if site.config.base == "/" { preact.preamble() } else { url.replace_first(preact.preamble(), "\"${preact.RUNTIME}\"", "\"${resolve.browser_url(site.config, preact.RUNTIME)}\"") }
+        page = put_script(page, "<script type=\"module\">$pre</script>")
+    }
     page = move_importmap(page)
     Page { html: page, warm, inline }
 }

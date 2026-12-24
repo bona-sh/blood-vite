@@ -93,6 +93,8 @@ pub struct Config {
     out_dir: str
     /// The folder of `@vitejs/plugin-react` with its runtime, when the project has the plugin.
     react: str
+    /// The resolved folder of `@preact/preset-vite`, when the project has the plugin.
+    preact: str = ""
     /// The resolved folder of `@tailwindcss/vite`, when the project has the plugin.
     tailwind: str = ""
     /// The resolved folder of `vite-tsconfig-paths`, when the project has the plugin.
@@ -117,7 +119,7 @@ pub fn Config.to_json(c: Config) -> str {
     let out: str = "{"
     for (name, value) in [
         ("root", c.root.clone()), ("base", c.base.clone()), ("mode", c.mode.clone()), ("nodeEnv", c.node_env.clone()), ("configFile", c.config_file.clone())
-        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("tailwind", c.tailwind.clone()), ("tsconfigPathsPlugin", c.tsconfig_paths_plugin.clone()), ("tanstackStart", c.tanstack_start.clone())
+        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("preact", c.preact.clone()), ("tailwind", c.tailwind.clone()), ("tsconfigPathsPlugin", c.tsconfig_paths_plugin.clone()), ("tanstackStart", c.tanstack_start.clone())
     ] { out.push("${text.quote(name)}:${text.quote(value)},") }
     for (name, value) in [
         ("strictPort", c.strict_port), ("cors", c.cors), ("allHosts", c.all_hosts), ("overlay", c.overlay), ("tsconfigPaths", c.tsconfig_paths), ("fsStrict", c.fs_strict)
@@ -611,6 +613,15 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     if !c.react.is_empty() {
         for dep in ["react", "react-dom", "react/jsx-dev-runtime", "react/jsx-runtime"] { c.optimize_include.push(dep.clone()) }
     }
+    if !c.preact.is_empty() {
+        for (find, to) in [
+            ("react-dom/test-utils", "preact/test-utils")
+            ("react-dom", "preact/compat")
+            ("react/jsx-runtime", "preact/jsx-runtime")
+            ("react", "preact/compat")
+        ] { c.aliases.push(Alias { find: find.clone(), to: to.clone() }) }
+        for dep in ["preact", "preact/jsx-runtime", "preact/jsx-dev-runtime", "preact/debug", "preact/devtools"] { c.optimize_include.push(dep.clone()) }
+    }
     // The size of its own limit is in `build` too.
     let (raw_base, full_base) = read_base(cli.base ?? base)?
     c.raw_base = move raw_base
@@ -759,6 +770,24 @@ priv fn has_node_package(from: str, pkg: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+/// `@preact/preset-vite` as the config file gets it, when installed along with `preact`, `@prefresh/core`, and `@prefresh/utils`.
+priv fn preact_dir(config: str) -> Option<str> needs { std.sys.Fs } {
+    let config_dir: str = url.dir(config).to_owned()
+    let dir = config_dir.clone()
+    loop {
+        let here = "$dir/node_modules/@preact/preset-vite"
+        if is_dir(here) {
+            let real = (try std.sys.Fs.resolve(here)).ok() ?? { return .None }
+            let manifest = read_json("$real/package.json") ?? { return .None }
+            if manifest.get_view("name") is .Some(n) && n.as_str() != .Some("@preact/preset-vite") { return .None }
+            if !preact.has_deps(real, config_dir) { return .None }
+            return .Some(real)
+        }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
 /// `@tailwindcss/vite` (v4) as the config file gets it, when installed with its node + oxide deps.
 priv fn tailwind_dir(config: str) -> Option<str> needs { std.sys.Fs } {
     let dir: str = url.dir(config).to_owned()
@@ -859,11 +888,20 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
         .Plugin { package, options } => {
             if package == "@vitejs/plugin-react" {
                 if !c.react.is_empty() { fail f.no("the plugin `$package` twice") }
+                if !c.preact.is_empty() { fail f.no("the plugin `$package` with `@preact/preset-vite`") }
                 for o in options {
                     if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
                     fail f.no("the plugin `$package` with options")
                 }
                 c.react = react_dir(f.path) ?? { fail f.no("the plugin `$package` in a version that is not known") }
+            } else if package == "@preact/preset-vite" {
+                if !c.preact.is_empty() { fail f.no("the plugin `$package` twice") }
+                if !c.react.is_empty() { fail f.no("the plugin `$package` with `@vitejs/plugin-react`") }
+                for o in options {
+                    if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
+                    fail f.no("the plugin `$package` with options")
+                }
+                c.preact = preact_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
             } else if package == "@tailwindcss/vite" {
                 if !c.tailwind.is_empty() { fail f.no("the plugin `$package` twice") }
                 for o in options {

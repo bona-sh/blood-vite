@@ -229,7 +229,7 @@ pub fn bundle(c: conf.Config, t: tools.Transformer, known: Vec<Dep>, hashes: Boo
         defer import.free()
         let require = tools.Resolver.new(options_of(c, true))?
         defer require.free()
-        let transform = "\"transform\":{\"target\":[\"chrome111\",\"edge111\",\"firefox114\",\"safari16.4\",\"ios16.4\"],\"define\":{\"process.env.NODE_ENV\":${text.quote(text.quote(c.node_env))}}${if c.react.is_empty() { "" } else { ",\"jsx\":{\"runtime\":\"automatic\"}" }}}"
+        let transform = "\"transform\":{\"target\":[\"chrome111\",\"edge111\",\"firefox114\",\"safari16.4\",\"ios16.4\"],\"define\":{\"process.env.NODE_ENV\":${text.quote(text.quote(c.node_env))}}${if c.react.is_empty() && c.preact.is_empty() { "" } else { ",\"jsx\":{\"runtime\":\"automatic\"}" }}}"
         let options = "{\"cwd\":${text.quote(c.root)},\"input\":[${text.of(move input)}],\"platform\":\"browser\",\"dir\":${text.quote(dir)},\"format\":\"esm\",\"sourcemap\":\"Hidden\",\"entryFilenames\":\"[name].js\",\"logLevel\":\"silent\",\"topLevelVar\":true,$transform,\"resolve\":{\"extensions\":[\".tsx\",\".ts\",\".jsx\",\".js\",\".css\",\".json\"],\"symlinks\":true},\"moduleTypes\":{\".css\":\"js\"${if jsx { ",\".js\":\"jsx\"" } else { "" }}}}"
         let hook = Hooks.deps_hook()
         tools.bundle(options, true, .Some(hook), import.number() + require.number() * SECOND)?

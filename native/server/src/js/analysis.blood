@@ -242,15 +242,15 @@ priv fn quoted_at(i: tools.Import) -> (u64, u64) {
     if i.kind == .Dynamic { (from, to) } else { (from - 1, to + 1) }
 }
 
-/// `source` is the code that `records` was read from. `react_wrap`, when present, appends the React
-/// Refresh wrapper directly using the already-parsed `records` without requiring a re-parse.
-pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records, react_wrap: Option<bool> = .None) -> Analysed needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+/// `source` is the code that `records` was read from. `react_wrap` / `preact_wrap`, when present,
+/// append the Refresh / Prefresh wrapper directly using the already-parsed `records` without requiring a re-parse.
+pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records, react_wrap: Option<bool> = .None, preact_wrap: Option<preact.Wrap> = .None) -> Analysed needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Broken, state.Unsupported } {
     let imported: Vec<str> = []
     let accepted: Vec<str> = []
     let warm: Vec<str> = []
     let direct: Vec<str> = []
     let n = records.imports_len()
-    if n == 0 && react_wrap.is_none() {
+    if n == 0 && react_wrap.is_none() && preact_wrap.is_none() {
         say_pruned(state.State.link(id, imported, [], accepted, false, now()))
         return Analysed { code: source.clone(), warm, links: [] }
     }
@@ -341,6 +341,18 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records, r
         if !url.is_import(self_t.module) { direct.push(self_t.module.clone()) }
         self_target = .Some(move self_t)
     }
+    let preact_rt_target: Option<Target> = .None
+    if preact_wrap is .Some(pw) {
+        if pw.has_reg {
+            has_hot = true
+            accepts_itself = true
+        }
+        let prt = enter_resolved(site, id, preact.RUNTIME)
+        imported.push(prt.module.clone())
+        warm.push(prt.module.clone())
+        direct.push(prt.module.clone())
+        preact_rt_target = .Some(move prt)
+    }
     let front: str = ""
     let client_url = resolve.browser_url(site.config, "/@vite/client")
     if has_env { front = site.config.env_code() }
@@ -362,7 +374,7 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records, r
     }
     say_pruned(state.State.link(id, imported, direct, accepted, accepts_itself, now()))
     let links: Vec<graph.Link> = []
-    let code = apply_all(source, "$front$hoisted", move edits, mut links, id, react_wrap, rt_target, self_target)?
+    let code = apply_all(source, "$front$hoisted", move edits, mut links, id, react_wrap, rt_target, self_target, preact_wrap, preact_rt_target)?
     Analysed { code, warm, links }
 }
 
@@ -377,13 +389,13 @@ priv fn say_pruned(gone: Vec<str>) needs { state.State } {
 }
 
 priv fn apply(source: str, front: str, move edits: Vec<Edit>, mut links: Vec<graph.Link>) -> str fails { state.Unsupported } {
-    apply_all(source, front, move edits, mut links, "", .None, .None, .None)?
+    apply_all(source, front, move edits, mut links, "", .None, .None, .None, .None, .None)?
 }
 
-priv fn apply_all(source: str, front: str, move edits: Vec<Edit>, mut links: Vec<graph.Link>, id: str, react_wrap: Option<bool>, rt_target: Option<Target>, self_target: Option<Target>) -> str fails { state.Unsupported } {
-    if edits.is_empty() && front.is_empty() && react_wrap.is_none() { return source.clone() }
+priv fn apply_all(source: str, front: str, move edits: Vec<Edit>, mut links: Vec<graph.Link>, id: str, react_wrap: Option<bool>, rt_target: Option<Target>, self_target: Option<Target>, preact_wrap: Option<preact.Wrap>, preact_rt_target: Option<Target>) -> str fails { state.Unsupported } {
+    if edits.is_empty() && front.is_empty() && react_wrap.is_none() && preact_wrap.is_none() { return source.clone() }
     edits.sort_by { a, b => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
-    let extra: u64 = if react_wrap.is_some() { 1400 } else { 0 }
+    let extra: u64 = if react_wrap.is_some() { 1400 } else if preact_wrap.is_some() { 512 } else { 0 }
     let out = std.bytes.Bytes.with_capacity(source.len() + front.len() + edits.len() * 32 + extra)
     out.push_str(front)
     let at: u64 = 0
@@ -403,6 +415,10 @@ priv fn apply_all(source: str, front: str, move edits: Vec<Edit>, mut links: Vec
         let w = react.append_suffix(mut out, id, rt.browser, self_t.browser, has_refresh)
         links.push(graph.Link { from: w.rt_from, to: w.rt_to, module: graph.plain(rt.module), direct: true })
         links.push(graph.Link { from: w.self_from, to: w.self_to, module: graph.plain(self_t.module), direct: true })
+    }
+    if preact_wrap is .Some(pw) && preact_rt_target is .Some(prt) {
+        let w = preact.append_suffix(mut out, id, prt.browser, pw)
+        links.push(graph.Link { from: w.rt_from, to: w.rt_to, module: graph.plain(prt.module), direct: true })
     }
     text.of(move out)
 }

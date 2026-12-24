@@ -71,6 +71,7 @@ pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Imp
         if spec == react.RUNTIME { return .Some(spec.clone()) }
         if spec == react.PREAMBLE || spec == "\0${react.PREAMBLE}" { return .Some("\0${react.PREAMBLE}") }
     }
+    if !c.preact.is_empty() && spec == preact.RUNTIME { return .Some(spec.clone()) }
     if !c.tanstack_start.is_empty() {
         if spec == tanstack.DEV_CLIENT_ENTRY || spec == tanstack.DEV_CLIENT_ENTRY_VIRTUAL { return .Some(tanstack.DEV_CLIENT_ENTRY_VIRTUAL) }
         if spec == tanstack.PLUGIN_ADAPTERS || spec == tanstack.PLUGIN_ADAPTERS_VIRTUAL { return .Some(tanstack.PLUGIN_ADAPTERS_VIRTUAL) }
@@ -151,7 +152,7 @@ pub fn is_public(site: state.Site, asked: str) -> bool needs { state.State, std.
 /// `resolvedIdToModuleUrl`
 pub fn module_url(c: conf.Config, id: str) -> str needs { std.sys.Fs } {
     if id.starts_with("${c.root}/") { return id[c.root.len()..].clone() }
-    if id == react.RUNTIME { return id.clone() }
+    if id == react.RUNTIME || id == preact.RUNTIME { return id.clone() }
     if deps.is_file(c, id) { return "/@fs$id" }
     if id.starts_with("/") && (try std.sys.Fs.exists(url.clean(id).to_owned())).ok() == .Some(true) { return "/@fs$id" }
     id.clone()

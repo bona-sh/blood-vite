@@ -14,7 +14,34 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { installed } from "../native/fixtures/harness.mjs";
 import { differences, valuesOf } from "./native.mjs";
-import { installAsVite, nativeProgram } from "./package.mjs";
+import { installAsVite, nativeProgram, repoRoot } from "./package.mjs";
+
+function findPreactModules() {
+  const roots = [
+    process.env.BLOOD_VITE_TEMPLATES_DIR,
+    path.join(repoRoot, ".conformance/templates"),
+  ].filter(Boolean);
+  for (const base of roots) {
+    if (!fs.existsSync(base)) continue;
+    for (const entry of fs.readdirSync(base)) {
+      if (!entry.startsWith("create-vite-")) continue;
+      const nm = path.join(base, entry, "preact-ts/vite/node_modules");
+      if (fs.existsSync(path.join(nm, "@preact/preset-vite/package.json")) && fs.existsSync(path.join(nm, "@prefresh/core/package.json"))) {
+        return nm;
+      }
+    }
+  }
+  const cache = path.join(repoRoot, ".conformance/preact-decision");
+  const nm = path.join(cache, "node_modules");
+  if (!fs.existsSync(path.join(cache, "ready"))) {
+    fs.rmSync(cache, { recursive: true, force: true });
+    fs.mkdirSync(cache, { recursive: true });
+    fs.writeFileSync(path.join(cache, "package.json"), JSON.stringify({ name: "preact-decision", private: true, type: "module", dependencies: { preact: "^11.3.0" }, devDependencies: { "@preact/preset-vite": "^2.10.6" } }));
+    execFileSync("npm", ["install", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: cache, stdio: ["ignore", "ignore", "inherit"] });
+    fs.writeFileSync(path.join(cache, "ready"), "");
+  }
+  return nm;
+}
 
 const args = process.argv.slice(2);
 const option = (name) => { const at = args.indexOf(name); return at < 0 ? undefined : Number(args.splice(at, 2)[1]); };
@@ -25,6 +52,7 @@ const program = nativeProgram();
 const packageDir = installAsVite();
 const vite = await import(pathToFileURL(path.join(packageDir, "dist/node/index.js")).href);
 const modules = installed("react-ts");
+const preactModules = findPreactModules();
 const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "bv-decision-"));
 process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -32,9 +60,11 @@ const cleanEnv = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: proce
 const HTML = '<!doctype html><div id="root"></div><script type="module" src="/src/main.ts"></script>';
 const BASE = { "index.html": HTML, "src/main.ts": "export {}", "package.json": '{"name":"app","private":true,"type":"module"}' };
 const REACT = 'import react from "@vitejs/plugin-react";\n';
+const PREACT = 'import preact from "@preact/preset-vite";\n';
 const TSCONFIG_PATHS = 'import tsconfigPaths from "vite-tsconfig-paths";\n';
 const TS = (body, before = "") => ({ "vite.config.ts": `import { defineConfig } from "vite";\n${before}export default defineConfig(${body});\n` });
 const react = (options = "") => TS(`{ plugins: [react(${options})] }`, REACT);
+const preact = (options = "") => TS(`{ plugins: [preact(${options})] }`, PREACT);
 const PATH = 'import path from "node:path";\n';
 
 // name, files, the reason that has to be given when it is Node's, and { args, env, cwd, more }.
@@ -200,6 +230,18 @@ const table = [
   ["a patched react", react(), /in a version that is not known/, { patch: { "@vitejs/plugin-react/dist/index.js": (s) => s.replace("return plugins;", "return plugins.slice();") } }],
   ["a patched runtime of react", react(), /in a version that is not known/, { patch: { "@vitejs/plugin-react/dist/refresh-runtime.js": (s) => `${s} ` } }],
   ["react with another entry", react(), /in a version that is not known/, { patch: { "@vitejs/plugin-react/package.json": (s) => s.replace('"./dist/index.js"', '"./dist/other.js"') } }],
+  ["preact()", preact(), native, { preact: true }],
+  ["preact() named import", TS("{ plugins: [preact()] }", 'import { preact } from "@preact/preset-vite";\n'), native, { preact: true }],
+  ["preact() with empty object", TS("{ plugins: [preact({}), undefined] }", PREACT), native, { preact: true }],
+  ["preact() with alias and optimizeDeps", TS('{ plugins: [preact()], resolve: { alias: { "@": path.resolve(__dirname, "src") } }, optimizeDeps: { include: ["lodash"], exclude: ["foo"] } }', `${PREACT}${PATH}`), native, { preact: true }],
+  ["preact() for build only", { "vite.config.ts": `${PREACT}export default ({ command }) => ({ plugins: [command === "build" && preact()] })` }, native, { preact: true }],
+  ["preact() with options", preact("{ prefreshEnabled: false }"), /`@preact\/preset-vite` with options/, { preact: true }],
+  ["preact() with reactAliasesEnabled", preact("{ reactAliasesEnabled: false }"), /`@preact\/preset-vite` with options/, { preact: true }],
+  ["preact() twice", TS("{ plugins: [preact(), preact()] }", PREACT), /`@preact\/preset-vite` twice/, { preact: true }],
+  ["preact() with react()", TS("{ plugins: [react(), preact()] }", `${REACT}${PREACT}`), /`@preact\/preset-vite` with `@vitejs\/plugin-react`/, { preact: true }],
+  ["preact() not installed", preact(), /`@preact\/preset-vite` is not installed/],
+  ["preact() without @prefresh/core", preact(), /`@preact\/preset-vite` is not installed/, { preact: true, without: ["@prefresh"] }],
+  ["preact() without preact", preact(), /`@preact\/preset-vite` is not installed/, { preact: true, without: ["preact"] }],
   ["a config with a syntax error", { "vite.config.ts": "export default {" }, /a syntax error in vite\.config\.ts/],
   ["a config that is not there", {}, /the config file `nope\.ts`/, { args: ["-c", "nope.ts"] }],
 
@@ -220,7 +262,7 @@ const table = [
 ];
 
 let number = 0;
-function make(files, { folder, cwd = ".", without = [], patch = {} } = {}) {
+function make(files, { folder, cwd = ".", without = [], patch = {}, preact: withPreact = false } = {}) {
   const top = path.join(tmp, folder ?? String(++number), "project");
   for (const [name, text] of Object.entries({ ...BASE, ...files })) {
     if (text === null) continue;
@@ -231,10 +273,19 @@ function make(files, { folder, cwd = ".", without = [], patch = {} } = {}) {
   const into = path.join(top, "node_modules");
   fs.mkdirSync(path.join(into, "@vitejs"), { recursive: true });
   fs.symlinkSync(packageDir, path.join(into, "vite"));
-  fs.symlinkSync(path.join(modules, "react"), path.join(into, "react"));
+  if (withPreact) {
+    for (const entry of fs.readdirSync(preactModules)) {
+      if (entry === "vite" || entry === ".bin" || entry === ".vite" || entry === ".package-lock.json" || entry === "@vitejs" || without.includes(entry)) continue;
+      if (!fs.existsSync(path.join(into, entry))) {
+        if (entry === "@preact" && without.length) fs.cpSync(path.join(preactModules, entry), path.join(into, entry), { recursive: true });
+        else fs.symlinkSync(path.join(preactModules, entry), path.join(into, entry));
+      }
+    }
+  }
+  if (!fs.existsSync(path.join(into, "react"))) fs.symlinkSync(path.join(modules, "react"), path.join(into, "react"));
   if (!without.includes("@vitejs")) fs.cpSync(path.join(modules, "@vitejs/plugin-react"), path.join(into, "@vitejs/plugin-react"), { recursive: true });
   // What the plugin imports, and vitest's defineConfig, which is Vite's
-  fs.symlinkSync(path.join(modules, "@rolldown"), path.join(into, "@rolldown"));
+  if (!fs.existsSync(path.join(into, "@rolldown"))) fs.symlinkSync(path.join(modules, "@rolldown"), path.join(into, "@rolldown"));
   fs.mkdirSync(path.join(into, "vitest"));
   fs.writeFileSync(path.join(into, "vitest/package.json"), '{"name":"vitest","type":"module","exports":{"./config":"./config.js"}}');
   fs.writeFileSync(path.join(into, "vitest/config.js"), 'export { defineConfig } from "vite";');

@@ -229,7 +229,7 @@ priv fn language(c: conf.Config, id: str) -> Option<tools.Lang> {
         if name.ends_with(".tsx") { return .Some(.Tsx) }
         if name.ends_with(".jsx") { return .Some(.Jsx) }
     }
-    if react.is_for(c, id) { .Some(.Js) } else { .None }
+    if react.is_for(c, id) || preact.is_for(c, id) { .Some(.Js) } else { .None }
 }
 
 /// `throwOutdatedRequest`
@@ -276,6 +276,8 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         source = react.runtime(site.config) ?? { fail not_there(site, asked, id) }
     } else if id == "\0${react.PREAMBLE}" {
         source = react.preamble()
+    } else if id == preact.RUNTIME {
+        source = preact.runtime(site.config) ?? { fail not_there(site, asked, id) }
     } else if !site.config.tanstack_start.is_empty() && id == tanstack.DEV_CLIENT_ENTRY_VIRTUAL {
         source = tanstack.dev_client_entry_code(site.config)
         mapped = .Empty
@@ -381,8 +383,9 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     let lang: Option<tools.Lang> = if js.is_worker_wrapper(id) || js.is_oxc_helper(id) || id == js.WASM_HELPER_ID || is_wasm_mod { .None } else { language(site.config, id) }
     let got: Option<tools.Module> = .None
     let react_wrap: Option<bool> = .None
+    let preact_wrap: Option<preact.Wrap> = .None
     if lang is .Some(l) {
-        let use_refresh = !is_worker && react.is_for(site.config, id) && react.has_jsx(id, source)
+        let use_refresh = !is_worker && ((react.is_for(site.config, id) && react.has_jsx(id, source)) || preact.is_for(site.config, id))
         let m = site.transformer.module(id, source, tools.How { transform: true, read: true, sourcemap: true, refresh: use_refresh, lang: l }) catch {
             tools.Failed { why: .Refused, problems } => fail oxc_error(id, source, problems)
             tools.Failed { .. } => fail state.Unsupported { why: "something in ${url.base_name(file)} that oxc cannot do" }
@@ -399,6 +402,7 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         if m.problems.len() > 0 { warn_oxc(site, id, m.problems) }
         got = .Some(move m)
         if !is_worker && react.is_for(site.config, id) && react.has_jsx(id, source) { react_wrap = react.needs_wrap(source) }
+        if !is_worker && preact.is_for(site.config, id) { preact_wrap = preact.needs_wrap(source) }
     }
     if js.worker_file_type(id) is .Some(wtype) {
         let env_code: str = if wtype == "ignore" {
@@ -457,7 +461,7 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
                 tools.Failed { .. } => fail state.Unsupported { why: "something in ${url.base_name(file)} that oxc cannot do" }
             }
         }
-        let done = js.analyse(site, id, source, read.records, react_wrap) catch {
+        let done = js.analyse(site, id, source, read.records, react_wrap, preact_wrap) catch {
             state.Broken { message, id: of, frame, plugin, code: given, loc } => {
                 // What the plugins before it made is not what somebody wrote.
                 let there = loc.clone()
@@ -466,6 +470,11 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
                     let out = std.bytes.Bytes.with_capacity(given.len() + 1400)
                     out.push_str(given)
                     let _ = react.append_suffix(mut out, id, react.RUNTIME, id, has_refresh)
+                    text.of(move out)
+                } else if preact_wrap is .Some(pw) {
+                    let out = std.bytes.Bytes.with_capacity(given.len() + 512)
+                    out.push_str(given)
+                    let _ = preact.append_suffix(mut out, id, preact.RUNTIME, pw)
                     text.of(move out)
                 } else { given }
                 fail state.Broken { message, id: of, frame, plugin, code: err_code, loc: there }

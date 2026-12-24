@@ -1,0 +1,37 @@
+namespace preact
+
+test "only modules with refresh registrations or hook signatures are wrapped" {
+    assert wrap("export const a = 1;\n", "/app/src/a.ts").is_none()
+    let hook_code = "var _s = $$RefreshSig$$();\nexport function useX() { _s(); return 1; }\n_s(useX, \"useState{}\");\n"
+    let hook_out = wrap(hook_code, "/app/src/useX.ts") ?? ""
+    assert hook_out.starts_with(hook_code)
+    assert hook_out.contains("import * as __prefresh from \"/@prefresh\";")
+    assert hook_out.contains("function $$RefreshSig$$()")
+    assert !hook_out.contains("function $$RefreshReg$$")
+    assert !hook_out.contains("import.meta.hot.accept")
+
+    let comp_code = "var _s = $$RefreshSig$$();\nexport function App() { _s(); return null; }\n_s(App, \"useState{}\");\n$$RefreshReg$$(App, \"App\");\n"
+    let comp_out = wrap(comp_code, "/app/src/app.tsx") ?? ""
+    assert comp_out.starts_with(comp_code)
+    assert comp_out.contains("import * as __prefresh from \"/@prefresh\";")
+    assert comp_out.contains("function $$RefreshReg$$(type, id) { return __prefresh.register(type, \"/app/src/app.tsx\" + \" \" + id); }")
+    assert comp_out.contains("function $$RefreshSig$$() { return __prefresh.createSignature(); }")
+    assert comp_out.contains("import.meta.hot.accept(() => {\n    __prefresh.flushUpdates();\n  });")
+}
+
+test "append_suffix reports exact runtime url byte span" {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$$RefreshReg$$(App, \"App\");\n")
+    let w = append_suffix(mut out, "/app/src/app.tsx", "/base/@prefresh", Wrap { has_reg: true, has_sig: false })
+    let s = text.of(move out)
+    assert s[w.rt_from..w.rt_to] == "/base/@prefresh"
+    assert !s.contains("function $$RefreshSig$$")
+    assert s.contains("import.meta.hot.accept")
+}
+
+test "preamble imports runtime and defines window defaults" {
+    let p = preamble()
+    assert p.contains("import \"/@prefresh\";")
+    assert p.contains("window.$$RefreshReg$$")
+    assert p.contains("window.$$RefreshSig$$")
+}
