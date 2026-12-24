@@ -34,6 +34,27 @@ priv fn is_bare(spec: str) -> bool {
 /// `getOptimizedDepId`
 priv fn id_of(d: deps.Dep) -> str { "${d.file}?v=${d.version}" }
 
+/// Package name from a bare specifier: `@scope/pkg/sub` -> `@scope/pkg`, `pkg/sub` -> `pkg`.
+priv fn package_name(spec: str) -> view str {
+    let clean = url.clean(spec)
+    let .Some(first) = text.find(clean, "/") else { return clean }
+    if clean.starts_with("@") {
+        if text.find(clean, "/", first + 1) is .Some(second) { return clean[0..second] }
+        return clean
+    }
+    clean[0..first]
+}
+
+/// Is `spec` excluded by `optimizeDeps.exclude`?
+pub fn is_excluded(c: conf.Config, spec: str) -> bool {
+    if c.optimize_exclude.is_empty() { return false }
+    let pkg: str = package_name(spec).to_owned()
+    for e in c.optimize_exclude {
+        if e == spec || e == pkg { return true }
+    }
+    false
+}
+
 /// What oxc puts into code when it cannot leave the syntax as it is: `builtin:oxc-runtime` has the files.
 pub const HELPERS: str = "@oxc-project/runtime/helpers/"
 
@@ -82,10 +103,10 @@ pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Imp
     let is_js = deps.is_optimizable(id)
     let from_package = url.in_node_modules(id)
     let client = c.client()
-    if from_package && bare && is_js && !url.in_node_modules(importer) && !deps.is_special(id) {
+    if from_package && bare && is_js && !url.in_node_modules(importer) && !deps.is_special(id) && !is_excluded(c, wanted) {
         return .Some(id_of(state.State.need(wanted, id, std.sys.Clock.now())))
     }
-    if from_package && aliased.is_some() && is_bare(spec) && !own && !importer.is_empty() && deps.is_optimizable(url.clean(id).to_owned()) {
+    if from_package && aliased.is_some() && is_bare(spec) && !own && !importer.is_empty() && deps.is_optimizable(url.clean(id).to_owned()) && !is_excluded(c, spec) {
         return .Some(id_of(state.State.need(spec, url.clean(id).to_owned(), std.sys.Clock.now())))
     }
     // `ensureVersionQuery`

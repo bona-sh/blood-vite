@@ -87,7 +87,7 @@ priv fn may_import(package: str, name: str) -> bool {
         "@vitejs/plugin-react" => name == "default"
         "vitest/config" => name == "defineConfig"
         "path" | "node:path" => name == "default" || name == "*" || name == "resolve" || name == "join" || name == "dirname"
-        "url" | "node:url" => name == "fileURLToPath" || name == "URL"
+        "url" | "node:url" => name == "default" || name == "*" || name == "fileURLToPath" || name == "URL"
         "process" | "node:process" => name == "default"
         _ => false
     }
@@ -173,6 +173,9 @@ priv fn runs(n: std.json.Value) -> bool {
 /// The object, or what a function of `{ command, mode }` returns.
 priv fn Reader.config(mut r: Reader, n: std.json.Value) -> Val needs { std.sys.Env, std.sys.Fs } fails { Unproven } {
     let k = kind_of(n)
+    if k == "ParenthesizedExpression" || k == "TSAsExpression" || k == "TSSatisfiesExpression" || k == "TSNonNullExpression" {
+        return r.config(child(n, "expression")?)?
+    }
     if k == "CallExpression" {
         let callee = r.value(child(n, "callee")?)?
         let args = child(n, "arguments")?
@@ -416,6 +419,7 @@ priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env, s
                     return if value is .Some(x) { Val.Str(x.clone()) } else { Val.Undefined }
                 }
                 if module.ends_with("path.default") || module.ends_with("path.*") { return .Import("path.$name") }
+                if (module.ends_with("url.default") || module.ends_with("url.*")) && (name == "fileURLToPath" || name == "URL") { return .Import("url.$name") }
                 if module == "JSON.default" && name == "stringify" { return .Import("JSON.stringify") }
                 fail no("`$name`", n)
             }
@@ -456,8 +460,8 @@ priv fn Reader.new_url(r: Reader, n: std.json.Value) -> str needs { std.sys.Env,
     let .Some(b) = args.at_view(1) else { fail no("`new URL`", n) }
     let path = r.text(a)?
     let base = r.text(b)?
-    // Only what cannot mean anything else.
-    if !(path.starts_with("./") || path.starts_with("../") || path == ".") || !base.starts_with("file:///") { fail no("`new URL`", n) }
+    // Only a clean relative path against a `file:///` base.
+    if path.is_empty() || path.starts_with("/") || !base.starts_with("file:///") { fail no("`new URL`", n) }
     for i in 0..path.len() { let c = path.byte(i); if !text.is_word(c) && c != '.' && c != '/' && c != '-' && c != '@' { fail no("`new URL`", n) } }
     let whole = "${url.dir(base[7..])}/$path"
     let there = url.normalize(whole)
@@ -469,6 +473,10 @@ priv fn Reader.called(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env, 
     let args = child(n, "arguments")?
     let callee = child(n, "callee")?
     let .Import(name) = r.value(callee)? else { fail no("a call", n) }
+    if (name == "vite.defineConfig" || name == "vitest/config.defineConfig") && args.len() == 1 {
+        let .Some(a) = args.at_view(0) else { fail no("`defineConfig`", n) }
+        return r.value(a)?
+    }
     if name == "@vitejs/plugin-react.default" {
         let options: Vec<Val> = []
         for i in 0..args.len() { if args.at_view(i) is .Some(a) { options.push(r.value(a)?) } }

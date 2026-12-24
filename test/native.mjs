@@ -81,7 +81,7 @@ const quiet = { info() {}, warn() {}, warnOnce() {}, error() {}, clearScreen() {
 export async function valuesOf(vite, inline = {}) {
   const c = await vite.resolveConfig({ customLogger: quiet, ...inline }, "serve");
   const host = c.server.host;
-  const input = c.build.rolldownOptions.input;
+  const input = c.input ?? c.build.rolldownOptions.input;
   return {
     root: c.root, base: c.base, mode: c.mode, nodeEnv: process.env.NODE_ENV, configFile: c.configFile ?? "", publicDir: c.publicDir, cacheDir: c.cacheDir,
     outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"),
@@ -90,6 +90,8 @@ export async function valuesOf(vite, inline = {}) {
     port: c.server.port, inlineLimit: c.build.assetsInlineLimit, host: host === undefined ? null : host, logLevel: c.logLevel ?? "info",
     envPrefix: [c.envPrefix ?? "VITE_"].flat(), allowedHosts: c.server.allowedHosts === true ? [] : c.server.allowedHosts, fsAllow: c.server.fs.allow,
     input: input ? (typeof input === "string" ? [input] : Object.values(input)).map((f) => path.resolve(c.root, f)) : [],
+    optimizeInclude: c.optimizeDeps.include ?? [],
+    optimizeExclude: c.optimizeDeps.exclude ?? [],
     env: sorted(Object.fromEntries(Object.entries(c.env).map(([k, v]) => [k, JSON.stringify(v)]))),
     define: sorted(Object.fromEntries(Object.entries(c.define ?? {}).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v) ?? "undefined"]))),
     headers: c.server.headers ?? {}, alias: c.resolve.alias.filter((a) => typeof a.find === "string").map((a) => [a.find, a.replacement]),

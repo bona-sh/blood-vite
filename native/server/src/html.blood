@@ -153,15 +153,24 @@ priv fn is_meta_url(attrs: Vec<Attr>) -> bool {
     false
 }
 
-/// `new URL(u, "http://example.com" + document)`, for what Vite does with it here: the path and the
-/// query on this server, or nothing.
-priv fn request_url(u: str, document: str) -> Option<str> {
+/// Strips `base` (with trailing `/`) from a resolved browser URL: `stripBase(u, base)`.
+priv fn strip_base(u: str, base: str) -> str {
+    if base == "/" { return u.clone() }
+    if u.starts_with(base) { return u[base.len() - 1..].clone() }
+    let no_slash: view str = base[0..base.len() - 1]
+    let clean = url.clean(u)
+    if clean == no_slash { return "/${u[clean.len()..]}" }
+    u.clone()
+}
+
+/// `htmlUrlToRequestUrl`: `new URL(u, "http://example.com" + document)` stripped of `base`, or nothing.
+priv fn request_url(u: str, base: str, document: str) -> Option<str> {
     let bare = u[0..text.find(u, "#") ?? u.len()].clone()
     if bare.is_empty() || url.is_external(bare) || url.is_data(bare) || bare.contains(":") || bare.starts_with("//") { return .None }
     let end = url.clean_len(bare)
-    if bare.starts_with("?") { return .Some("${url.clean(document)}$bare") }
+    if bare.starts_with("?") { return .Some(strip_base("${url.clean(document)}$bare", base)) }
     let path = if bare.starts_with("/") { bare[0..end].clone() } else { "${url.dir(url.clean(document))}/${bare[0..end]}" }
-    .Some("${url.normalize(path)}${bare[end..]}")
+    .Some(strip_base("${url.normalize(path)}${bare[end..]}", base))
 }
 
 /// `path` is the URL of the page in the project, `original` what the browser asked for.
@@ -262,9 +271,13 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
     let done: u64 = 0
     for e in edits { out.push_str(s[done..e.from]); out.push_str(e.with); done = e.to }
     out.push_str(s[done..])
-    let page = put_script(text.of(move out), "<script type=\"module\" src=\"/@vite/client\"></script>")
+    let client_src = resolve.browser_url(site.config, "/@vite/client")
+    let page = put_script(text.of(move out), "<script type=\"module\" src=\"$client_src\"></script>")
     // Every plugin puts its own in front.
-    if !site.config.react.is_empty() { page = put_script(page, "<script type=\"module\">${react.preamble()}</script>") }
+    if !site.config.react.is_empty() {
+        let pre = if site.config.base == "/" { react.preamble() } else { url.replace_first(react.preamble(), "\"${react.RUNTIME}\"", "\"${resolve.browser_url(site.config, react.RUNTIME)}\"") }
+        page = put_script(page, "<script type=\"module\">$pre</script>")
+    }
     Page { html: page, warm, inline }
 }
 
@@ -299,7 +312,7 @@ priv fn state.Site.visit(site: state.Site, a: Attr, path: str, original: str, fa
         // `path.posix.join(base, url)`
         u = url.normalize(url.join(site.config.base, u))
     }
-    if request_url(u, original) is .Some(asked) {
+    if request_url(u, site.config.base, original) is .Some(asked) {
         if has_entity { fail odd("a URL with `&`") }
         let decoded = (try url.decode(asked)).ok() ?? asked.clone()
         let module = url.unwrap_id(decoded)

@@ -51,12 +51,16 @@ const table = [
   ["module.exports", { "vite.config.cjs": "module.exports = { server: { port: 1111 } }" }, /a statement that has to run in vite\.config\.cjs:1/],
   ["a project that is no module", { "package.json": '{"name":"app"}', "vite.config.js": `${PATH}export default { resolve: { alias: { "@": path.resolve(__dirname, "src") } } }` }, native],
   ["satisfies", { "vite.config.ts": 'import type { UserConfig } from "vite";\nexport default { server: { port: 1234 } } satisfies UserConfig' }, native],
+  ["satisfies on defineConfig", { "vite.config.ts": 'import { defineConfig, type UserConfig } from "vite";\nexport default defineConfig({ server: { port: 1234 } }) satisfies UserConfig' }, native],
+  ["as on arrow function", { "vite.config.ts": 'import type { UserConfigExport } from "vite";\nexport default (({ mode }) => ({ base: "/app/", define: { __M__: JSON.stringify(mode) } })) as UserConfigExport' }, native],
+  ["const defineConfig", { "vite.config.ts": 'import { defineConfig } from "vite";\nconst config = defineConfig({ server: { port: 1234 } });\nexport default config' }, native],
   ["as", { "vite.config.ts": 'import { type UserConfig } from "vite/types";\nexport default { server: { port: 1234 } } as UserConfig' }, /vite\/types/],
   ["a variable with the config", { "vite.config.ts": 'import type { UserConfig } from "vite";\nconst config: UserConfig = { server: { port: 1234 } };\nexport default config' }, native],
 
   ["alias by path.resolve(__dirname)", TS('{ resolve: { alias: { "@": path.resolve(__dirname, "./src"), "~": path.join(__dirname, "src/") } } }', PATH), native],
   ["alias by import.meta.dirname", TS('{ resolve: { alias: { "@": resolve(import.meta.dirname, "src") } } }', 'import { resolve } from "path";\n'), native],
   ["alias by fileURLToPath", TS('{ resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)), here: fileURLToPath(new URL(".", import.meta.url)) } } }', 'import { fileURLToPath, URL } from "node:url";\n'), native],
+  ["alias by default url import", TS('{ resolve: { alias: { "@": url.fileURLToPath(new URL("src", import.meta.url)) } } }', 'import url from "node:url";\n'), native],
   ["alias as a list", TS('{ resolve: { alias: [{ find: "a", replacement: "/src/a" }, { find: "b/", replacement: "/src/b/" }] } }'), native],
   ["alias with an expression", TS('{ resolve: { alias: [{ find: /^a/, replacement: "/src/a" }] } }'), /`resolve\.alias` in vite\.config\.ts/],
   ["alias with a resolver", TS('{ resolve: { alias: [{ find: "a", replacement: "/src/a", customResolver() {} }] } }'), /`resolve\.alias`/],
@@ -111,9 +115,20 @@ const table = [
   ["root", { ...TS('{ root: "app" }'), "app/index.html": HTML, "app/.env": "VITE_X=1" }, native],
   ["root on the command line", { "app/index.html": HTML, "app/vite.config.js": "export default { server: { port: 9 } }" }, native, { args: ["app"], more: { root: "app" } }],
   ["--config in another folder", { "conf/my.config.js": `${REACT}export default { plugins: [react()], server: { port: 77 } }` }, native, { args: ["--config", "conf/my.config.js"], more: { configFile: "conf/my.config.js" } }],
-  ["base", TS('{ base: "/app/" }'), /the base `\/app\/`/],
-  ["--base", {}, /the base `\/app`/, { args: ["--base", "/app"] }],
+  ["base", TS('{ base: "/app/" }'), native],
+  ["base without trailing slash", TS('{ base: "/foo" }'), native],
+  ["base without leading slash", TS('{ base: "sub/app" }'), native],
+  ["--base", {}, native, { args: ["--base", "/app"], more: { base: "/app" } }],
+  ["base with query", TS('{ base: "/app?x=1" }'), /the base `\/app\?x=1`/],
+  ["base with relative dot", TS('{ base: "../app/" }'), /the base `\.\.\/app\/`/],
+  ["base with dot segment", TS('{ base: "/a/../b/" }'), /the base `\/a\/\.\.\/b\/`/],
   ["base for the build only", { "vite.config.ts": 'export default ({ command }) => ({ base: command === "serve" ? "/" : "/repo/" })' }, native],
+  ["top-level input", TS('{ input: ["index.html", "src/main.ts"] }'), native],
+  ["top-level input missing file", TS('{ input: ["nope.html"] }'), /`input` in vite\.config\.ts/],
+  ["optimizeDeps include and exclude", TS('{ optimizeDeps: { include: ["lodash"], exclude: ["foo"] } }'), native],
+  ["optimizeDeps with react", TS('{ plugins: [react()], optimizeDeps: { include: ["lodash"], exclude: ["foo"] } }', REACT), native],
+  ["optimizeDeps nested include", TS('{ optimizeDeps: { include: ["a > b"] } }'), /`optimizeDeps\.include` in vite\.config\.ts/],
+  ["optimizeDeps unknown option", TS('{ optimizeDeps: { noDiscovery: true } }'), /`optimizeDeps\.noDiscovery` in vite\.config\.ts/],
 
   ["options for the build", TS('{ build: { outDir: "../out", target: "es2020", sourcemap: true, minify: "terser", cssMinify: false, lib: { entry: "src/main.ts" }, rollupOptions: { external: ["react"], output: { manualChunks: (id) => id, globals: { react: "React" } } } } }'), native],
   ["pages of the build", { ...TS('{ build: { rolldownOptions: { input: { main: resolve(import.meta.dirname, "index.html"), other: resolve(__dirname, "other/index.html") } } } }', 'import { resolve } from "node:path";\n'), "other/index.html": HTML }, native],
@@ -145,7 +160,7 @@ const table = [
   ["log level and screen", TS('{ logLevel: "warn", clearScreen: false }'), native],
   ["the same on the command line", TS('{ logLevel: "warn", clearScreen: true }'), native, { args: ["-l", "error", "--no-clearScreen"], more: { logLevel: "error", clearScreen: false } }],
 
-  ...["css", "json", "html", "esbuild", "oxc", "optimizeDeps", "ssr", "worker", "experimental", "environments", "builder", "legacy", "future", "assetsInclude", "customLogger", "appType", "devtools", "input", "notAnOption"].map((key) =>
+  ...["css", "json", "html", "esbuild", "oxc", "ssr", "worker", "experimental", "environments", "builder", "legacy", "future", "assetsInclude", "customLogger", "appType", "devtools", "notAnOption"].map((key) =>
     [`the option ${key}`, TS(`{ ${key}: {} }`), new RegExp(`\`${key}\` in vite\\.config\\.ts`)]),
   ["another plugin", { "vite.config.ts": 'import vue from "@vitejs/plugin-vue";\nexport default { plugins: [vue()] }' }, /`@vitejs\/plugin-vue` in vite\.config\.ts:1/],
   ["another plugin beside react", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss()] }` }, /`@tailwindcss\/vite` in vite\.config\.ts:2/],
@@ -271,6 +286,8 @@ const configs = () => {
     () => `define: { a: ${text()}, b: JSON.stringify(${text()}), c: JSON.stringify({ x: ${text()}, y: [port, null] }), d: ${flag()}, "a": ${pick(["1", "null", '"z"'])} }`,
     () => `publicDir: ${pick([text(), "false"])}`, () => `cacheDir: ${text()}`, () => `envDir: ${text()}`, () => 'envPrefix: ["VITE_", "MY_"]', () => `logLevel: ${pick(['"warn"', "undefined"])}`,
     () => `clearScreen: ${flag()}`, () => `build: { outDir: ${text()}, assetsInlineLimit: ${ports()} }`, () => `plugins: [${pick(["react()", "false", `${conditions()} && react()`, "[react()]"])}]`, () => `mode: ${pick(['"development"', '"other"', "mode"])}`,
+    () => `base: ${pick(['"/"', '"/app/"', '"/foo"', '"sub/app"', '""', '"./"'])}`,
+    () => `optimizeDeps: { include: ${pick(['[]', '["lodash"]'])}, exclude: ${pick(['[]', '["foo"]'])} }`,
   ]).map((part) => part());
   const body = object(parts);
   const top = pick([(b) => `export default defineConfig(({ mode, command }) => (${b}))`, (b) => `export default ({ command, mode }) => { const env = loadEnv(mode, process.cwd(), ""); if (${conditions()}) { return ${b} } return ${object(parts.toReversed())} }`, (b) => `export default defineConfig(async ({ command, mode }) => { return ${b} })`]);

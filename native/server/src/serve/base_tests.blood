@@ -1,0 +1,120 @@
+namespace serve
+
+priv struct BaseReply {
+    status: u64
+    location: str
+    content_type: str
+    body: str
+}
+
+priv fn base_answers(base: str, files: Vec<(str, str)>, asks: Vec<Ask>) -> Vec<BaseReply> needs { tools.Native, std.sys.Host } fails { std.sys.IoError, conf.Decline, tools.Failed } {
+    let dir = std.r#test.TempDir.with_prefix("blood-vite-base")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let root = std.sys.Fs.resolve(dir.path())?
+    write(root, "package.json", "{}")?
+    write(root, "node_modules/vite/package.json", "{\"version\":\"${conf.VERSION}\"}")?
+    write(root, "node_modules/vite/dist/client/client.mjs", "import \"@vite/env\";\nconst base = __BASE__;\nconst hmrBase = __HMR_BASE__;\nconst token = __WS_TOKEN__;\n")?
+    write(root, "node_modules/vite/dist/client/env.mjs", "const defines = __DEFINES__;\n")?
+    write(root, "vite.config.js", "export default { base: ${text.quote(base)} }\n")?
+    for (name, content) in files { write(root, name, content)? }
+    let site = site_of(conf.load(conf.read_cli([])?, root)?)?
+    let poller = std.sys.Poll.open()?
+    let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+    let out: Vec<BaseReply> = []
+    provide { state.Live(move waker) } {
+        state.State.put_public("/icon.svg", true)
+        for a in asks {
+            let headers: Vec<http.Header> = [http.Header { name: "host", value: "localhost:5173" }]
+            for h in a.more { headers.push(h.clone()) }
+            headers.push(http.Header { name: "accept", value: a.accept.clone() })
+            if !a.dest.is_empty() { headers.push(http.Header { name: "sec-fetch-dest", value: a.dest.clone() }) }
+            let r = http.Request { method: a.method.clone(), target: a.target.clone(), headers: move headers, keep_alive: true, upgrade: false }
+            let got = answer(site, 1, r) catch { state.Unsupported { why } => { out.push(BaseReply { status: 0, location: "", content_type: "", body: "refused: $why" }); continue } }
+            let .Some(x) = got else { out.push(BaseReply { status: 0, location: "", content_type: "", body: "parked" }); continue }
+            let loc: str = ""
+            let ctype: str = ""
+            for h in x.headers {
+                let low = text.lower(h.name)
+                if low == "location" { loc = h.value.clone() }
+                else if low == "content-type" { ctype = h.value.clone() }
+            }
+            let body = std.text.from_utf8_lossy(x.body.view_of())
+            let clean = body[0..text.find(body, "\n//# sourceMappingURL=") ?? body.len()].clone()
+            out.push(BaseReply { status: x.status, location: loc, content_type: ctype, body: clean.replace(root, "/root") })
+        }
+    }
+    out
+}
+
+test "non-root base with trailing slash redirects root, 404s outside, and prefixes URLs" {
+    provide { std.sys.Host, tools.Native } {
+        let got = base_answers("/app/", [
+            ("index.html", "<html><head></head><body><script type=\"module\" src=\"/src/main.ts\"></script></body></html>")
+            ("src/main.ts", "import './a.css'\nimport { b } from './b'\nconsole.log(import.meta.env.BASE_URL, b)\n")
+            ("src/b.ts", "export const b = 1\n")
+            ("src/a.css", "a { color: red }\n")
+            ("public/icon.svg", "<svg/>")
+        ], [
+            Ask { target: "/" }
+            Ask { target: "/?x=1" }
+            Ask { target: "/index.html?y=2" }
+            Ask { target: "/app", accept: "text/html" }
+            Ask { target: "/app", accept: "*/*" }
+            Ask { target: "/about", accept: "text/html" }
+            Ask { target: "/about", accept: "*/*" }
+            Ask { target: "/app/", dest: "document", accept: "text/html" }
+            Ask { target: "/app/src/main.ts" }
+            Ask { target: "/app/src/a.css" }
+            Ask { target: "/app/src/a.css", accept: "text/css" }
+            Ask { target: "/app/icon.svg" }
+            Ask { target: "/app/some/route", accept: "text/html" }
+            Ask { target: "/app/@vite/client" }
+        ])?
+        assert got[0].status == 302 && got[0].location == "/app/"
+        assert got[1].status == 302 && got[1].location == "/app/?x=1"
+        assert got[2].status == 302 && got[2].location == "/app/?y=2"
+        assert got[3].status == 404 && got[3].content_type == "text/html"
+        assert got[3].body == "The server is configured with a public base URL of /app/ - did you mean to visit <a href=\"/app/\">/app/</a> instead?"
+        assert got[4].status == 404 && got[4].content_type == "text/plain"
+        assert got[4].body == "The server is configured with a public base URL of /app/ - did you mean to visit /app/ instead?"
+        assert got[5].status == 404 && got[5].content_type == "text/html"
+        assert got[5].body == "The server is configured with a public base URL of /app/ - did you mean to visit <a href=\"/app/about\">/app/about</a> instead?"
+        assert got[6].status == 404 && got[6].content_type == "text/plain"
+        assert got[6].body == "The server is configured with a public base URL of /app/ - did you mean to visit /app/about instead?"
+        assert got[7].status == 200
+        assert got[7].body.contains("<script type=\"module\" src=\"/app/@vite/client\"></script>")
+        assert got[7].body.contains("<script type=\"module\" src=\"/app/src/main.ts\"></script>")
+        assert got[8].status == 200
+        assert got[8].body.contains("import \"/app/src/a.css\"")
+        assert got[8].body.contains("import { b } from \"/app/src/b.ts\"")
+        assert got[8].body.contains("\"BASE_URL\": \"/app/\"")
+        assert got[9].status == 200
+        assert got[9].body.contains("from \"/app/@vite/client\"")
+        assert got[10].status == 200 && got[10].body == "a { color: red }\n"
+        assert got[11].status == 200 && got[11].body == "<svg/>"
+        assert got[12].status == 200 && got[12].body.contains("<script type=\"module\" src=\"/app/@vite/client\"></script>")
+        assert got[13].status == 200 && got[13].body.contains("const base = \"/app/\"") && got[13].body.contains("const hmrBase = \"/app/\"")
+    }
+}
+
+test "non-root base without trailing slash matches whole segments only" {
+    provide { std.sys.Host, tools.Native } {
+        let got = base_answers("/foo", [
+            ("index.html", "<!doctype html><html><head></head><body>base</body></html>")
+            ("foobar/a.js", "export const v = 'foobar-file'\nconsole.log(import.meta.env.BASE_URL)\n")
+        ], [
+            Ask { target: "/" }
+            Ask { target: "/foo", dest: "document", accept: "text/html" }
+            Ask { target: "/foo/", dest: "document", accept: "text/html" }
+            Ask { target: "/foo/foobar/a.js" }
+            Ask { target: "/foobar/a.js", accept: "*/*" }
+            Ask { target: "/not-based.js", accept: "*/*" }
+        ])?
+        assert got[0].status == 302 && got[0].location == "/foo"
+        assert got[1].status == 200 && got[1].body.contains("<script type=\"module\" src=\"/foo/@vite/client\"></script>")
+        assert got[2].status == 200 && got[2].body.contains("<script type=\"module\" src=\"/foo/@vite/client\"></script>")
+        assert got[3].status == 200 && got[3].body.contains("foobar-file") && got[3].body.contains("\"BASE_URL\": \"/foo\"")
+        assert got[4].status == 404 && got[4].body.contains("did you mean to visit /foo/foobar/a.js instead?")
+        assert got[5].status == 404 && got[5].body.contains("The server is configured with a public base URL of /foo")
+    }
+}

@@ -45,7 +45,30 @@ test "read_static takes what a config file has for certain" {
         assert proven("export default { define: { a: JSON.stringify('x'), b: JSON.stringify({ c: [1, null] }) } }") == "{define:{a:\"\\\"x\\\"\",b:\"{\\\"c\\\":[1,null]}\",},}"
         // Only a problem for who needs it.
         assert proven("export default { build: { rollupOptions: { output: { manualChunks: (id) => id } } } }") == "{build:{rollupOptions:{output:{manualChunks:unknown(`manualChunks`),},},},}"
+        assert proven("import { defineConfig, type UserConfig } from 'vite'\nexport default defineConfig({ base: '/app/' }) satisfies UserConfig") == "{base:\"/app/\",}"
+        assert proven("import type { UserConfigFn } from 'vite'\nexport default (({ mode }) => ({ base: '/app/', mode })) as UserConfigFn") == "{base:\"/app/\",mode:\"development\",}"
+        assert proven("import { defineConfig } from 'vite'\nconst cfg = defineConfig({ base: '/app/' })\nexport default cfg") == "{base:\"/app/\",}"
+        assert proven("import url from 'node:url'\nexport default { resolve: { alias: { '@': url.fileURLToPath(new URL('src', import.meta.url)) } } }") == "{resolve:{alias:{@:\"/work/app/src\",},},}"
     }
+}
+
+test "read_base normalizes clean bases and declines odd ones" {
+    assert (try read_base("")).ok() == .Some(("/", "/"))
+    assert (try read_base("./")).ok() == .Some(("/", "/"))
+    assert (try read_base("/")).ok() == .Some(("/", "/"))
+    assert (try read_base("/app/")).ok() == .Some(("/app/", "/app/"))
+    assert (try read_base("/foo")).ok() == .Some(("/foo", "/foo/"))
+    assert (try read_base("foo")).ok() == .Some(("/foo", "/foo/"))
+    assert (try read_base("foo/bar/")).ok() == .Some(("/foo/bar/", "/foo/bar/"))
+    assert (try read_base(".")).is_err()
+    assert (try read_base("../app")).is_err()
+    assert (try read_base("./app")).is_err()
+    assert (try read_base("//evil.com/a")).is_err()
+    assert (try read_base("/a//b/")).is_err()
+    assert (try read_base("/a/../b/")).is_err()
+    assert (try read_base("/a?q=1")).is_err()
+    assert (try read_base("/a b/")).is_err()
+    assert (try read_base("https://cdn.example/app/")).is_err()
 }
 
 test "read_static keeps the rules of JavaScript" {

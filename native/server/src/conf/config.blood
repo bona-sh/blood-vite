@@ -11,6 +11,8 @@ pub struct Config {
     root: str
     /// With a `/` at both ends
     base: str
+    /// As resolved before adding a trailing `/` (`config.rawBase`, also `import.meta.env.BASE_URL`)
+    raw_base: str
     mode: str
     /// `process.env.NODE_ENV`
     node_env: str
@@ -59,8 +61,12 @@ pub struct Config {
     react: str
     /// Bundle the dependencies again
     force: bool
-    /// `build.rolldownOptions.input`: full paths. Empty for all pages.
+    /// `input` or `build.rolldownOptions.input`: full paths. Empty for all pages.
     input: Vec<str>
+    /// `optimizeDeps.include` (plus React defaults when the plugin is active)
+    optimize_include: Vec<str>
+    /// `optimizeDeps.exclude`
+    optimize_exclude: Vec<str>
     /// What the terminal says it is
     product: str
     version: str
@@ -80,7 +86,7 @@ pub fn Config.to_json(c: Config) -> str {
     out.push("\"port\":${c.port},\"inlineLimit\":${c.inline_limit},")
     out.push("\"host\":${match c.host { .Default => "null", .All => "true", .Off => "false", .Name(n) => text.quote(n) }},")
     out.push("\"logLevel\":${match c.log_level { .Silent => "\"silent\"", .Error => "\"error\"", .Warn => "\"warn\"", .Info => "\"info\"" }},")
-    for (name, list) in [("envPrefix", c.env_prefixes.clone()), ("allowedHosts", c.allowed_hosts.clone()), ("fsAllow", c.fs_allow.clone()), ("input", c.input.clone())] {
+    for (name, list) in [("envPrefix", c.env_prefixes.clone()), ("allowedHosts", c.allowed_hosts.clone()), ("fsAllow", c.fs_allow.clone()), ("input", c.input.clone()), ("optimizeInclude", c.optimize_include.clone()), ("optimizeExclude", c.optimize_exclude.clone())] {
         out.push("${text.quote(name)}:[")
         for i in 0..list.len() { if i > 0 { out.push(",") }; out.push(text.quote(list[i])) }
         out.push("],")
@@ -293,9 +299,8 @@ priv fn harmless(v: Val) -> bool {
     }
 }
 
-/// `build.rolldownOptions.input`
-priv fn File.entries(f: File, v: Val) -> Vec<str> fails { Decline } {
-    let name = "build.rolldownOptions.input"
+/// `input` or `build.rolldownOptions.input`
+priv fn File.entries(f: File, name: str, v: Val) -> Vec<str> fails { Decline } {
     let out: Vec<str> = []
     match v {
         .Undefined | .Null => ()
@@ -313,11 +318,22 @@ priv fn File.entries(f: File, v: Val) -> Vec<str> fails { Decline } {
     out
 }
 
-/// `new URL(base, "http://vite.dev").pathname`, for a base that this leaves as it is.
-priv fn read_base(given: str) -> str fails { Decline } {
-    if given.is_empty() || given == "./" || given == "/" { return "/" }
-    // Only `/` is built.
-    fail Decline { why: "the base `$given`" }
+/// `resolveBaseUrl(given, false)` and `withTrailingSlash`: returns `(raw_base, base)`.
+pub fn read_base(given: str) -> (str, str) fails { Decline } {
+    if given.is_empty() || given == "./" || given == "/" { return ("/", "/") }
+    if given.starts_with(".") || given.starts_with("//") || given.contains("//") { fail Decline { why: "the base `$given`" } }
+    for i in 0..given.len() {
+        let b = given.byte(i)
+        if !(text.is_word(b) || b == '/' || b == '-' || b == '.' || b == '~' || b == '@' || b == '+' || b == '=' || b == ',') {
+            fail Decline { why: "the base `$given`" }
+        }
+    }
+    for part in given.split("/") {
+        if part == "." || part == ".." { fail Decline { why: "the base `$given`" } }
+    }
+    let raw = if given.starts_with("/") { given.clone() } else { "/$given" }
+    let full = if raw.ends_with("/") { raw.clone() } else { "$raw/" }
+    (raw, full)
 }
 
 /// Which file is read. `--config` or the first of Vite's names.
@@ -475,12 +491,12 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     }
     let .Object { keys, values } = found.val else { fail found.no("something that is no object") }
     let c = Config {
-        root: "", base: "/", mode: mode.clone(), node_env: move node_env, config_file: path.clone(), public_dir: "", cache_dir: "", workspace: ""
+        root: "", base: "/", raw_base: "/", mode: mode.clone(), node_env: move node_env, config_file: path.clone(), public_dir: "", cache_dir: "", workspace: ""
         env: Vars {}, env_prefixes: [], define: Vars {}, host: cli.host.clone(), port: cli.port ?? 5173, strict_port: cli.strict_port ?? false, cors: cli.cors ?? true, cors_any: cli.cors == .Some(true)
         all_hosts: false, allowed_hosts: [], headers: Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
         package: "", token: "", forward_console: has_agent(), log_level: cli.log_level ?? term.Level.Info, clear_screen: cli.clear_screen ?? true
         lock: !cli.bypass_lock, cli_mode: cli.mode.clone(), sources: [], seen: "", out_dir: "dist"
-        react: "", force: cli.force, input: [], product: "VITE", version: VERSION
+        react: "", force: cli.force, input: [], optimize_include: [], optimize_exclude: [], product: "VITE", version: VERSION
     }
     let root = if cli.root.is_empty() { cwd.clone() } else { started.clone() }
     let base: str = "/"
@@ -488,6 +504,8 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     let env_dir: str = "."
     let prefixes: Vec<str> = ["VITE_"]
     let cache: str = ""
+    let top_input: Option<Vec<str>> = .None
+    let build_input: Vec<str> = []
     for i in 0..keys.len() {
         let key: view str = keys[i]
         let v = values[i].clone()
@@ -519,6 +537,8 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
             "plugins" => found.plugins(v, mut c)?
             "resolve" => found.resolve(v, mut c)?
             "server" => found.server(v, cli, mut c)?
+            "input" => top_input = .Some(found.entries("input", v)?)
+            "optimizeDeps" => found.optimize_deps(v, mut c)?
             "build" => {
                 if !(v is .Object { .. }) { fail found.no("`build`") }
                 if v.get("assetsInlineLimit") is .Some(n) && n != Val.Undefined { c.inline_limit = found.count("build.assetsInlineLimit", n)? }
@@ -526,7 +546,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
                 // Where the search for dependencies begins. The second is the old name of the first.
                 let options: Val = if v.get("rolldownOptions") is .Some(o) && o != Val.Undefined && o != Val.Null { o.to_owned() } else if v.get("rollupOptions") is .Some(o) { o.to_owned() } else { .Undefined }
                 if options is .Object { .. } {
-                    if options.get("input") is .Some(input) { c.input = found.entries(input.to_owned())? }
+                    if options.get("input") is .Some(input) { build_input = found.entries("build.rolldownOptions.input", input.to_owned())? }
                     // Its folders are not watched.
                     if options.get("output") is .Some(output) && !harmless(output) { fail found.no("`build.rolldownOptions.output`") }
                 } else if options != Val.Undefined && options != Val.Null { fail found.no("`build.rolldownOptions`") }
@@ -536,15 +556,22 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
             _ => fail found.no("`$key`")
         }
     }
+    let input_name = if top_input.is_some() { "input" } else { "build.rolldownOptions.input" }
+    c.input = move top_input ?? move build_input
+    if !c.react.is_empty() {
+        for dep in ["react", "react-dom", "react/jsx-dev-runtime", "react/jsx-runtime"] { c.optimize_include.push(dep.clone()) }
+    }
     // The size of its own limit is in `build` too.
-    c.base = read_base(cli.base ?? base)?
+    let (raw_base, full_base) = read_base(cli.base ?? base)?
+    c.raw_base = move raw_base
+    c.base = move full_base
     c.root = std.sys.Fs.resolve(root) catch { _ => fail Decline { why: "the folder `$root`" } }
     if !is_dir(c.root) { fail Decline { why: "the folder `$root` is not there" } }
     // Vite says something about a path with these.
     if c.root.contains("#") || c.root.contains("?") || c.root.contains("%") || c.root.contains("\\") { fail Decline { why: "the folder of the project has `#`, `?`, `%` or `\\` in its name" } }
     for i in 0..c.input.len() {
         let path = resolve_path(c.root, c.input[i])
-        if !is_file(path) { fail found.no("`build.rolldownOptions.input`") }
+        if !is_file(path) { fail found.no("`$input_name`") }
         c.input[i] = path
     }
     c.workspace = workspace_root(c.root)
@@ -566,7 +593,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     let user = load_env(resolve_path(c.root, env_dir), c.mode, prefixes)?
     c.env_prefixes = prefixes.clone()
     for i in 0..user.names.len() { c.env.set(user.names[i], text.quote(user.values[i])) }
-    c.env.set("BASE_URL", text.quote(c.base))
+    c.env.set("BASE_URL", text.quote(c.raw_base))
     c.env.set("MODE", text.quote(c.mode))
     c.env.set("DEV", "true")
     c.env.set("PROD", "false")
@@ -709,6 +736,35 @@ priv fn File.alias(f: File, find: str, given: Val, mut c: Config) fails { Declin
     // `normalizeSingleAlias`
     if find.ends_with("/") && to.ends_with("/") { c.aliases.push(Alias { find: find[0..find.len() - 1].clone(), to: to[0..to.len() - 1].clone() }); return }
     c.aliases.push(Alias { find: find.clone(), to })
+}
+
+priv fn File.optimize_deps(f: File, given: Val, mut c: Config) fails { Decline } {
+    let .Object { keys, values } = given else { fail f.no("`optimizeDeps`") }
+    for i in 0..keys.len() {
+        let key: view str = keys[i]
+        let v = values[i].clone()
+        if v == Val.Undefined { continue }
+        match key {
+            "include" => {
+                let .List(list) = v else { fail f.no("`optimizeDeps.include`") }
+                for one in list {
+                    let item = f.text("optimizeDeps.include", one)?
+                    // Nested syntax `pkg > nested` is resolved differently by Vite's optimizer.
+                    if item.is_empty() || item.contains(">") { fail f.no("`optimizeDeps.include`") }
+                    c.optimize_include.push(move item)
+                }
+            }
+            "exclude" => {
+                let .List(list) = v else { fail f.no("`optimizeDeps.exclude`") }
+                for one in list {
+                    let item = f.text("optimizeDeps.exclude", one)?
+                    if item.is_empty() || item.contains(">") { fail f.no("`optimizeDeps.exclude`") }
+                    c.optimize_exclude.push(move item)
+                }
+            }
+            _ => fail f.no("`optimizeDeps.$key`")
+        }
+    }
 }
 
 priv fn File.server(f: File, given: Val, cli: Cli, mut c: Config) fails { Decline } {

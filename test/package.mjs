@@ -95,7 +95,7 @@ export function checkoutWithOurs(checkout, withNative = false) {
   fs.rmSync(path.join(vite, "node_modules/.vite"), { recursive: true, force: true });
   execFileSync("tar", ["-xzf", tarball, "-C", vite, "--strip-components", "1"]);
   assertOurs(vite);
-  return dir;
+  return fs.realpathSync(dir);
 }
 
 export function assertOurs(dir) {

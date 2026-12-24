@@ -75,6 +75,13 @@ priv fn millis(ns: i64) -> str {
     std.json.encode<f64>(whole.to_f64() + rest.to_f64() / 1000000.0)
 }
 
+priv fn unique_sorted(list: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in list { if !out.contains(item) { out.push(item.clone()) } }
+    out.sort()
+    out
+}
+
 /// `getConfigHash`: the options that have to do with it, as Vite's `JSON.stringify` writes them.
 priv fn config_hash(c: conf.Config) -> str {
     let react = !c.react.is_empty()
@@ -91,11 +98,11 @@ priv fn config_hash(c: conf.Config) -> str {
     if react { plugins.push("vite:react:config-post") }
     for p in ["vite:client-inject", "vite:css-analysis", "vite:import-analysis"] { plugins.push(p.clone()) }
     let assets = "assetsInclude(file) {\n\t\t\treturn DEFAULT_ASSETS_RE.test(file) || assetsFilter(file);\n\t\t}"
-    text.hash("{\"define\":${text.quote(c.node_env)},\"root\":${text.quote(c.root)},\"resolve\":{\"externalConditions\":[\"node\",\"module-sync\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"dedupe\":[],\"noExternal\":[],\"external\":[],\"preserveSymlinks\":false,\"tsconfigPaths\":false,\"alias\":[${text.of(move aliases)}],\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"builtins\":[]},\"assetsInclude\":${text.quote(assets)},\"plugins\":${std.json.encode<Vec<str>>(plugins)},\"optimizeDeps\":{\"include\":${std.json.encode<Vec<str>>(included(c))},\"exclude\":[],\"rolldownOptions\":{${if react { "\"transform\":{\"jsx\":{\"runtime\":\"automatic\"}}," } else { "" }}\"resolve\":{\"symlinks\":true},\"output\":{\"topLevelVar\":true}}},\"optimizeDepsPluginNames\":[]}")
+    text.hash("{\"define\":${text.quote(c.node_env)},\"root\":${text.quote(c.root)},\"resolve\":{\"externalConditions\":[\"node\",\"module-sync\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"dedupe\":[],\"noExternal\":[],\"external\":[],\"preserveSymlinks\":false,\"tsconfigPaths\":false,\"alias\":[${text.of(move aliases)}],\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"builtins\":[]},\"assetsInclude\":${text.quote(assets)},\"plugins\":${std.json.encode<Vec<str>>(plugins)},\"optimizeDeps\":{\"include\":${std.json.encode<Vec<str>>(unique_sorted(included(c)))},\"exclude\":${std.json.encode<Vec<str>>(unique_sorted(c.optimize_exclude))},\"rolldownOptions\":{${if react { "\"transform\":{\"jsx\":{\"runtime\":\"automatic\"}}," } else { "" }}\"resolve\":{\"symlinks\":true},\"output\":{\"topLevelVar\":true}}},\"optimizeDepsPluginNames\":[]}")
 }
 
 /// `optimizeDeps.include`
-pub fn included(c: conf.Config) -> Vec<str> { if c.react.is_empty() { [] } else { ["react", "react-dom", "react/jsx-dev-runtime", "react/jsx-runtime"] } }
+pub fn included(c: conf.Config) -> Vec<str> { c.optimize_include.clone() }
 
 /// A book with nothing in it but its hashes: `initDepsOptimizerMetadata`
 pub fn empty_book(c: conf.Config, agent: str, stamp: str) -> Book needs { std.sys.Fs } {
