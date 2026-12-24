@@ -64,9 +64,9 @@ pub fn compile(site: state.Site, id: str, source: str, mut files: Vec<graph.Stam
 }
 
 /// The module that puts a stylesheet into the page.
-pub fn module_of(id: str, content: str, exports: Vec<Export> = [], is_module: bool = false) -> str {
+pub fn module_of(id: str, content: str, exports: Vec<Export> = [], is_module: bool = false, client_url: str = "/@vite/client") -> str {
     let body = if is_module { exports_to_esm(exports) } else { "import.meta.hot.accept()" }
-    "import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\"\nconst __vite__id = ${text.quote(id)}\nconst __vite__css = ${text.quote(content)}\n__vite__updateStyle(__vite__id, __vite__css)\n$body\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
+    "import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from ${text.quote(client_url)}\nconst __vite__id = ${text.quote(id)}\nconst __vite__css = ${text.quote(content)}\n__vite__updateStyle(__vite__id, __vite__css)\n$body\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
 }
 
 /// Vite's `dataToEsm(modules, { namedExports: true, preferConst: true })` for CSS module exports.

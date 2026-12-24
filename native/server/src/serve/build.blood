@@ -383,9 +383,10 @@ priv fn style(site: state.Site, id: str, source: str, given_files: Vec<graph.Sta
         let _ = state.State.link(id, dep_urls, [], [], false, js.now())
     } else {
         let is_module = url.is_css_module(id)
-        let script = css.module_of(id, content, compiled.exports, is_module)
+        let client_url = resolve.browser_url(site.config, "/@vite/client")
+        let script = css.module_of(id, content, compiled.exports, is_module, client_url)
         let own = state.State.url_of(id) ?? id.clone()
-        code = "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(${text.quote(own)});$script"
+        code = "import { createHotContext as __vite__createHotContext } from ${text.quote(client_url)};import.meta.hot = __vite__createHotContext(${text.quote(own)});$script"
         let _ = state.State.link(id, dep_urls, [], [], !is_module, js.now())
     }
     Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: .Empty, is_css: false, files: files.clone(), links: [] }, warm: [] }
