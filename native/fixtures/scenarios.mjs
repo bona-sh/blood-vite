@@ -450,6 +450,38 @@ export const scenarios = {
     },
   },
 
+  // The options here are ones that the native server has, so that it is the one that starts again.
+  "native configuration changes": {
+    app: "react-ts",
+    async run(t) {
+      await t.page("load", "/");
+      const back = async (what) => {
+        await t.waitForServer();
+        await t.get(`the page after ${what}`, "/", DOCUMENT);
+        await t.get(`the component after ${what}`, "/src/App.tsx", SCRIPT);
+      };
+      await t.change("new .env", write(".env", "VITE_TITLE=one\n"));
+      await back("the new .env");
+      await t.change("vite.config.ts edit", t.edit("vite.config.ts", (s) => s.replace("plugins:", "define: { __WHO__: '1' },\n  plugins:")));
+      await back("the new option");
+      await t.change("vite.config.ts with an error", t.edit("vite.config.ts", (s) => s.replace("{ __WHO__: '1' },", "{ __WHO__: '1' ,")));
+      await back("a failed restart");
+      await t.change("component edit after a failed restart", t.edit("src/App.tsx", (s) => s.replace("Explore Vite", "Explore the edit")));
+      await t.change("vite.config.ts is fixed", t.edit("vite.config.ts", (s) => s.replace("{ __WHO__: '1' ,", "{ __WHO__: '2' },")));
+      await back("the fix");
+      await t.page("load after the fix", "/");
+      await t.change("component edit", t.edit("src/App.tsx", (s) => s.replace("Explore the edit", "Explore it")));
+      await t.change("package.json edit", t.edit("package.json", (s) => s.replace('"0.0.0"', '"0.0.1"')));
+      await t.change("tsconfig.app.json edit", t.edit("tsconfig.app.json", (s) => s.replace('"react-jsx"', '"react-jsxdev"')));
+      await t.change("tsconfig.json edit", t.edit("tsconfig.json", (s) => `${s}\n`));
+      await t.change("package-lock.json edit", t.edit("package-lock.json", (s) => `${s}\n`));
+      await t.change("edit in node_modules", t.edit("node_modules/react/index.js", (s) => `${s}\n`));
+      await t.change("new file in node_modules/.vite", write("node_modules/.vite/x.txt", "x"));
+      await t.change(".env deleted", remove(".env"));
+      await back("the end of .env");
+    },
+  },
+
   "react-ts in a browser": {
     app: "react-ts",
     async run(t) {

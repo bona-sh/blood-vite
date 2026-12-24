@@ -240,7 +240,7 @@ pub fn bundle(c: conf.Config, t: tools.Transformer, known: Vec<Dep>, hashes: Boo
         for p in list { if !said.is_empty() { said.push("\n") }; said.push(p.message) }
         fail Refused { why: if said.is_empty() { problems } else { said } }
     } }
-    let files: Vec<tools.BundleFile> = std.json.decode<Vec<tools.BundleFile>>(made.files) catch { std.json.Bad { .. } => { drop(dir); fail Refused { why: "rolldown's answer" } } }
+    let files: Vec<tools.BundleFile> = std.json.decode<Vec<tools.BundleFile>>(made.files) catch { std.json.Bad { .. } => { drop(dir); fail Refused { why: "rolldown gave an answer that cannot be read" } } }
     for f in files {
         if f.r#type != "chunk" { continue }
         let file = "$final_dir/${f.fileName}"
@@ -251,7 +251,7 @@ pub fn bundle(c: conf.Config, t: tools.Transformer, known: Vec<Dep>, hashes: Boo
                 for one in f.imports ?? [] { if imports.len() > 0 { imports.push_byte(',') }; text.push_quoted(mut imports, one) }
                 book.optimized.push(Dep {
                     id: known[i].id.clone(), file: known[i].file.clone(), src: known[i].src.clone(), version: book.version.clone()
-                    hash: text.hash("${book.hash}${known[i].file}[${text.of(move imports)}]"), interop: .Some(needs_interop(exports[i], f.exports.clone()))
+                    hash: text.hash("${book.hash}${known[i].file}[${text.of(move imports)}]"), interop: .Some(needs_interop(exports[i], f.exports))
                 })
             }
         } else {

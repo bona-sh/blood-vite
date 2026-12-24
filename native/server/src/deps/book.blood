@@ -91,7 +91,7 @@ pub fn Book.known(b: Book) -> Vec<Dep> {
     let out: Vec<Dep> = []
     for d in b.optimized { out.push(d.clone()) }
     for d in b.discovered { if of_id(out, d.id) is .Some(i) { out[i] = d.clone() } else { out.push(d.clone()) } }
-    for i in 0..out.len() { out[i].batch = 0 }
+    for d in mut out { d.batch = 0 }
     out
 }
 
@@ -136,7 +136,7 @@ pub fn Book.follow(b: Book, move next: Book, keep: bool) -> Book {
     for d in b.discovered { if of_id(out.optimized, d.id).is_none() { out.discovered.push(d.clone()) } }
     if keep {
         out.version = b.version.clone()
-        for i in 0..out.chunks.len() { out.chunks[i].version = b.version.clone() }
+        for f in mut out.chunks { f.version = b.version.clone() }
         for i in 0..out.optimized.len() {
             let id = out.optimized[i].id.clone()
             if of_id(b.optimized, id) is .Some(k) { out.optimized[i].version = b.optimized[k].version.clone() }

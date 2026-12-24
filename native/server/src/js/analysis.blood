@@ -196,7 +196,7 @@ priv fn is_quoted(s: str) -> bool {
     false
 }
 
-priv fn interop(site: state.Site, id: str, source: str, records: tools.Records, i: tools.Import, index: u64, to: str) -> Interop needs { std.sys.Fs, std.sys.Stdio } {
+priv fn interop(site: state.Site, id: str, source: str, records: tools.Records, i: tools.Import, index: u64, to: str) -> Interop needs { std.sys.Fs } {
     let statement: str = source[i.statement_start.to_u64()..i.statement_end.to_u64()].clone()
     let lines = breaks(statement)
     let quoted = text.quote(to)

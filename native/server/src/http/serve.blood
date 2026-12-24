@@ -108,8 +108,9 @@ priv const CALM: u64 = 50000000
 pub const MAX_CONNS: u64 = 200
 
 /// Serves until a signal or a `Stop`. The listeners stay open, every connection is closed. A page that
-/// was just sent gets the time to open its WebSocket before a `Stop`: when that closes, the page knows
-/// that it has to load itself again.
+/// was just sent gets the time to open its WebSocket before a `Stop` with a reason, which is for good:
+/// when that closes, the page knows that it has to load itself again. A server that starts again does not
+/// wait, as Vite does not: until then it would answer with the old options.
 pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signals: std.sys.SignalWatcher) -> End needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
     for i in 0..listeners.len() {
         std.sys.Poll.register(mut poller, listeners[i], std.sys.Token { raw: LISTENERS + i }, std.sys.Interest.of(.Readable))?
@@ -158,7 +159,7 @@ pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signa
         if stop is .Some(_) { break stop }
         if why is .Some(said) {
             let time = std.sys.Clock.now()
-            if l.pages == 0 { stop_at = std.num.min(stop_at, time + CALM) }
+            if l.pages == 0 || said.is_empty() { stop_at = std.num.min(stop_at, time + CALM) }
             if time >= stop_at { break Option.Some(End.Stopped(said.clone())) }
         }
         if accept { for i in 0..listeners.len() { l.accept(mut poller, listeners, i) } }
