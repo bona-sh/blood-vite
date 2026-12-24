@@ -1,0 +1,77 @@
+/// Giving the project to the Node engine: Vite's own source, in the same process and on the same port.
+namespace server
+
+priv shareable extern service Exec {
+    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 = "execv"
+}
+
+/// Becomes another program, with the same process id. Comes back only when that did not work.
+priv fn become(path: str, args: Vec<str>) needs { Exec } {
+    // The arguments one after another, each with its NUL, and then their addresses.
+    provide { std.mem.Arena } {
+        let argv: Vec<u64> = []
+        let texts: Vec<std.ffi.CStr> = []
+        for a in args {
+            let .Ok(c) = try std.ffi.CStr.from_str(a) else { return }
+            texts.push(c)
+        }
+        for t in texts { argv.push(t.as_ptr()) }
+        argv.push(0)
+        let .Ok(p) = try std.ffi.CStr.from_str(path) else { return }
+        let _ = Exec.execv(p, argv.view_of())
+    }
+}
+
+/// The command line of the Node engine: beside this program, or the one that the project has.
+priv fn find_engine(root: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var("BLOOD_VITE_PACKAGE") is .Some(dir) && !dir.is_empty() && conf.is_file("$dir/bin/vite.js") { return .Some("$dir/bin/vite.js") }
+    if (try std.sys.Process.self_path()).ok() is .Some(exe) {
+        if (try std.sys.Fs.resolve(exe)).ok() is .Some(real) {
+            let path = "${url.dir(url.dir(real))}/bin/vite.js"
+            if conf.is_file(path) { return .Some(path) }
+        }
+    }
+    let dir = root.clone()
+    loop {
+        for name in ["blood-vite", "vite"] {
+            let path = "$dir/node_modules/$name/bin/vite.js"
+            if conf.is_file(path) { return .Some(path) }
+        }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+/// One line of JSON for each decision, for tests: `BLOOD_VITE_ENGINE_LOG`
+priv fn note(line: str) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(path) = std.sys.Env.var("BLOOD_VITE_ENGINE_LOG") else { return }
+    let _ = try {
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str("$line\n"))?
+    }
+}
+
+/// Becomes the Node engine. `why` is empty when there is nothing to say about it. Everything that was
+/// open has to be closed before. Gives back the exit status when it cannot be done.
+priv fn hand_over(args: Vec<str>, root: str, why: str, port: Option<u16>) -> u8 needs { Exec, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if !why.is_empty() {
+        if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("native") {
+            std.sys.Stdio.eprintln("[blood-vite] The native engine does not have $why, and BLOOD_VITE_ENGINE=native does not allow Node.")
+            return 1
+        }
+        std.sys.Stdio.eprintln("[blood-vite] Node takes over: the native engine does not have $why.")
+        note("{\"event\":\"fallback\",\"reason\":${text.quote(why)},\"pid\":${std.sys.Process.pid()}}")
+    }
+    let .Some(cli) = find_engine(root) else {
+        std.sys.Stdio.eprintln("[blood-vite] The Node engine is not there. Install blood-vite or vite in the project.")
+        return 1
+    }
+    // `env` finds Node, and tells the engine that this was decided.
+    let all: Vec<str> = ["env", "BLOOD_VITE_ENGINE=node", "node", cli]
+    for a in args { all.push(a.clone()) }
+    if port is .Some(p) { for a in ["--port", "$p", "--strictPort"] { all.push(a.clone()) } }
+    become("/usr/bin/env", all)
+    std.sys.Stdio.eprintln("[blood-vite] Node could not be started.")
+    1
+}

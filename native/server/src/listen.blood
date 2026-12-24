@@ -1,0 +1,179 @@
+/// Getting a port, and what the addresses are called.
+namespace server
+
+/// Vite's words for why it does not listen.
+pub struct NoPort { message: str }
+
+pub struct Listening {
+    raws: Vec<i32>
+    port: u16
+    /// `resolveHostname().name`
+    name: str
+    local: Vec<str>
+    network: Vec<str>
+    /// The interface of each in `network`
+    interfaces: Vec<str>
+}
+
+priv fn is_wildcard(host: str) -> bool { host == "0.0.0.0" || host == "::" || host == "0000:0000:0000:0000:0000:0000:0000:0000" }
+
+priv fn is_loopback(host: str) -> bool { host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0000:0000:0000:0000:0000:0000:0000:0001" }
+
+/// Where to listen. More than one for every address, when the system keeps IPv6 and IPv4 apart.
+priv fn addresses(host: conf.Host) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } fails { NoPort } {
+    let name = match host {
+        .Default | .Off => "localhost"
+        .All => return [std.sys.SocketAddr.unspecified_v6(0), std.sys.SocketAddr.unspecified(0)]
+        .Name(n) => n.clone()
+    }
+    if (try std.sys.SocketAddr.parse_ip(name, 0)).ok() is .Some(a) { return [a] }
+    let found: Vec<str> = std.sys.Dns.resolve(name) catch { _ => fail NoPort { message: "getaddrinfo ENOTFOUND $name" } }
+    // The first that the system gives, as Node does it.
+    for one in found { if (try std.sys.SocketAddr.parse_ip(one, 0)).ok() is .Some(a) { return [a] } }
+    fail NoPort { message: "getaddrinfo ENOTFOUND $name" }
+}
+
+priv enum Bound {
+    Yes { raw: i32, port: u16 }
+    InUse
+    No(str)
+}
+
+priv fn bind(a: std.sys.SocketAddr, port: u16) -> Bound needs { std.sys.Net } {
+    try {
+        let fd = std.sys.Net.listen(a.with_port(port), std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 511 })?
+        errdefer std.sys.Net.close_quiet(move fd)
+        let got = std.sys.Net.local_port(fd)?
+        std.sys.Net.set_nonblocking(fd, true)?
+        Bound.Yes { raw: std.os.into_raw(move fd), port: got }
+    } catch { e => if e.kind is .Other { code } && code == std.os.EADDRINUSE { Bound.InUse } else { Bound.No("$e") } }
+}
+
+priv fn let_go(raw: i32) needs { std.sys.Net } { let _ = try std.sys.Net.close(std.os.from_raw(raw)) }
+
+/// Nobody listens on this port, on any address: `isPortAvailable`
+priv fn is_free(port: u16) -> bool needs { std.sys.Net } {
+    for a in [std.sys.SocketAddr.unspecified(0), std.sys.SocketAddr.unspecified_v6(0)] {
+        match bind(a, port) {
+            .Yes { raw, .. } => let_go(raw)
+            .InUse => return false
+            .No(_) => ()
+        }
+    }
+    true
+}
+
+/// `httpServerStart`
+pub fn listen(c: conf.Config, t: term.Term) -> Listening needs { std.sys.Net, std.sys.Dns, std.sys.Process, std.sys.Stdio } fails { NoPort } {
+    let where = addresses(c.host)?
+    let name = match c.host {
+        .Default | .Off | .All => "localhost"
+        .Name(n) => if is_wildcard(n) { "localhost" } else { n.clone() }
+    }
+    let port = c.port
+    let raws: Vec<i32> = []
+    if port == 0 {
+        // Free on every address, and not only on this one.
+        for _ in 0..3 {
+            if bind(std.sys.SocketAddr.unspecified(0), 0) is .Yes { raw, port: got } { let_go(raw); if is_free(got) { port = got; break } }
+        }
+        if port == 0 { fail NoPort { message: "No available ephemeral port found" } }
+    }
+    let first = port
+    loop {
+        let free = is_free(port)
+        if free || c.strict_port {
+            raws = []
+            for i in 0..where.len() {
+                match bind(where[i], port) {
+                    .Yes { raw, .. } => raws.push(raw)
+                    .InUse => ()
+                    // Without IPv6 there is still IPv4.
+                    .No(why) => if i + 1 == where.len() && raws.is_empty() { fail NoPort { message: move why } }
+                }
+            }
+            if !raws.is_empty() {
+                if !free {
+                    t.warn(t.yellow("Port $port is in use on a wildcard address, but ${if c.host is .All { "localhost" } else if c.host is .Name(n) { n.clone() } else { "localhost" }}:$port is available. There may be another server running on a wildcard IP on port $port."))
+                }
+                break
+            }
+            if c.strict_port || c.port == 0 { fail NoPort { message: "Port $port is already in use" } }
+        }
+        t.info("Port $port is in use, trying another one...")
+        if port == 65535 { fail NoPort { message: "No available ports found between $first and 65535" } }
+        port += 1
+    }
+    let l = Listening { raws, port, name: name.clone(), local: [], network: [], interfaces: [] }
+    let asked = match c.host {
+        .Name(n) => n.clone()
+        .All => "::"
+        _ => "localhost"
+    }
+    if !is_wildcard(asked) {
+        let shown = if name.contains(":") { "[$name]" } else { name.clone() }
+        let whole = "http://$shown:$port${c.base}"
+        if is_loopback(asked) { l.local.push(whole) }
+        else {
+            l.network.push(whole)
+            let known: str = ""
+            for (label, ip) in interfaces() { if ip == asked && known.is_empty() { known = label.clone() } }
+            l.interfaces.push(known)
+        }
+    } else {
+        for (label, ip) in interfaces() {
+            let whole = "http://${if ip == "127.0.0.1" { name.clone() } else { ip.clone() }}:$port${c.base}"
+            if ip == "127.0.0.1" { l.local.push(whole) } else { l.network.push(whole); l.interfaces.push(label.clone()) }
+        }
+    }
+    l
+}
+
+/// The IPv4 addresses of this machine with the interface that has them, as the tools of the system know them.
+priv fn interfaces() -> Vec<(str, str)> needs { std.sys.Process } {
+    let out: Vec<(str, str)> = []
+    let cmd = std.sys.command(if std.os.linux() { "ip" } else { "/sbin/ifconfig" })
+    cmd.args = if std.os.linux() { ["-4", "-o", "addr", "show"] } else { ["-a", "inet"] }
+    cmd.timeout_ns = 2000000000
+    let said = if (try std.sys.run_bytes(cmd, 262144)).ok() is .Some(o) { std.text.from_utf8_lossy(o.stdout.view_of()) } else { "" }
+    let label: str = ""
+    for line in said.split("\n") {
+        if line.is_empty() { continue }
+        if std.os.linux() {
+            // `2: eth0    inet 172.17.0.2/16 ...`
+            let words: Vec<str> = []
+            for w in line.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+            if words.len() > 3 && words[2] == "inet" { out.push((words[1].clone(), words[3][0..text.find(words[3], "/") ?? words[3].len()].clone())) }
+            continue
+        }
+        if line.byte(0) != '\t' { label = line[0..text.find(line, ":") ?? line.len()].clone(); continue }
+        if !line.starts_with("\tinet ") { continue }
+        let rest: str = line[6..].clone()
+        out.push((label.clone(), rest[0..text.find(rest, " ") ?? rest.len()].clone()))
+    }
+    if out.is_empty() { out.push(("lo", "127.0.0.1")) }
+    out
+}
+
+/// `printServerUrls`
+pub fn print_urls(l: Listening, c: conf.Config, t: term.Term) needs { std.sys.Stdio } {
+    let arrow = t.green("➜")
+    for u in l.local { t.info("  $arrow  ${t.bold("Local")}:   ${colored(t, u, l.port)}") }
+    let widest: u64 = 0
+    for u in l.network { widest = std.num.max(widest, u.len()) }
+    for i in 0..l.network.len() {
+        let end: str = ""
+        let label = l.interfaces[i].clone()
+        if !label.is_empty() {
+            if text.len16(label) > 20 { label = "${label[0..label.floor_char_boundary(19)]}…" }
+            for _ in 0..widest - l.network[i].len() + 2 { end.push(" ") }
+            end.push(t.dim(label))
+        }
+        t.info("  $arrow  ${t.bold("Network")}: ${colored(t, l.network[i], l.port)}$end")
+    }
+    if l.network.is_empty() && c.host == conf.Host.Default {
+        t.info("${t.dim("  $arrow  ${t.bold("Network")}: use ")}${t.bold("--host")}${t.dim(" to expose")}")
+    }
+}
+
+priv fn colored(t: term.Term, u: str, port: u16) -> str { t.cyan(url.replace_first(u, ":$port/", ":${t.bold("$port")}/")) }

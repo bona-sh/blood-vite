@@ -1,0 +1,129 @@
+/// The lock file that keeps two dev servers out of one project: `commandLock.ts`. Vite reads what
+/// this writes, and the other way round.
+namespace conf
+
+/// Another server has the project. The message is Vite's.
+pub struct Busy { message: str }
+
+/// When a process started, as Vite writes it, so that a number that is used again is not taken for it.
+priv fn start_time(pid: u64) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    if std.os.linux() {
+        let stat = (try std.sys.Fs.read_text("/proc/$pid/stat")).ok() ?? { return .None }
+        let all = (try std.sys.Fs.read_text("/proc/stat")).ok() ?? { return .None }
+        // The name of the program can have anything in it.
+        let rest = text.trim(stat[(text.rfind(stat, ")") ?? 0) + 1..].clone()).to_owned()
+        let fields = rest.split(" ")
+        if fields.len() < 20 { return .None }
+        for line in all.split("\n") { if line.starts_with("btime ") { return .Some("linux:${line[6..]}:${fields[19]}") } }
+        return .None
+    }
+    let cmd = std.sys.command("/bin/ps")
+    cmd.args = ["-p", "$pid", "-o", "lstart="]
+    cmd.env = .Some(["LC_ALL=C", "TZ=UTC", "PATH=/usr/bin:/bin"])
+    cmd.timeout_ns = 5000000000
+    let out = (try std.sys.run_bytes(cmd, 4096)).ok() ?? { return .None }
+    let said: str = text.trim(std.text.from_utf8_lossy(out.stdout.view_of())).to_owned()
+    let ok = out.status is .Code { code } && code == 0
+    if said.is_empty() || !ok { return .None }
+    .Some("darwin:$said")
+}
+
+pub struct Lock {
+    dir: str
+    /// The file that is there now, or `""`
+    path: str
+    started: Option<str>
+    pid: u64
+}
+
+priv fn push_list(mut out: str, name: str, list: Vec<str>, more: bool) {
+    out.push("    ${text.quote(name)}: [")
+    for i in 0..list.len() { out.push("${if i > 0 { "," } else { "" }}\n      ${text.quote(list[i])}") }
+    out.push("${if list.len() > 0 { "\n    " } else { "" }}]${if more { "," } else { "" }}\n")
+}
+
+/// `JSON.stringify(record, null, 2)`
+priv fn Lock.record(l: Lock, c: Config, urls: Option<(Vec<str>, Vec<str>)>) -> str {
+    let out: str = "{\n  \"command\": \"dev\",\n  \"root\": ${text.quote(c.root)},\n"
+    out.push("  \"configFile\": ${if c.config_file.is_empty() { "null" } else { text.quote(c.config_file) }},\n")
+    out.push("  \"mode\": ${text.quote(c.mode)},\n  \"pid\": ${l.pid},\n")
+    if l.started is .Some(s) { out.push("  \"startTime\": ${text.quote(s)},\n") }
+    if urls is .Some((local, network)) {
+        out.push("  \"urls\": {\n")
+        push_list(mut out, "local", local, true)
+        push_list(mut out, "network", network, false)
+        out.push("  }\n}\n")
+    } else { out.push("  \"urls\": null\n}\n") }
+    out
+}
+
+/// Writes the lock, and takes the one before it away. That it does not work must not stop the server.
+pub fn Lock.publish(mut l: Lock, c: Config, urls: Option<(Vec<str>, Vec<str>)>) needs { std.sys.Fs } {
+    let record = l.record(c, urls)
+    let path = "${l.dir}/${text.hash(record, 16)}.json"
+    if path == l.path { return }
+    let done = try {
+        std.sys.Fs.make_dir_all(l.dir)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(record))?
+    }
+    if done.is_err() { return }
+    l.release()
+    l.path = path
+}
+
+pub fn Lock.release(mut l: Lock) needs { std.sys.Fs } {
+    if !l.path.is_empty() { let _ = try std.sys.Fs.remove(l.path) }
+    l.path = ""
+}
+
+/// The lock of this process, when no other one has the project.
+pub fn take_lock(c: Config) -> Lock needs { std.sys.Fs, std.sys.Process } fails { Busy } {
+    let pid = std.sys.Process.pid().to_u64()
+    let l = Lock { dir: "${c.cache_dir}/lock", path: "", started: start_time(pid), pid }
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(l.dir) catch { std.sys.IoError { .. } => [] }
+    for e in entries {
+        if !e.name.ends_with(".json") { continue }
+        let path = "${l.dir}/${e.name}"
+        let v = read_json(path) ?? { continue }
+        let other = read_u64(v, "pid") ?? { continue }
+        if other == 0 { continue }
+        let started = read_str(v, "startTime")
+        let alive = true
+        let hidden = false
+        if (try std.sys.Process.kill(other, 0)).err() is .Some(why) {
+            if why.code == std.os.ESRCH { alive = false } else { hidden = why.code == std.os.EPERM }
+        }
+        if !alive { let _ = try std.sys.Fs.remove(path); continue }
+        let command = read_str(v, "command") ?? { continue }
+        if command != "dev" || read_str(v, "root") != .Some(c.root.clone()) || read_str(v, "mode") != .Some(c.mode.clone()) { continue }
+        if (read_str(v, "configFile") ?? "") != c.config_file { continue }
+        if other == pid { continue }
+        if started.is_some() || hidden {
+            let now = start_time(other)
+            if (hidden && now.is_none()) || (now.is_some() && now != started) { let _ = try std.sys.Fs.remove(path); continue }
+        }
+        let at = if first_url(v) is .Some(u) { " at $u" } else { "" }
+        fail Busy { message: "Found another Vite dev process for this project$at (PID $other).\nPass --bypass-lock to bypass this check." }
+    }
+    l
+}
+
+priv fn read_str(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(x) = v.get_view(key) else { return .None }
+    x.as_str()
+}
+
+priv fn read_u64(v: std.json.Value, key: str) -> Option<u64> {
+    let .Some(x) = v.get_view(key) else { return .None }
+    x.as_u64()
+}
+
+priv fn first_url(v: std.json.Value) -> Option<str> {
+    let .Some(urls) = v.get_view("urls") else { return .None }
+    for key in ["local", "network"] {
+        let .Some(list) = urls.get_view(key) else { continue }
+        let .Some(one) = list.at_view(0) else { continue }
+        if one.as_str() is .Some(s) { return .Some(s.clone()) }
+    }
+    .None
+}

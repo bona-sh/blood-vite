@@ -1,31 +1,100 @@
+/// The program: options, sockets, threads, and how it ends.
 namespace server
 
-priv shareable extern service Exec {
-    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 = "execv"
-}
-
-/// Becomes another program, with the same process id. Comes back only when that did not work.
-pub fn become(path: str, args: Vec<str>) needs { Exec } {
-    // The arguments one after another, each with its NUL, and then their addresses.
-    provide { std.mem.Arena } {
-        let argv: Vec<u64> = []
-        let texts: Vec<std.ffi.CStr> = []
-        for a in args {
-            let .Ok(c) = try std.ffi.CStr.from_str(a) else { return }
-            texts.push(c)
-        }
-        for t in texts { argv.push(t.as_ptr()) }
-        argv.push(0)
-        let .Ok(p) = try std.ffi.CStr.from_str(path) else { return }
-        let _ = Exec.execv(p, argv.view_of())
-    }
-}
-
 pub fn main() -> u8 {
-    provide { std.sys.Host, tools.Native, Exec } {
-        let t = tools.syntax_tree("a.ts", "export default { a: 1 }") catch { tools.Failed { .. } => "no" }
-        std.sys.Stdio.eprintln(t)
-        become("/bin/echo", ["echo", "hi there", "x"])
-        0
+    provide { std.sys.Host, std.tasks.PoolTasks, tools.Native, Exec } {
+        let begun = std.sys.Clock.now()
+        std.sys.Process.ignore_sigpipe()
+        let args = std.os.args()
+        let cwd = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("The folder it was started in is gone."); return 1 } }
+        if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("node") { return hand_over(args, cwd, "", .None) }
+        let config = try { conf.load(conf.read_cli(args)?, cwd)? } catch {
+            conf.Decline { why, quiet } => return hand_over(args, cwd, if quiet { "" } else { why }, .None)
+        }
+        let end = serve_project(config, cwd, begun)
+        match end {
+            .Exit(code) => code
+            .Node { why, port } => hand_over(args, config.root, why, .Some(port))
+        }
     }
+}
+
+priv enum Ended {
+    Exit(u8)
+    /// Something is not built here.
+    Node { why: str, port: u16 }
+}
+
+/// `logStartupError`
+priv fn not_started(t: term.Term, message: str) -> Ended needs { std.sys.Stdio } {
+    t.error(t.red("error when starting dev server:\nError: $message"))
+    .Exit(1)
+}
+
+/// The names of all files in `public/`, from there.
+priv fn list_public(dir: str, under: str, depth: u64, mut out: Set<str>) needs { std.sys.Fs } {
+    let list: Vec<std.sys.DirEntry> = std.sys.Fs.list("$dir$under") catch { std.sys.IoError { .. } => return }
+    for e in list {
+        let name = "$under/${e.name}"
+        let s = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir$name"))).ok() ?? { continue }
+        // A link to a folder above it has no end.
+        if s.kind == .Dir { if depth < 32 { list_public(dir, name, depth + 1, mut out) } }
+        else { let _ = out.insert(name) }
+    }
+}
+
+priv fn serve_project(c: conf.Config, cwd: str, begun: u64) -> Ended needs { tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } {
+    let t = term.Term.new(c.log_level, c.clear_screen)
+    let lock: Option<conf.Lock> = .None
+    if c.lock { lock = .Some(conf.take_lock(c) catch { conf.Busy { message } => return not_started(t, message) }) }
+    let transformer = tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{\"development\":true}}") catch {
+        tools.Failed { problems, .. } => return not_started(t, problems)
+    }
+    let resolver = tools.Resolver.new(resolve.options(c)) catch { tools.Failed { problems, .. } => return not_started(t, problems) }
+    let publics: Set<str> = Set.new()
+    if !c.public_dir.is_empty() { list_public(c.public_dir, "", 0, mut publics) }
+    // Before there is a thread, so that all of them leave the signals to this.
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => return not_started(t, "$e") }
+    let ended = started(c, cwd, begun, t, mut lock, move transformer, move resolver, move publics, signals)
+    if lock is .Some(l) { let mine = l.clone(); mine.release() }
+    let _ = try std.sys.Signals.close(move signals)
+    ended
+}
+
+priv fn started(c: conf.Config, cwd: str, begun: u64, t: term.Term, mut lock: Option<conf.Lock>, move transformer: tools.Transformer, move resolver: tools.Resolver, move publics: Set<str>, signals: std.sys.SignalWatcher) -> Ended needs { tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } {
+    let l = listen(c, t) catch { NoPort { message } => return not_started(t, message) }
+    defer { for raw in l.raws { let_go(raw) } }
+    if lock is .Some(mine) { let held = mine.clone(); held.publish(c, .Some((l.local.clone(), l.network.clone()))); lock = .Some(held) }
+    let site = state.Site { config: c.clone(), cwd: cwd.clone(), transformer: move transformer, resolver: move resolver, term: t.clone(), port: l.port, host: l.name.clone(), publics: move publics }
+    let ran = try {
+        let poller = std.sys.Poll.open()?
+        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+        note("{\"event\":\"listen\",\"engine\":\"native\",\"pid\":${std.sys.Process.pid()},\"port\":${l.port}}")
+        let mode = if c.cli_mode is .Some(m) && m != "development" { "  ${t.on_green(" ${t.bold(m)} ")}" } else { "" }
+        let ms = (std.sys.Clock.now() - begun + 999999) / 1000000
+        t.info("\n  ${t.green("${t.bold("VITE")} v${conf.VERSION}")}$mode  ${t.dim("ready in ${t.reset(t.bold("$ms"))} ms")}\n")
+        print_urls(l, c, t)
+        provide { state.Live(move waker) } { run(site, mut poller, l.raws, signals)? }
+    }
+    match ran {
+        .Ok(end) => match end {
+            .Signal(s) => Ended.Exit(if s == .Int { 130 } else { 143 })
+            .Stopped(why) => Ended.Node { why, port: l.port }
+        }
+        .Err(e) => { t.error(t.red("$e")); Ended.Exit(1) }
+    }
+}
+
+/// The threads that work and the loop that talks, until it is over.
+priv fn run(site: state.Site, mut poller: std.sys.Poller, listeners: [i32], signals: std.sys.SignalWatcher) -> http.End needs { state.State, http.Desk, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+    let n = std.num.clamp(std.tasks.Tasks.width(), 2, 8)
+    let l = http.Loop.new()
+    let ended = scope {
+        let pool = fork { std.tasks.parallel_for(n) { _ => serve.work(site) } }
+        let r = try l.run(mut poller, listeners, signals)
+        state.State.close()
+        std.tasks.Task.join_ok(move pool)
+        r
+    }
+    ended?
 }
