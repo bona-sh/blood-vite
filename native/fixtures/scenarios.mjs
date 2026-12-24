@@ -10,6 +10,7 @@ async function reload(t, urls) {
   for (const url of urls) {
     const headers = /\.css$/.test(url) ? SCRIPT : /\.svg$|\.png$/.test(url) ? IMAGE : SCRIPT;
     const first = await t.request(url, headers);
+    if (!first.headers.etag) { answers[t.name(url)] = "has no etag"; continue; }
     const again = await t.request(url, { ...headers, "if-none-match": first.headers.etag });
     answers[t.name(url)] = `${again.status}, ${again.body.length ? "with" : "no"} body, headers: ${Object.keys(again.headers).filter((h) => !["date", "connection", "keep-alive"].includes(h)).sort().join(" ")}`;
   }

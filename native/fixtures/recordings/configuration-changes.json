@@ -52,9 +52,9 @@
    "vary": "Origin"
   },
   "body": {
-   "bytes": 42561,
-   "sha1": "Fa92Ks1HBJSI337hX5Rc+QQ9GVc=",
-   "starts": "import \"/node_modules/vite/dist/client/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id "
+   "bytes": 42540,
+   "sha1": "y9RSf9wyULOB2gfrYqseJJvjjyo=",
+   "starts": "import \"/<client>/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id += urlAlphabet[Math.r"
   },
   "map": {
    "version": 3,
@@ -215,8 +215,8 @@
    ]
   }
  },
- "load: /node_modules/vite/dist/client/env.mjs": {
-  "request": "GET /node_modules/vite/dist/client/env.mjs",
+ "load: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
   "status": 200,
   "headers": {
    "cache-control": "no-cache",
@@ -586,9 +586,9 @@
    "vary": "Origin"
   },
   "body": {
-   "bytes": 42585,
-   "sha1": "yeu0oqX0lBhxhx7anc6/ChhnsME=",
-   "starts": "import \"/app/node_modules/vite/dist/client/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0)"
+   "bytes": 42564,
+   "sha1": "cvNqpKAsxlslCoKAxQtpv4CIkA4=",
+   "starts": "import \"/app/<client>/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id += urlAlphabet[Ma"
   },
   "map": {
    "version": 3,
@@ -738,9 +738,9 @@
   "request": "GET /node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>",
   "sameAs": "load: /node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>"
  },
- "load after the fix: /node_modules/vite/dist/client/env.mjs": {
-  "request": "GET /node_modules/vite/dist/client/env.mjs",
-  "sameAs": "load: /node_modules/vite/dist/client/env.mjs"
+ "load after the fix: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
+  "sameAs": "load: /<client>/env.mjs"
  },
  "load after the fix: /src/App.tsx": {
   "request": "GET /src/App.tsx",

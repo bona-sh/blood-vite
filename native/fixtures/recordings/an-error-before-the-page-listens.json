@@ -22,9 +22,9 @@
    "vary": "Origin"
   },
   "body": {
-   "bytes": 42561,
-   "sha1": "XRYV2dLEsU2e84nLyxKdYg5bsvI=",
-   "starts": "import \"/node_modules/vite/dist/client/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id "
+   "bytes": 42540,
+   "sha1": "OmkTrqpMWSIu2N43uImG0Biq3ak=",
+   "starts": "import \"/<client>/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id += urlAlphabet[Math.r"
   },
   "map": {
    "version": 3,
@@ -76,8 +76,8 @@
    ]
   }
  },
- "load: /node_modules/vite/dist/client/env.mjs": {
-  "request": "GET /node_modules/vite/dist/client/env.mjs",
+ "load: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
   "status": 200,
   "headers": {
    "cache-control": "no-cache",

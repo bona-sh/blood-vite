@@ -22,9 +22,9 @@
    "vary": "Origin"
   },
   "body": {
-   "bytes": 42561,
-   "sha1": "XRYV2dLEsU2e84nLyxKdYg5bsvI=",
-   "starts": "import \"/node_modules/vite/dist/client/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id "
+   "bytes": 42540,
+   "sha1": "OmkTrqpMWSIu2N43uImG0Biq3ak=",
+   "starts": "import \"/<client>/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id += urlAlphabet[Math.r"
   },
   "map": {
    "version": 3,
@@ -181,8 +181,8 @@
    "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,OAAO,CAAC,GAAG"
   }
  },
- "first load: /node_modules/vite/dist/client/env.mjs": {
-  "request": "GET /node_modules/vite/dist/client/env.mjs",
+ "first load: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
   "status": 200,
   "headers": {
    "cache-control": "no-cache",
@@ -480,9 +480,9 @@
   },
   "body": "= <root>/src/feat/only-linked.css"
  },
- "another page: /node_modules/vite/dist/client/env.mjs": {
-  "request": "GET /node_modules/vite/dist/client/env.mjs",
-  "sameAs": "first load: /node_modules/vite/dist/client/env.mjs"
+ "another page: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
+  "sameAs": "first load: /<client>/env.mjs"
  },
  "another page, without .html: document": {
   "request": "GET /nested",
@@ -508,9 +508,9 @@
   },
   "body": "= <root>/src/feat/only-linked.css"
  },
- "another page, without .html: /node_modules/vite/dist/client/env.mjs": {
-  "request": "GET /node_modules/vite/dist/client/env.mjs",
-  "sameAs": "first load: /node_modules/vite/dist/client/env.mjs"
+ "another page, without .html: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
+  "sameAs": "first load: /<client>/env.mjs"
  },
  "/src/feat/worker.ts?worker_file&type=module": {
   "request": "GET /src/feat/worker.ts?worker_file&type=module",
@@ -522,7 +522,7 @@
    "etag": "of the code, without its source map",
    "vary": "Origin"
   },
-  "body": "import.meta.env = {\"BASE_URL\": \"/\", \"DEV\": true, \"MODE\": \"development\", \"PROD\": false, \"SSR\": false, \"VITE_EXPANDED\": \"Features!\", \"VITE_ONLY_DEV\": \"1\", \"VITE_TITLE\": \"Features\"};import \"/node_modules/vite/dist/client/env.mjs\"\n;\nimport { greet } from \"/src/feat/lazy.ts\";\nself.onmessage = () => greet(import.meta.env.MODE);\n",
+  "body": "import.meta.env = {\"BASE_URL\": \"/\", \"DEV\": true, \"MODE\": \"development\", \"PROD\": false, \"SSR\": false, \"VITE_EXPANDED\": \"Features!\", \"VITE_ONLY_DEV\": \"1\", \"VITE_TITLE\": \"Features\"};import \"/<client>/env.mjs\"\n;\nimport { greet } from \"/src/feat/lazy.ts\";\nself.onmessage = () => greet(import.meta.env.MODE);\n",
   "map": {
    "version": 3,
    "mappings": ";;AAAA,SAAS,aAAa;AACtB,KAAK,kBAAkB,MAAM,YAAY,IAAI,IAAI",

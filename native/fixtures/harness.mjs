@@ -1,7 +1,9 @@
 // Starts a dev server on a copy of an app, talks to it like a browser does, and turns what it
 // answers into plain data in which everything that differs from run to run has a name:
 //   <root> the project, <port>, <token>, <v> the version of a pre-bundled dependency,
-//   <t1> <t2> ... timestamps in the order they were first seen.
+//   <t1> <t2> ... timestamps in the order they were first seen,
+//   <client> the folder the client is served from: under /node_modules/vite when Vite is in the project,
+//   under /@fs/ when it is somewhere else.
 // Values that follow from others are checked and replaced by what they are: `etag: "of the code"`.
 // Used by contract.mjs.
 import { execFileSync, spawn } from "node:child_process";
@@ -109,12 +111,17 @@ export async function open({ app, overlay, command, prepare, expected, save }) {
   const problems = []; // rules that hold for any correct server
   let token = "";
   let base = "/";
+  let client = "/node_modules/vite/dist/client";
   const learn = (url, res) => {
     const found = res.body.toString("latin1").match(/wsToken = "([\w-]+)"/);
     if (found) [token, base] = [found[1], url.split("@vite/client")[0]];
+    const env = res.body.toString("latin1").match(/^import "([^"]+)\/env\.mjs"/);
+    if (found && env) client = env[1];
   };
 
   const name = (text) => String(text)
+    // Outside the project the client is on the list of what may be served.
+    .replaceAll(`- ${client.replace(/^.*?\/@fs/, "")}<br/>`, "").replaceAll(client, `${base}<client>`)
     .replaceAll(root, "<root>").replaceAll(home, "<home>").replaceAll(`localhost:${port}`, "localhost:<port>")
     .replace(/\b(v=)[\w-]{8}\b/g, "$1<v>")
     .replace(/((?:[?&]|\\u0026)t=|"timestamp":)(1\d{12})\b/g, (_, key, t) => {
@@ -206,7 +213,7 @@ export async function open({ app, overlay, command, prepare, expected, save }) {
   /** One request. */
   const get = async (step, url, headers, options = {}) => {
     const res = await request(url, headers, options);
-    learn(url, res);
+    if (/@vite\/client$/.test(url)) learn(url, res);
     record(step, { request: `${options.method || "GET"} ${name(url)}`, ...describe(res, url, options.method) });
     return res;
   };
@@ -331,7 +338,7 @@ export async function open({ app, overlay, command, prepare, expected, save }) {
     let warmUp = false;
     return lines.filter((l) => {
       if (/^<time>/.test(l)) warmUp = l.includes("Pre-transform error");
-      return l && !warmUp && !/^\s+at /.test(l);
+      return l && !warmUp && !/^\s+at |^\[blood-vite\]/.test(l); // what is ours alone, like why it fell back, has that name in front
     });
   };
 
@@ -380,7 +387,12 @@ export async function open({ app, overlay, command, prepare, expected, save }) {
     const messages = once(hot.messages.slice(hot.taken), (m) => m.replace(/"timestamp":\d+/g, ""), step).map(describeMessage);
     const seen = { messages };
     if (hot.closed) seen.socket = "closed by the server";
-    seen.log = once(log(), (l) => l, step);
+    const heads = new Set();
+    let again = false;
+    seen.log = log().filter((l) => { // the same for the terminal, by what starts with a time and the lines under it
+      if (l.startsWith("<time>")) { again = heads.has(l); heads.add(l); }
+      return !again;
+    });
     record(step, seen);
     if (hot.closed) token = "";
     return hot.messages.slice(hot.taken).map((m) => JSON.parse(m));

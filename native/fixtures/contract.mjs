@@ -2,7 +2,7 @@
 // What a dev server has to answer to be Vite 8.4.5, recorded from Vite itself. native/docs/contract.md
 // explains it; recordings/ holds every answer; this compares any server with them.
 //
-//   node native/fixtures/contract.mjs -- ./blood-vite dev --port {port} --strictPort
+//   node native/fixtures/contract.mjs -- ./blood-vite dev --port '{port}' --strictPort
 //   node native/fixtures/contract.mjs --vite                 real Vite: has to be equal everywhere
 //   node native/fixtures/contract.mjs --record               write the recordings again from real Vite
 //   node native/fixtures/contract.mjs --only "react-ts load,websocket" -- ...
@@ -12,7 +12,7 @@
 //   node native/fixtures/contract.mjs --all -- ...           print all differences, not the first 10 of a scenario
 //   node native/fixtures/contract.mjs --save <dir> ...       keep every body, to compare the long ones by hand
 //
-// The command runs in a fresh copy of the project, `{port}` is replaced in it. What is compared:
+// The command runs in a fresh copy of the project, `{port}` is replaced in it (quoted, zsh reads it as its own). What is compared:
 //   status headers body map messages (WebSocket) log (terminal) other
 // Exits 1 on a difference and 2 when nothing was proven.
 import fs from "node:fs";
@@ -31,6 +31,7 @@ const own = options.vite || options.record;
 if (own ? positionals.length : !positionals.length) stop("give either --vite, --record, or -- and a command");
 if (options.engine && !["native", "fallback"].includes(options.engine)) stop("--engine is native or fallback");
 const command = own ? [process.execPath, "node_modules/vite/bin/vite.js", "--port", "{port}", "--strictPort"] : positionals;
+if (!own && !command.some((a) => a.includes("{port}"))) stop("the command does not say where the port goes: '{port}'");
 // The project is a copy somewhere else, so a path to the server has to be complete.
 if (!own && command[0].includes("/")) command[0] = path.resolve(command[0]);
 const skip = new Set(options.skip?.split(",") ?? []);
@@ -69,7 +70,6 @@ function firstDifference(want, got) {
 }
 function compare(want, got) {
   const found = [];
-  if (!got) return [["other", "this step was not reached"]];
   for (const key of new Set([...Object.keys(want), ...Object.keys(got)])) {
     if (key === "headers") {
       for (const h of new Set([...Object.keys(want.headers ?? {}), ...Object.keys(got.headers ?? {})])) {
@@ -103,7 +103,18 @@ for (const n of names) {
     continue;
   }
   const differences = [];
+  const missed = Object.keys(recording).filter((step) => !steps[step]);
+  if (missed.length) {
+    failed += missed.length;
+    differences.push(`${missed.length} steps were not reached: ${missed.slice(0, 5).join(", ")}${missed.length > 5 ? ", ..." : ""}`);
+  }
+  const more = Object.keys(steps).filter((step) => !recording[step]);
+  if (more.length) {
+    failed += more.length;
+    differences.push(`${more.length} steps Vite has not: ${more.slice(0, 5).join(", ")}${more.length > 5 ? ", ..." : ""}`);
+  }
   for (const [step, want] of Object.entries(recording)) {
+    if (!steps[step]) continue;
     let equal = true;
     for (const [part, text] of compare(want, steps[step])) {
       if (skip.has(part)) continue;

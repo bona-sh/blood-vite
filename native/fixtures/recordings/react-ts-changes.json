@@ -52,9 +52,9 @@
    "vary": "Origin"
   },
   "body": {
-   "bytes": 42561,
-   "sha1": "Fa92Ks1HBJSI337hX5Rc+QQ9GVc=",
-   "starts": "import \"/node_modules/vite/dist/client/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id "
+   "bytes": 42540,
+   "sha1": "y9RSf9wyULOB2gfrYqseJJvjjyo=",
+   "starts": "import \"/<client>/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id += urlAlphabet[Math.r"
   },
   "map": {
    "version": 3,
@@ -215,8 +215,8 @@
    ]
   }
  },
- "load: /node_modules/vite/dist/client/env.mjs": {
-  "request": "GET /node_modules/vite/dist/client/env.mjs",
+ "load: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
   "status": 200,
   "headers": {
    "cache-control": "no-cache",
@@ -682,9 +682,9 @@
   "request": "GET /node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>",
   "sameAs": "load: /node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>"
  },
- "load after the entry edit: /node_modules/vite/dist/client/env.mjs": {
-  "request": "GET /node_modules/vite/dist/client/env.mjs",
-  "sameAs": "load: /node_modules/vite/dist/client/env.mjs"
+ "load after the entry edit: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
+  "sameAs": "load: /<client>/env.mjs"
  },
  "load after the entry edit: /src/App.tsx?t=<t3>": {
   "request": "GET /src/App.tsx?t=<t3>",
@@ -1067,9 +1067,9 @@
   "request": "GET /node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>",
   "sameAs": "load: /node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>"
  },
- "load with the new component: /node_modules/vite/dist/client/env.mjs": {
-  "request": "GET /node_modules/vite/dist/client/env.mjs",
-  "sameAs": "load: /node_modules/vite/dist/client/env.mjs"
+ "load with the new component: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
+  "sameAs": "load: /<client>/env.mjs"
  },
  "load with the new component: /src/App.tsx?t=<t10>": {
   "request": "GET /src/App.tsx?t=<t10>",
@@ -1480,9 +1480,9 @@
    ]
   }
  },
- "load with the new dependency: /node_modules/vite/dist/client/env.mjs": {
-  "request": "GET /node_modules/vite/dist/client/env.mjs",
-  "sameAs": "load: /node_modules/vite/dist/client/env.mjs"
+ "load with the new dependency: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
+  "sameAs": "load: /<client>/env.mjs"
  },
  "load with the new dependency: /src/App.tsx?t=<t14>": {
   "request": "GET /src/App.tsx?t=<t14>",
