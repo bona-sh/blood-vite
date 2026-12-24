@@ -10,7 +10,7 @@ description = "The native tools Vite 8.4.5 uses, behind a C ABI, for the Blood d
 crate-type = ["staticlib"]
 
 # Exact versions: these are the ones in rolldown v1.5.1's Cargo.lock, which is what the npm
-# package rolldown 1.5.1 (the one Vite 8.4.5 installs) is built from. test/versions.mjs checks it.
+# package rolldown 1.5.1 (the one Vite 8.4.5 installs) is built from.
 [dependencies]
 rolldown = { version = "=1.5.1", features = ["experimental"] }
 rolldown_common = { version = "=1.5.1", features = ["deserialize_bundler_options"] }

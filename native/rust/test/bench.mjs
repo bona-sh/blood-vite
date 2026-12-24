@@ -50,7 +50,7 @@ const theirs = {
 };
 
 const ours = execFileSync(bench, ["all", path.join(tmp, "files.txt"), root, String(rounds)]).toString().trim().split("\n").map((l) => JSON.parse(l));
-const us = (ns) => (ns === undefined ? "" : `${(ns / 1000).toFixed(ns < 10000 ? 2 : 1)} us`);
+const us = (ns) => (ns === undefined ? "" : ns < 1 ? "under 1 ns" : `${(ns / 1000).toFixed(ns < 10000 ? 2 : 1)} us`);
 const bytes = ours.pop().ns;
 console.log(`${good.length} files, ${(bytes / 1024 / good.length).toFixed(1)} KB on average; best of ${rounds}; load ${os.loadavg()[0].toFixed(1)}`);
 for (const { name, ns } of ours) console.log(`${name.padEnd(56)}${us(ns).padStart(12)}   ${theirs[name] ? `in Node ${us(theirs[name])}` : ""}`);
