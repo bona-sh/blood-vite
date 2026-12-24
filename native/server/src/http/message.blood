@@ -15,6 +15,8 @@ pub struct Request {
     keep_alive: bool
     /// `Connection: upgrade` with an `Upgrade`
     upgrade: bool
+    /// Request body bytes (for `Content-Length` or decoded `Transfer-Encoding: chunked`).
+    body: Vec<u8> = []
     /// It was put aside until a dependency was bundled.
     waited: bool = false
 }
@@ -210,6 +212,7 @@ priv fn words(status: u64) -> str {
         404 => "Not Found"
         416 => "Range Not Satisfiable"
         500 => "Internal Server Error"
+        502 => "Bad Gateway"
         504 => "Gateway Timeout"
         _ => "Unknown"
     }

@@ -101,7 +101,7 @@ priv fn moving(r: http.Request) -> http.Answer {
 }
 
 /// Does everything that there is to do, until the server ends.
-pub fn work(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn work(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } {
     while state.State.next() is .Some(job) {
         match move job {
             .Http { conn, request } => {
@@ -177,7 +177,7 @@ priv fn strip_base(u: str, raw_base: str, with_slash: str) -> str {
 }
 
 /// The answer to a request, or nothing when it is parked.
-priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answer> needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Unsupported } {
+priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answer> needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { state.Unsupported } {
     let c = site.config
     if r.target.contains("#") { return .Some(http.Answer { status: 400, length: .Chunked }) }
     let vary: Vec<http.Header> = []
@@ -207,6 +207,10 @@ priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answ
     }
     let dest: str = r.value("sec-fetch-dest").to_owned()
     if is_document(dest) { vary.push(http.Header { name: "Vary", value: "Sec-Fetch-Dest" }) }
+    // Middleware #6: `proxyMiddleware` (MUST run AFTER Host check, OJ trap #45)
+    if !c.proxy.is_empty() {
+        if http_proxy(site, r, vary) is .Some(a) { return .Some(a) }
+    }
     // Middleware #7: `baseMiddleware`
     let target = r.target.clone()
     if c.base != "/" {

@@ -156,6 +156,8 @@ pub shareable service State {
     fn nap(ns: u64)
 
     fn answer(conn: u64, move a: http.Answer)
+    /// Switch `conn` into a raw bidirectional TCP tunnel with upstream socket `raw`, writing `initial` to `raw`.
+    fn tunnel(conn: u64, raw: i32, move initial: Vec<u8>)
     /// To every page. With `keep` it waits for the first page when there is none.
     fn say(message: str, keep: bool)
     fn say_to(conn: u64, message: str)
@@ -431,6 +433,12 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         std.sync.Shared.with_mutex(data) { mut d => {
             if a.then == .Socket { d.sockets += 1 }
             d.replies.push(http.Reply { conn, what: .Answer(move a) })
+        } }
+        waker.wake()
+    }
+    fn tunnel(conn: u64, raw: i32, move initial: Vec<u8>) {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            d.replies.push(http.Reply { conn, what: .Tunnel { raw, initial: move initial } })
         } }
         waker.wake()
     }

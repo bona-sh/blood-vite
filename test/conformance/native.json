@@ -336,11 +336,11 @@
  },
  "proxy-bypass/__tests__/proxy-bypass.spec.ts": {
   "side": "fallback",
-  "reason": "`server.proxy` in vite.config.js",
+  "reason": "`server.proxy.bypass` (`bypass`) in vite.config.js:11",
   "counted": 3
  },
  "proxy-hmr/__tests__/proxy-hmr.spec.ts": {
-  "side": "program",
+  "side": "native",
   "counted": 1
  },
  "resolve-tsconfig-paths/__tests__/resolve.spec.ts": {

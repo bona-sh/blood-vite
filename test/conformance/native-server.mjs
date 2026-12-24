@@ -42,7 +42,9 @@ export async function createServer(inline = {}) {
   // The suite's own start has this logger and no file. Anything else is a spec that is a Node program,
   // and so is one that calls the server object, which only a program has.
   const spec = globalThis.__vitest_worker__?.filepath;
-  if (!spec || /\bviteServer\.(?!config\b|resolvedUrls\b|close\b)/.test(fs.readFileSync(spec, "utf8")) || !inline.customLogger || inline.configFile !== false || !inline.root || inline.server?.middlewareMode) {
+  const plainServe = inline.root && inline.configFile === undefined && Object.keys(inline).every((k) => k === "root" || k === "logLevel");
+  const isVitestSetup = inline.customLogger && inline.configFile === false && inline.root;
+  if (!spec || /\bviteServer\.(?!config\b|resolvedUrls\b|close\b)/.test(fs.readFileSync(spec, "utf8")) || (!isVitestSetup && !plainServe) || inline.server?.middlewareMode) {
     note({ event: "side", side: "program" });
     return vite.createServer(inline);
   }
@@ -61,7 +63,7 @@ export async function createServer(inline = {}) {
       args, env: environment(), native: program,
       onOutput(text, stream) {
         // A message has many lines, and each begins with the time.
-        for (const message of text.replace(/\n$/, "").split(/\n(?=\d+:\d\d:\d\d [AP]M \[)/)) logger[stream === "stdout" ? "info" : "error"](message.replace(/^\d+:\d\d:\d\d [AP]M \[\w+\] /, ""));
+        for (const message of text.replace(/\n$/, "").split(/\n(?=\d+:\d\d:\d\d [AP]M \[)/)) logger?.[stream === "stdout" ? "info" : "error"]?.(message.replace(/^\d+:\d\d:\d\d [AP]M \[\w+\] /, ""));
       },
     });
     const { port, config } = started.events().find((e) => e.event === "listen");

@@ -7,6 +7,36 @@ pub const VERSION: str = "8.4.5"
 /// `resolve.alias`: `find` itself, or in front of a `/`.
 pub struct Alias { find: str, to: str }
 
+/// One entry of `server.proxy`.
+pub struct ProxyRule {
+    context: str
+    /// Raw target URL string as written in the config
+    target: str
+    /// `"http"` or `"ws"`
+    scheme: str
+    /// Bare hostname or IP literal (without `[` `]` for IPv6)
+    host: str
+    port: u16
+    /// Path part of target URL (e.g. `""` or `"/prefix"`)
+    base_path: str
+    /// Query part of target URL without `?`, or `""`
+    base_query: str
+    /// `http://host:port` (or `ws://host:port`), omitting default port 80
+    origin: str
+    /// `host:port` (or `host` if default port 80) for `Host` header with `changeOrigin`
+    host_header: str
+    change_origin: bool
+    ws: bool
+    headers: Vars
+    secure: bool
+    prepend_path: bool
+    ignore_path: bool
+    timeout: u64
+    proxy_timeout: u64
+    rewrite_ws_origin: bool
+    xfwd: bool
+}
+
 pub struct Config {
     root: str
     /// With a `/` at both ends
@@ -37,6 +67,8 @@ pub struct Config {
     allowed_hosts: Vec<str>
     /// `server.headers`
     headers: Vars
+    /// `server.proxy`
+    proxy: Vec<ProxyRule>
     overlay: bool
     aliases: Vec<Alias>
     fs_strict: bool
@@ -98,6 +130,17 @@ pub fn Config.to_json(c: Config) -> str {
     }
     out.push("\"alias\":[")
     for i in 0..c.aliases.len() { if i > 0 { out.push(",") }; out.push("[${text.quote(c.aliases[i].find)},${text.quote(c.aliases[i].to)}]") }
+    out.push("],\"proxy\":[")
+    for i in 0..c.proxy.len() {
+        if i > 0 { out.push(",") }
+        let p = c.proxy[i]
+        out.push("{\"context\":${text.quote(p.context)},\"target\":${text.quote(p.target)},\"changeOrigin\":${if p.change_origin { "true" } else { "false" }},\"ws\":${if p.ws { "true" } else { "false" }},\"secure\":${if p.secure { "true" } else { "false" }},\"prependPath\":${if p.prepend_path { "true" } else { "false" }},\"ignorePath\":${if p.ignore_path { "true" } else { "false" }},\"timeout\":${p.timeout},\"proxyTimeout\":${p.proxy_timeout},\"rewriteWsOrigin\":${if p.rewrite_ws_origin { "true" } else { "false" }},\"xfwd\":${if p.xfwd { "true" } else { "false" }},\"headers\":{")
+        for j in 0..p.headers.names.len() {
+            if j > 0 { out.push(",") }
+            out.push("${text.quote(p.headers.names[j])}:${text.quote(p.headers.values[j])}")
+        }
+        out.push("}}")
+    }
     out.push("]}")
     out
 }
@@ -493,7 +536,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     let c = Config {
         root: "", base: "/", raw_base: "/", mode: mode.clone(), node_env: move node_env, config_file: path.clone(), public_dir: "", cache_dir: "", workspace: ""
         env: Vars {}, env_prefixes: [], define: Vars {}, host: cli.host.clone(), port: cli.port ?? 5173, strict_port: cli.strict_port ?? false, cors: cli.cors ?? true, cors_any: cli.cors == .Some(true)
-        all_hosts: false, allowed_hosts: [], headers: Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
+        all_hosts: false, allowed_hosts: [], headers: Vars {}, proxy: [], overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
         package: "", token: "", forward_console: has_agent(), log_level: cli.log_level ?? term.Level.Info, clear_screen: cli.clear_screen ?? true
         lock: !cli.bypass_lock, cli_mode: cli.mode.clone(), sources: [], seen: "", out_dir: "dist"
         react: "", force: cli.force, input: [], optimize_include: [], optimize_exclude: [], product: "VITE", version: VERSION
@@ -793,6 +836,7 @@ priv fn File.server(f: File, given: Val, cli: Cli, mut c: Config) fails { Declin
                 for one in list { c.allowed_hosts.push(f.text("server.allowedHosts", one)?) }
             }
             "headers" => c.headers = f.vars("server.headers", v)?
+            "proxy" => f.proxy(v, mut c)?
             "forwardConsole" => c.forward_console = f.flag("server.forwardConsole", v)?
             "warmup" => ()
             "hmr" => {
@@ -813,6 +857,248 @@ priv fn File.server(f: File, given: Val, cli: Cli, mut c: Config) fails { Declin
                 }
             }
             _ => fail f.no("`server.$key`")
+        }
+    }
+}
+
+priv enum ParsedTarget {
+    Ok { scheme: str, host: str, port: u16, base_path: str, base_query: str, origin: str, host_header: str }
+    Tls
+    Invalid
+}
+
+/// Parses an HTTP/WS proxy target URL (`http://...` or `ws://...`).
+/// Declines `https://` and `wss://` cleanly because no TLS client is wired.
+pub fn parse_proxy_target(raw: str) -> ParsedTarget {
+    let scheme: str = ""
+    let rest_from: u64 = 0
+    let low = text.lower(raw)
+    if low.starts_with("http://") { scheme = "http"; rest_from = 7 }
+    else if low.starts_with("ws://") { scheme = "ws"; rest_from = 5 }
+    else if low.starts_with("https://") || low.starts_with("wss://") { return .Tls }
+    else { return .Invalid }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= ' ' || b >= 127 || b == '#' { return .Invalid }
+    }
+    let rest: view str = raw[rest_from..]
+    if rest.is_empty() { return .Invalid }
+    let auth_end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == '/' || b == '?' { auth_end = i; break }
+    }
+    let authority: view str = rest[0..auth_end]
+    if authority.is_empty() || authority.contains("@") { return .Invalid }
+    let host: str = ""
+    let formatted_host: str = ""
+    let port: u16 = 80
+    if authority.starts_with("[") {
+        let .Some(close) = text.find(authority, "]") else { return .Invalid }
+        let inner: str = authority[1..close].clone()
+        if inner.is_empty() { return .Invalid }
+        if (try std.sys.IpAddr.parse(inner)).is_err() { return .Invalid }
+        host = inner
+        formatted_host = authority[0..close + 1].clone()
+        if close + 1 < authority.len() {
+            if authority.byte(close + 1) != ':' { return .Invalid }
+            let ps: view str = authority[close + 2..]
+            if ps.is_empty() { return .Invalid }
+            for i in 0..ps.len() { if !text.is_digit(ps.byte(i)) { return .Invalid } }
+            let n = (try std.num.parse_u64(ps)).ok() ?? { return .Invalid }
+            if n == 0 || n > 65535 { return .Invalid }
+            port = n.to_u16()
+        }
+    } else {
+        let colon = text.find(authority, ":")
+        let h_end = colon ?? authority.len()
+        let h: str = authority[0..h_end].clone()
+        if h.is_empty() { return .Invalid }
+        host = h.clone()
+        formatted_host = h
+        if colon is .Some(at) {
+            let ps: view str = authority[at + 1..]
+            if ps.is_empty() { return .Invalid }
+            for i in 0..ps.len() { if !text.is_digit(ps.byte(i)) { return .Invalid } }
+            let n = (try std.num.parse_u64(ps)).ok() ?? { return .Invalid }
+            if n == 0 || n > 65535 { return .Invalid }
+            port = n.to_u16()
+        }
+    }
+    let tail: view str = rest[auth_end..]
+    let base_path: str = ""
+    let base_query: str = ""
+    if text.find(tail, "?") is .Some(q) {
+        base_path = tail[0..q].clone()
+        base_query = tail[q + 1..].clone()
+    } else {
+        base_path = tail.to_owned()
+    }
+    let host_header = if port == 80 { formatted_host.clone() } else { "$formatted_host:$port" }
+    let origin = "$scheme://$host_header"
+    .Ok { scheme, host, port, base_path, base_query, origin, host_header }
+}
+
+/// Validates that a `^...` proxy context regex uses only constructs supported by the native Thompson NFA matcher.
+pub fn is_supported_proxy_regex(pattern: str) -> bool {
+    if !pattern.starts_with("^") { return false }
+    let i: u64 = 0
+    let depth: u64 = 0
+    let can_quantify = false
+    while i < pattern.len() {
+        let b = pattern.byte(i)
+        if b == 0 { return false }
+        if b == '\\' {
+            if i + 1 >= pattern.len() { return false }
+            let next = pattern.byte(i + 1)
+            // Decline backreferences and advanced JS escapes so we never silently mis-match.
+            if (next >= '0' && next <= '9') || next == 'b' || next == 'B' || next == 'p' || next == 'P' || next == 'k' || next == 'u' || next == 'x' || next == 'c' {
+                return false
+            }
+            if (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') {
+                if next != 'd' && next != 'D' && next != 'w' && next != 'W' && next != 's' && next != 'S' && next != 't' && next != 'n' && next != 'r' {
+                    return false
+                }
+            }
+            i += 2
+            can_quantify = true
+            continue
+        }
+        if b == '[' {
+            i += 1
+            if i < pattern.len() && pattern.byte(i) == '^' { i += 1 }
+            let empty = true
+            let closed = false
+            while i < pattern.len() {
+                let c = pattern.byte(i)
+                if c == ']' { closed = true; i += 1; break }
+                if c == '\\' {
+                    if i + 1 >= pattern.len() { return false }
+                    let n = pattern.byte(i + 1)
+                    if (n >= '0' && n <= '9') || n == 'p' || n == 'P' || n == 'u' || n == 'x' || n == 'c' { return false }
+                    i += 2
+                } else { i += 1 }
+                empty = false
+            }
+            if !closed || empty { return false }
+            can_quantify = true
+            continue
+        }
+        if b == '(' {
+            depth += 1
+            if i + 1 < pattern.len() && pattern.byte(i + 1) == '?' {
+                if i + 2 >= pattern.len() || pattern.byte(i + 2) != ':' { return false }
+                i += 3
+            } else {
+                i += 1
+            }
+            can_quantify = false
+            continue
+        }
+        if b == ')' {
+            if depth == 0 { return false }
+            depth -= 1
+            i += 1
+            can_quantify = true
+            continue
+        }
+        if b == '|' {
+            i += 1
+            can_quantify = false
+            continue
+        }
+        if b == '^' || b == '$' {
+            i += 1
+            can_quantify = false
+            continue
+        }
+        if b == '*' || b == '+' || b == '?' {
+            if !can_quantify { return false }
+            i += 1
+            // Optional lazy modifier (`*?`, `+?`, `??`)
+            if i < pattern.len() && pattern.byte(i) == '?' { i += 1 }
+            can_quantify = false
+            continue
+        }
+        if b == '{' || b == '}' { return false }
+        i += 1
+        can_quantify = true
+    }
+    depth == 0
+}
+
+priv fn File.no_unknown(f: File, key: str, why: str, at: u64) -> Decline {
+    Decline { why: "`$key` ($why) in ${url.base_name(f.path)}:${text.pos_at(f.source, at).line}" }
+}
+
+priv fn File.proxy(f: File, given: Val, mut c: Config) fails { Decline } {
+    if given == Val.Undefined || given == Val.Null { return }
+    if given is .Unknown { why, at } { fail f.no_unknown("server.proxy", why, at) }
+    let .Object { keys, values } = given else { fail f.no("`server.proxy`") }
+    for i in 0..keys.len() {
+        let ctx = keys[i].clone()
+        let v = values[i].clone()
+        if v == Val.Undefined || v == Val.Null || v == Val.Bool(false) { continue }
+        if ctx.starts_with("^") && !is_supported_proxy_regex(ctx) { fail f.no("`server.proxy` regex `$ctx`") }
+        if v is .Unknown { why, at } { fail f.no_unknown("server.proxy.$ctx", why, at) }
+        if v is .Str(target_str) {
+            let parsed = parse_proxy_target(target_str)
+            match parsed {
+                .Tls => fail f.no("`server.proxy` HTTPS target")
+                .Invalid => fail f.no("`server.proxy` target")
+                .Ok { scheme, host, port, base_path, base_query, origin, host_header } => {
+                    c.proxy.push(ProxyRule {
+                        context: ctx, target: target_str.clone(), scheme: scheme.clone(), host, port, base_path, base_query, origin, host_header
+                        change_origin: true, ws: scheme == "ws", headers: Vars {}, secure: true, prepend_path: true, ignore_path: false
+                        timeout: 0, proxy_timeout: 0, rewrite_ws_origin: false, xfwd: false
+                    })
+                }
+            }
+            continue
+        }
+        let .Object { keys: ok, values: ov } = v else { fail f.no("`server.proxy`") }
+        let target_str: str = ""
+        let change_origin = false
+        let ws = false
+        let headers = Vars {}
+        let secure = true
+        let prepend_path = true
+        let ignore_path = false
+        let timeout: u64 = 0
+        let proxy_timeout: u64 = 0
+        let rewrite_ws_origin = false
+        let xfwd = false
+        for j in 0..ok.len() {
+            let k: view str = ok[j]
+            let val = ov[j].clone()
+            if val == Val.Undefined { continue }
+            if val is .Unknown { why, at } { fail f.no_unknown("server.proxy.$k", why, at) }
+            match k {
+                "target" => target_str = f.text("server.proxy.target", val)?
+                "changeOrigin" => change_origin = f.flag("server.proxy.changeOrigin", val)?
+                "ws" => ws = f.flag("server.proxy.ws", val)?
+                "headers" => headers = f.vars("server.proxy.headers", val)?
+                "secure" => secure = f.flag("server.proxy.secure", val)?
+                "prependPath" => prepend_path = f.flag("server.proxy.prependPath", val)?
+                "ignorePath" => ignore_path = f.flag("server.proxy.ignorePath", val)?
+                "timeout" => timeout = f.count("server.proxy.timeout", val)?
+                "proxyTimeout" => proxy_timeout = f.count("server.proxy.proxyTimeout", val)?
+                "rewriteWsOrigin" => rewrite_ws_origin = f.flag("server.proxy.rewriteWsOrigin", val)?
+                "xfwd" => xfwd = f.flag("server.proxy.xfwd", val)?
+                _ => fail f.no("`server.proxy.$k`")
+            }
+        }
+        if target_str.is_empty() { fail f.no("`server.proxy` without target") }
+        match parse_proxy_target(target_str) {
+            .Tls => fail f.no("`server.proxy` HTTPS target")
+            .Invalid => fail f.no("`server.proxy` target")
+            .Ok { scheme, host, port, base_path, base_query, origin, host_header } => {
+                c.proxy.push(ProxyRule {
+                    context: ctx, target: target_str.clone(), scheme: scheme.clone(), host, port, base_path, base_query, origin, host_header
+                    change_origin, ws: ws || scheme == "ws", headers, secure, prepend_path, ignore_path
+                    timeout, proxy_timeout, rewrite_ws_origin, xfwd
+                })
+            }
         }
     }
 }

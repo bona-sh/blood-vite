@@ -95,6 +95,24 @@ export async function valuesOf(vite, inline = {}) {
     env: sorted(Object.fromEntries(Object.entries(c.env).map(([k, v]) => [k, JSON.stringify(v)]))),
     define: sorted(Object.fromEntries(Object.entries(c.define ?? {}).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v) ?? "undefined"]))),
     headers: c.server.headers ?? {}, alias: c.resolve.alias.filter((a) => typeof a.find === "string").map((a) => [a.find, a.replacement]),
+    proxy: Object.entries(c.server.proxy ?? {}).filter(([, v]) => v).map(([context, v]) => {
+      const o = typeof v === "string" ? { target: v, changeOrigin: true } : v;
+      const target = String(o.target ?? "");
+      return {
+        context,
+        target,
+        changeOrigin: !!o.changeOrigin,
+        ws: !!(o.ws || target.startsWith("ws:") || target.startsWith("wss:")),
+        secure: o.secure !== false,
+        prependPath: o.prependPath !== false,
+        ignorePath: !!o.ignorePath,
+        timeout: o.timeout ?? 0,
+        proxyTimeout: o.proxyTimeout ?? 0,
+        rewriteWsOrigin: !!o.rewriteWsOrigin,
+        xfwd: !!o.xfwd,
+        headers: o.headers ?? {},
+      };
+    }),
   };
 }
 

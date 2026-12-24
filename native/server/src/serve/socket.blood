@@ -23,10 +23,16 @@ priv fn is_key(key: str) -> bool {
     true
 }
 
-priv fn handshake(site: state.Site, conn: u64, r: http.Request) needs { state.State, std.sys.Clock } {
+priv fn handshake(site: state.Site, conn: u64, r: http.Request) needs { state.State, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
     let protocol: str = r.value("sec-websocket-protocol").to_owned()
     let is_ping = protocol == "vite-ping"
-    if (is_ping && state.State.is_leaving()) || (!is_ping && protocol != "vite-hmr") || url.normalize(url.clean(r.target).to_owned()) != site.config.base {
+    let is_vite_ws = (is_ping || protocol == "vite-hmr") && url.normalize(url.clean(r.target).to_owned()) == site.config.base
+    if !is_vite_ws {
+        if !site.config.proxy.is_empty() && ws_proxy(site, conn, r) { return }
+        state.State.answer(conn, http.Answer { status: 0, then: .Silence })
+        return
+    }
+    if is_ping && state.State.is_leaving() {
         state.State.answer(conn, http.Answer { status: 0, then: .Silence })
         return
     }

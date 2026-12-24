@@ -11,6 +11,8 @@ pub enum Ask {
 
 pub enum What {
     Answer(Answer)
+    /// Switch this connection into a bidirectional raw TCP tunnel with `raw`, sending `initial` first.
+    Tunnel { raw: i32, initial: Vec<u8> }
     /// A text over the WebSocket
     Text(str)
     /// The server ends, and why.
@@ -60,8 +62,19 @@ priv struct Conn {
     ended: bool
     socket: bool
     silent: bool
-    /// What is left of a body.
-    skip: u64
+    /// Bidirectional raw TCP tunnel (for proxied WebSockets).
+    tunnel: bool
+    peer_slot: u64
+    peer_id: u64
+    /// Request whose body is still being read.
+    pending: Option<Request>
+    /// What is left of a `Content-Length` body.
+    body_left: u64
+    /// Reading a `Transfer-Encoding: chunked` body.
+    chunked: bool
+    chunk_left: u64
+    chunk_crlf: bool
+    chunk_trailers: bool
     keep_alive: bool
     /// An open file that is being sent, or -1, and what is left of it.
     file: i32
@@ -107,6 +120,9 @@ priv const HEAD_TIME: u64 = 60000000000
 priv const PIECE: u64 = 262144
 /// A connection that has more than this waiting is not read from.
 priv const INPUT: u64 = 262144
+/// Maximum buffered HTTP request body (32 MB).
+priv const MAX_BODY: u64 = 33554432
+priv const TOO_BIG_BODY: str = "HTTP/1.1 413 Content Too Large\r\nConnection: close\r\n\r\n"
 /// How long the end waits for a page to open its WebSocket, and how long for answers on their way.
 priv const PAGE_TIME: u64 = 3000000000
 priv const CALM: u64 = 50000000
@@ -170,6 +186,7 @@ pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signa
                     l.send_text(mut poller, conn, message)
                 } else { l.send_text(mut poller, conn, message) }
                 .Answer(a) => l.answer(mut poller, conn, a)
+                .Tunnel { raw, initial } => l.tunnel(mut poller, conn, raw, move initial)
             }
         }
         if stop is .Some(_) { break stop }
@@ -199,7 +216,7 @@ pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signa
 priv fn Loop.is_awaited(l: Loop, now: u64, stopped: u64) -> bool {
     if l.pages > 0 && now < l.page_at + PAGE_TIME { return true }
     if l.told > 0 && now < l.told_at + TOLD_TIME { return true }
-    if now < stopped + TOLD_TIME { for c in l.conns { if c.open && !c.socket && (c.busy || c.sent < c.output.len()) { return true } } }
+    if now < stopped + TOLD_TIME { for c in l.conns { if c.open && !c.socket && !c.tunnel && (c.busy || c.sent < c.output.len()) { return true } } }
     false
 }
 
@@ -220,7 +237,9 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], w
         let i: u64 = 0
         let conn = Conn {
             raw, id: l.next, open: true, input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new(), sent: 0
-            busy: false, closing: false, ending: false, ended: false, socket: false, silent: false, skip: 0
+            busy: false, closing: false, ending: false, ended: false, socket: false, silent: false
+            tunnel: false, peer_slot: 0, peer_id: 0
+            pending: .None, body_left: 0, chunked: false, chunk_left: 0, chunk_crlf: false, chunk_trailers: false
             keep_alive: true, file: -1, file_at: 0, file_left: 0, head: false, reads: true, writes: false, last: std.sys.Clock.now(), message: [], parts: false
         }
         l.next += 1
@@ -233,10 +252,10 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], w
 }
 
 /// Closes the connection that was quiet for the longest time, to make room for a new one.
-priv fn Loop.drop_idle(mut l: Loop, mut poller: std.sys.Poller) -> bool needs { std.sys.Poll, std.sys.Net, std.sys.Fs } {
+priv fn Loop.drop_idle(mut l: Loop, mut poller: std.sys.Poller) -> bool needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } {
     let found: Option<u64> = .None
     for i in 0..l.conns.len() {
-        if !l.conns[i].open || l.conns[i].socket || l.conns[i].silent || l.conns[i].busy || l.is_sending(i) || l.conns[i].input.len() > 0 { continue }
+        if !l.conns[i].open || l.conns[i].socket || l.conns[i].tunnel || l.conns[i].silent || l.conns[i].busy || l.conns[i].pending.is_some() || l.is_sending(i) || l.conns[i].input.len() > 0 { continue }
         if found is .Some(k) && l.conns[k].last <= l.conns[i].last { continue }
         found = .Some(i)
     }
@@ -277,23 +296,38 @@ priv fn Loop.pause(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32]) ne
 
 priv fn Loop.token(l: Loop, i: u64) -> std.sys.Token { std.sys.Token { raw: FIRST + i + ((l.conns[i].id & 1048575) << 24) } }
 
-priv fn Loop.close(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Fs } {
+priv fn Loop.close(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } {
     let raw = l.conns[i].raw
+    let was_tunnel = l.conns[i].tunnel
+    let peer_slot = l.conns[i].peer_slot
+    let peer_id = l.conns[i].peer_id
     let _ = try std.sys.Poll.deregister(mut poller, raw)
     let _ = try std.sys.Net.close(std.os.from_raw(raw))
     l.close_file(i)
     l.conns[i].open = false
+    l.conns[i].tunnel = false
+    l.conns[i].pending = .None
     l.conns[i].input = std.bytes.Bytes.new()
     l.conns[i].output = std.bytes.Bytes.new()
     l.conns[i].message = []
     l.open -= 1
     if l.conns[i].socket { l.sockets -= 1 }
     l.free.push(i)
+    if was_tunnel && peer_slot < l.conns.len() && l.conns[peer_slot].open && l.conns[peer_slot].id == peer_id {
+        l.conns[peer_slot].closing = true
+        l.flush(mut poller, peer_slot)
+    }
 }
 
 /// Tells the poller what this connection waits for.
-priv fn Loop.watch(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Fs } {
-    let reads = !l.conns[i].ended && l.conns[i].input.len() < INPUT
+priv fn Loop.watch(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let reads = if l.conns[i].tunnel {
+        let p = l.conns[i].peer_slot
+        let alive = p < l.conns.len() && l.conns[p].open && l.conns[p].id == l.conns[i].peer_id
+        !l.conns[i].ended && alive && (l.conns[p].output.len() - l.conns[p].sent < INPUT)
+    } else {
+        !l.conns[i].ended && l.conns[i].input.len() < INPUT
+    }
     let writes = l.is_sending(i)
     if reads == l.conns[i].reads && writes == l.conns[i].writes { return }
     let had = l.conns[i].reads || l.conns[i].writes
@@ -322,24 +356,156 @@ priv fn Loop.readable(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { D
             return
         }
     }
+    if l.conns[i].tunnel {
+        let p = l.conns[i].peer_slot
+        let alive = p < l.conns.len() && l.conns[p].open && l.conns[p].id == l.conns[i].peer_id
+        if alive && l.conns[i].input.len() > 0 {
+            l.conns[p].output.push_bytes(l.conns[i].input.view_of())
+            l.conns[i].input.clear()
+            l.flush(mut poller, p)
+        } else {
+            l.conns[i].input.clear()
+        }
+        if !l.conns[i].open { return }
+        if l.conns[i].ended {
+            if p < l.conns.len() && l.conns[p].open && l.conns[p].id == l.conns[i].peer_id {
+                l.conns[p].closing = true
+                l.flush(mut poller, p)
+            }
+            if l.conns[i].open {
+                if !l.is_sending(i) { l.close(mut poller, i) }
+                else { l.conns[i].closing = true; l.flush(mut poller, i) }
+            }
+            return
+        }
+        l.watch(mut poller, i)
+        return
+    }
     if l.conns[i].ending || l.conns[i].silent { l.conns[i].input.clear() }
     if l.conns[i].ended && (l.conns[i].ending || l.conns[i].silent || l.conns[i].socket) { l.close(mut poller, i); return }
     l.pump(mut poller, i)
 }
 
+@derive(Copy)
+priv enum BodyStep {
+    Done
+    More
+    Bad
+    TooLarge
+}
+
+priv fn parse_hex_size(line: [u8]) -> Option<u64> {
+    let end = line.len()
+    for i in 0..line.len() { if line[i] == ';' { end = i; break } }
+    while end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t') { end -= 1 }
+    if end == 0 || end > 16 { return .None }
+    let val: u64 = 0
+    for i in 0..end {
+        let .Some(d) = std.enc.hex_nibble(line[i]) else { return .None }
+        val = (val << 4) | d.to_u64()
+    }
+    .Some(val)
+}
+
+priv fn find_crlf(data: [u8]) -> Option<u64> {
+    if data.len() < 2 { return .None }
+    for i in 0..data.len() - 1 {
+        if data[i] == '\r' && data[i + 1] == '\n' { return .Some(i) }
+    }
+    .None
+}
+
+/// Pulls bytes from `l.conns[i].input` into `l.conns[i].pending.body`.
+priv fn Loop.collect_body(mut l: Loop, i: u64) -> BodyStep {
+    let .Some(req) = std.mem.replace(mut l.conns[i].pending, Option.None) else { return .Done }
+    let step = BodyStep.More
+    if !l.conns[i].chunked {
+        let n = std.num.min(l.conns[i].body_left, l.conns[i].input.len())
+        if n > 0 {
+            let v = l.conns[i].input.view_of()
+            for k in 0..n { req.body.push(v[k]) }
+            l.conns[i].input.consume(n)
+            l.conns[i].body_left -= n
+        }
+        if l.conns[i].body_left == 0 { step = .Done }
+    } else {
+        loop {
+            if l.conns[i].chunk_trailers {
+                let .Some(pos) = find_crlf(l.conns[i].input.view_of()) else {
+                    if l.conns[i].input.len() > MAX_HEAD { step = .Bad }
+                    break
+                }
+                l.conns[i].input.consume(pos + 2)
+                if pos == 0 { l.conns[i].chunk_trailers = false; step = .Done; break }
+                continue
+            }
+            if l.conns[i].chunk_crlf {
+                if l.conns[i].input.len() < 2 { break }
+                let v = l.conns[i].input.view_of()
+                if v[0] != '\r' || v[1] != '\n' { step = .Bad; break }
+                l.conns[i].input.consume(2)
+                l.conns[i].chunk_crlf = false
+                continue
+            }
+            if l.conns[i].chunk_left > 0 {
+                let n = std.num.min(l.conns[i].chunk_left, l.conns[i].input.len())
+                if n == 0 { break }
+                let v = l.conns[i].input.view_of()
+                for k in 0..n { req.body.push(v[k]) }
+                l.conns[i].input.consume(n)
+                l.conns[i].chunk_left -= n
+                if l.conns[i].chunk_left == 0 { l.conns[i].chunk_crlf = true }
+                continue
+            }
+            let .Some(pos) = find_crlf(l.conns[i].input.view_of()) else {
+                if l.conns[i].input.len() > 1024 { step = .Bad }
+                break
+            }
+            let size = parse_hex_size(l.conns[i].input.view_of()[0..pos])
+            l.conns[i].input.consume(pos + 2)
+            let .Some(sz) = size else { step = .Bad; break }
+            if sz == 0 { l.conns[i].chunk_trailers = true; continue }
+            if sz > MAX_BODY || req.body.len() + sz > MAX_BODY { step = .TooLarge; break }
+            l.conns[i].chunk_left = sz
+        }
+    }
+    l.conns[i].pending = .Some(move req)
+    step
+}
+
 /// Takes what there is to take from the input.
 priv fn Loop.pump(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } {
-    while !l.conns[i].busy && l.conns[i].file_left == 0 && !l.conns[i].closing && !l.conns[i].silent && l.conns[i].input.len() > 0 {
+    while !l.conns[i].busy && l.conns[i].file_left == 0 && !l.conns[i].closing && !l.conns[i].silent && !l.conns[i].tunnel {
         if l.conns[i].socket {
-            if !l.frame(i) { break }
+            if l.conns[i].input.len() == 0 || !l.frame(i) { break }
             continue
         }
-        if l.conns[i].skip > 0 {
-            let n = std.num.min(l.conns[i].skip, l.conns[i].input.len())
-            l.conns[i].input.consume(n)
-            l.conns[i].skip -= n
-            continue
+        if l.conns[i].pending.is_some() {
+            match l.collect_body(i) {
+                .More => break
+                .Bad => {
+                    l.conns[i].pending = .None
+                    l.conns[i].output.push_str(BAD)
+                    l.conns[i].closing = true
+                    break
+                }
+                .TooLarge => {
+                    l.conns[i].pending = .None
+                    l.conns[i].output.push_str(TOO_BIG_BODY)
+                    l.conns[i].closing = true
+                    break
+                }
+                .Done => {
+                    let .Some(req) = std.mem.replace(mut l.conns[i].pending, Option.None) else { break }
+                    l.conns[i].chunked = false
+                    l.conns[i].body_left = 0
+                    l.conns[i].busy = true
+                    Desk.ask(.Request { conn: l.conns[i].id, request: move req })
+                    break
+                }
+            }
         }
+        if l.conns[i].input.len() == 0 { break }
         let parsed = parse(l.conns[i].input.view_of())
         match move parsed {
             .More => break
@@ -350,16 +516,30 @@ priv fn Loop.pump(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { Desk,
             }
             .Got { request, taken, body, chunked } => {
                 l.conns[i].input.consume(taken)
-                l.conns[i].skip = body
-                l.conns[i].keep_alive = request.keep_alive && !chunked
+                l.conns[i].keep_alive = request.keep_alive
                 l.conns[i].head = request.method == "HEAD"
-                l.conns[i].busy = true
-                Desk.ask(.Request { conn: l.conns[i].id, request: move request })
+                if !chunked && body == 0 {
+                    l.conns[i].busy = true
+                    Desk.ask(.Request { conn: l.conns[i].id, request: move request })
+                } else if !chunked && body > MAX_BODY {
+                    l.conns[i].output.push_str(TOO_BIG_BODY)
+                    l.conns[i].closing = true
+                } else {
+                    l.conns[i].pending = .Some(move request)
+                    l.conns[i].body_left = body
+                    l.conns[i].chunked = chunked
+                    l.conns[i].chunk_left = 0
+                    l.conns[i].chunk_crlf = false
+                    l.conns[i].chunk_trailers = false
+                }
             }
         }
     }
-    // The other side is done and there is nothing left to say.
-    if l.conns[i].ended && !l.conns[i].busy && !l.conns[i].closing && l.conns[i].file_left == 0 { l.conns[i].closing = true }
+    // The other side is done and there is nothing left to say (or hung up mid-body).
+    if l.conns[i].ended && !l.conns[i].busy && !l.conns[i].closing && l.conns[i].file_left == 0 {
+        l.conns[i].pending = .None
+        l.conns[i].closing = true
+    }
     l.flush(mut poller, i)
 }
 
@@ -438,6 +618,47 @@ priv fn Loop.flush(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { std.
         l.conns[i].input.clear()
     }
     l.watch(mut poller, i)
+    if l.conns[i].open && l.conns[i].tunnel {
+        let p = l.conns[i].peer_slot
+        if p < l.conns.len() && l.conns[p].open && l.conns[p].id == l.conns[i].peer_id {
+            l.watch(mut poller, p)
+        }
+    }
+}
+
+priv fn Loop.tunnel(mut l: Loop, mut poller: std.sys.Poller, id: u64, upstream_raw: i32, move initial: Vec<u8>) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let .Some(i) = l.find(id) else {
+        let _ = try std.sys.Net.close(std.os.from_raw(upstream_raw))
+        return
+    }
+    let j: u64 = 0
+    let peer = Conn {
+        raw: upstream_raw, id: l.next, open: true, input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new(), sent: 0
+        busy: false, closing: false, ending: false, ended: false, socket: false, silent: false
+        tunnel: true, peer_slot: i, peer_id: l.conns[i].id
+        pending: .None, body_left: 0, chunked: false, chunk_left: 0, chunk_crlf: false, chunk_trailers: false
+        keep_alive: false, file: -1, file_at: 0, file_left: 0, head: false, reads: true, writes: false, last: std.sys.Clock.now(), message: [], parts: false
+    }
+    l.next += 1
+    if (try l.free.pop()).ok() is .Some(slot) { j = slot; l.conns[j] = move peer } else { j = l.conns.len(); l.conns.push(move peer) }
+    l.open += 1
+    l.conns[j].output.push_bytes(initial.view_of())
+    if l.conns[i].input.len() > 0 {
+        l.conns[j].output.push_bytes(l.conns[i].input.view_of())
+        l.conns[i].input.clear()
+    }
+    l.conns[i].busy = false
+    l.conns[i].tunnel = true
+    l.conns[i].peer_slot = j
+    l.conns[i].peer_id = l.conns[j].id
+    l.conns[i].keep_alive = false
+    let token = l.token(j)
+    if (try std.sys.Poll.register(mut poller, upstream_raw, token, std.sys.Interest.of(.Readable))).is_err() {
+        l.close(mut poller, j)
+        return
+    }
+    l.flush(mut poller, j)
+    if l.conns[i].open { l.watch(mut poller, i) }
 }
 
 priv fn Loop.find(l: Loop, id: u64) -> Option<u64> {
@@ -491,11 +712,11 @@ priv fn Loop.send_text(mut l: Loop, mut poller: std.sys.Poller, id: u64, message
 }
 
 /// Ends connections that nobody uses, as Node does after its times.
-priv fn Loop.sweep(mut l: Loop, mut poller: std.sys.Poller, now: u64) needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Fs } {
+priv fn Loop.sweep(mut l: Loop, mut poller: std.sys.Poller, now: u64) needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } {
     for i in 0..l.conns.len() {
-        if !l.conns[i].open || (l.conns[i].socket && !l.conns[i].ending) || l.conns[i].silent || l.conns[i].busy || l.is_sending(i) { continue }
+        if !l.conns[i].open || (l.conns[i].socket && !l.conns[i].ending) || l.conns[i].tunnel || l.conns[i].silent || l.conns[i].busy || l.is_sending(i) { continue }
         let quiet = if now > l.conns[i].last { now - l.conns[i].last } else { 0 }
-        if quiet > (if l.conns[i].input.len() > 0 { HEAD_TIME } else { IDLE }) { l.close(mut poller, i) }
+        if quiet > (if l.conns[i].input.len() > 0 || l.conns[i].pending.is_some() { HEAD_TIME } else { IDLE }) { l.close(mut poller, i) }
     }
     Desk.sockets(l.sockets)
 }

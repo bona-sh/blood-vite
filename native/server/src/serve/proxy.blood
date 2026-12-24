@@ -1,0 +1,720 @@
+/// HTTP and WebSocket reverse proxy (`server.proxy`, middleware #6).
+/// Always runs AFTER Host check (OJ trap #45) and CORS, and only connects to statically configured targets.
+namespace serve
+
+priv const PROXY_MAX_HEAD: u64 = 65536
+priv const PROXY_MAX_BODY: u64 = 67108864
+priv const DEFAULT_PROXY_TIMEOUT_MS: u64 = 30000
+
+// ---------------------------------------------------------------- Thompson NFA regex matcher
+
+priv enum Inst {
+    Match
+    Lit(u8)
+    Any
+    Class { neg: bool, ranges: Vec<(u8, u8)> }
+    Start
+    End
+    Jump(u64)
+    Split(u64, u64)
+}
+
+priv struct RegexParser {
+    pat: str
+    pos: u64
+    insts: Vec<Inst>
+}
+
+priv fn RegexParser.peek(p: RegexParser) -> Option<u8> {
+    if p.pos < p.pat.len() { .Some(p.pat.byte(p.pos)) } else { .None }
+}
+
+priv fn RegexParser.emit(mut p: RegexParser, move inst: Inst) -> u64 {
+    let id = p.insts.len()
+    p.insts.push(move inst)
+    id
+}
+
+priv fn class_for_escape(c: u8) -> Option<(bool, Vec<(u8, u8)>)> {
+    match c {
+        'd' => .Some((false, [('0', '9')]))
+        'D' => .Some((true, [('0', '9')]))
+        'w' => .Some((false, [('0', '9'), ('A', 'Z'), ('a', 'z'), ('_', '_')]))
+        'W' => .Some((true, [('0', '9'), ('A', 'Z'), ('a', 'z'), ('_', '_')]))
+        's' => .Some((false, [(' ', ' '), (9, 13)]))
+        'S' => .Some((true, [(' ', ' '), (9, 13)]))
+        _ => .None
+    }
+}
+
+priv fn unescape_byte(c: u8) -> u8 {
+    match c {
+        't' => '\t'
+        'n' => '\n'
+        'r' => '\r'
+        _ => c
+    }
+}
+
+priv fn RegexParser.parse_class(mut p: RegexParser) -> bool {
+    p.pos += 1 // skip '['
+    let neg = false
+    if p.peek() == .Some('^') { neg = true; p.pos += 1 }
+    let ranges: Vec<(u8, u8)> = []
+    let closed = false
+    while p.pos < p.pat.len() {
+        let c = p.pat.byte(p.pos)
+        if c == ']' { p.pos += 1; closed = true; break }
+        if c == '\\' {
+            if p.pos + 1 >= p.pat.len() { return false }
+            let next = p.pat.byte(p.pos + 1)
+            p.pos += 2
+            if class_for_escape(next) is .Some((n_esc, rs)) && !n_esc {
+                for r in rs { ranges.push(r) }
+            } else {
+                let b = unescape_byte(next)
+                ranges.push((b, b))
+            }
+            continue
+        }
+        p.pos += 1
+        if p.pos + 1 < p.pat.len() && p.pat.byte(p.pos) == '-' && p.pat.byte(p.pos + 1) != ']' {
+            p.pos += 1 // skip '-'
+            let hi = p.pat.byte(p.pos)
+            if hi == '\\' && p.pos + 1 < p.pat.len() {
+                hi = unescape_byte(p.pat.byte(p.pos + 1))
+                p.pos += 2
+            } else {
+                p.pos += 1
+            }
+            if c <= hi { ranges.push((c, hi)) } else { ranges.push((hi, c)) }
+        } else {
+            ranges.push((c, c))
+        }
+    }
+    if !closed || ranges.is_empty() { return false }
+    let _ = p.emit(Inst.Class { neg, ranges })
+    true
+}
+
+priv fn RegexParser.parse_atom(mut p: RegexParser) -> Option<u64> {
+    let .Some(c) = p.peek() else { return .None }
+    if c == ')' || c == '|' { return .None }
+    let start = p.insts.len()
+    if c == '(' {
+        p.pos += 1
+        if p.pos + 1 < p.pat.len() && p.pat.byte(p.pos) == '?' && p.pat.byte(p.pos + 1) == ':' {
+            p.pos += 2
+        }
+        if !p.parse_alt() { return .None }
+        if p.peek() != .Some(')') { return .None }
+        p.pos += 1
+        return .Some(start)
+    }
+    if c == '[' {
+        if !p.parse_class() { return .None }
+        return .Some(start)
+    }
+    if c == '^' { p.pos += 1; let _ = p.emit(Inst.Start); return .Some(start) }
+    if c == '$' { p.pos += 1; let _ = p.emit(Inst.End); return .Some(start) }
+    if c == '.' { p.pos += 1; let _ = p.emit(Inst.Any); return .Some(start) }
+    if c == '\\' {
+        if p.pos + 1 >= p.pat.len() { return .None }
+        let next = p.pat.byte(p.pos + 1)
+        p.pos += 2
+        if class_for_escape(next) is .Some((neg, ranges)) {
+            let _ = p.emit(Inst.Class { neg, ranges })
+        } else {
+            let _ = p.emit(Inst.Lit(unescape_byte(next)))
+        }
+        return .Some(start)
+    }
+    if c == '*' || c == '+' || c == '?' { return .None }
+    p.pos += 1
+    let _ = p.emit(Inst.Lit(c))
+    .Some(start)
+}
+
+/// Inserts `inst` at index `at`, shifting all jump/split targets `>= at` by +1.
+priv fn RegexParser.insert_at(mut p: RegexParser, at: u64, move inst: Inst) {
+    let shifted: Vec<Inst> = Vec.with_capacity(p.insts.len() + 1)
+    let pending: Option<Inst> = .Some(move inst)
+    for i in 0..p.insts.len() {
+        if i == at {
+            if std.mem.replace(mut pending, Option.None) is .Some(x) { shifted.push(move x) }
+        }
+        let cur = p.insts[i].clone()
+        let fixed = match cur {
+            .Jump(t) => Inst.Jump(if t >= at { t + 1 } else { t })
+            .Split(a, b) => Inst.Split(if a >= at { a + 1 } else { a }, if b >= at { b + 1 } else { b })
+            other => other
+        }
+        shifted.push(move fixed)
+    }
+    if pending is .Some(x) { shifted.push(move x) }
+    p.insts = move shifted
+}
+
+priv fn RegexParser.parse_quant(mut p: RegexParser) -> bool {
+    let .Some(start) = p.parse_atom() else { return false }
+    if p.peek() is .Some(q) && (q == '*' || q == '+' || q == '?') {
+        p.pos += 1
+        // Optional lazy modifier (`*?`, `+?`, `??`) does not change boolean matchability.
+        if p.peek() == .Some('?') { p.pos += 1 }
+        if q == '?' {
+            let after = p.insts.len() + 1
+            p.insert_at(start, Inst.Split(start + 1, after))
+        } else if q == '*' {
+            let after = p.insts.len() + 2
+            p.insert_at(start, Inst.Split(start + 1, after))
+            let _ = p.emit(Inst.Jump(start))
+        } else {
+            // `+`
+            let after = p.insts.len() + 1
+            let _ = p.emit(Inst.Split(start, after))
+        }
+    }
+    true
+}
+
+priv fn RegexParser.parse_seq(mut p: RegexParser) -> bool {
+    while p.peek() is .Some(c) && c != ')' && c != '|' {
+        if !p.parse_quant() { return false }
+    }
+    true
+}
+
+priv fn RegexParser.parse_alt(mut p: RegexParser) -> bool {
+    let branch_starts: Vec<u64> = []
+    let branch_ends: Vec<u64> = []
+    let first_start = p.insts.len()
+    if !p.parse_seq() { return false }
+    if p.peek() != .Some('|') { return true }
+    branch_starts.push(first_start)
+    let j0 = p.emit(Inst.Jump(0))
+    branch_ends.push(j0)
+    while p.peek() == .Some('|') {
+        p.pos += 1
+        let s = p.insts.len()
+        branch_starts.push(s)
+        if !p.parse_seq() { return false }
+        let je = p.emit(Inst.Jump(0))
+        branch_ends.push(je)
+    }
+    // Emit split chain at the start of the alternation.
+    let n = branch_starts.len()
+    let splits = n - 1
+    for _ in 0..splits { p.insert_at(first_start, Inst.Jump(0)) }
+    // Patch split chain: first_start + k splits between branch_starts[k] + splits and next split / last branch.
+    for k in 0..splits {
+        let a = branch_starts[k] + splits
+        let b = if k + 1 < splits { first_start + k + 1 } else { branch_starts[k + 1] + splits }
+        p.insts[first_start + k] = Inst.Split(a, b)
+    }
+    let end_addr = p.insts.len()
+    for e in branch_ends {
+        p.insts[e + splits] = Inst.Jump(end_addr)
+    }
+    true
+}
+
+priv fn add_state(insts: [Inst], mut list: Vec<u64>, mut seen: Vec<bool>, pc: u64, pos: u64, len: u64) {
+    let stack: Vec<u64> = [pc]
+    while (try stack.pop()).ok() is .Some(cur) {
+        if cur >= insts.len() || seen[cur] { continue }
+        seen[cur] = true
+        match insts[cur] {
+            .Jump(t) => stack.push(t)
+            .Split(a, b) => { stack.push(b); stack.push(a) }
+            .Start => if pos == 0 { stack.push(cur + 1) }
+            .End => if pos == len { stack.push(cur + 1) }
+            _ => list.push(cur)
+        }
+    }
+}
+
+priv fn byte_in_class(b: u8, neg: bool, ranges: [(u8, u8)]) -> bool {
+    let hit = for (lo, hi) in ranges {
+        if b >= lo && b <= hi { break true }
+    } else { false }
+    if neg { !hit } else { hit }
+}
+
+/// Linear-time Thompson NFA match for JS `new RegExp(pattern).test(input)` where `pattern` starts with `^`.
+pub fn regex_match(pattern: str, input: str) -> bool {
+    let p = RegexParser { pat: pattern.clone(), pos: 0, insts: [] }
+    if !p.parse_alt() || p.pos != p.pat.len() { return false }
+    let _ = p.emit(Inst.Match)
+    let n = p.insts.len()
+    let cur: Vec<u64> = []
+    let seen: Vec<bool> = Vec.with_capacity(n)
+    for _ in 0..n { seen.push(false) }
+    add_state(p.insts.view_of(), mut cur, mut seen, 0, 0, input.len())
+    for pos in 0..=input.len() {
+        for pc in cur {
+            if p.insts[pc] is .Match { return true }
+        }
+        if pos == input.len() { break }
+        let b = input.byte(pos)
+        let next: Vec<u64> = []
+        let next_seen: Vec<bool> = Vec.with_capacity(n)
+        for _ in 0..n { next_seen.push(false) }
+        for pc in cur {
+            let ok = match p.insts[pc] {
+                .Lit(x) => b == x
+                .Any => b != '\n' && b != '\r'
+                .Class { neg, ranges } => byte_in_class(b, neg, ranges.view_of())
+                _ => false
+            }
+            if ok { add_state(p.insts.view_of(), mut next, mut next_seen, pc + 1, pos + 1, input.len()) }
+        }
+        if next.is_empty() { return false }
+        cur = move next
+    }
+    false
+}
+
+// ---------------------------------------------------------------- Rule matching & URL joining
+
+pub fn match_context(context: str, target: str) -> bool {
+    if context.starts_with("^") { regex_match(context, target) }
+    else { target.starts_with(context) }
+}
+
+/// Finds the first matching proxy rule in config insertion order.
+pub fn find_proxy_rule(rules: [conf.ProxyRule], target: str, ws_only: bool) -> Option<conf.ProxyRule> {
+    for rule in rules {
+        if ws_only && !rule.ws { continue }
+        if match_context(rule.context, target) { return .Some(rule.clone()) }
+    }
+    .None
+}
+
+/// Computes the upstream request-target (path + query) according to `ignorePath` and `prependPath`.
+pub fn upstream_target(rule: conf.ProxyRule, req_target: str) -> str {
+    if rule.ignore_path {
+        let path: str = if rule.base_path.is_empty() { "/" } else { rule.base_path.clone() }
+        return if rule.base_query.is_empty() { path } else { "$path?${rule.base_query}" }
+    }
+    let req_path: str = ""
+    let req_query: str = ""
+    if text.find(req_target, "?") is .Some(q) {
+        req_path = req_target[0..q].clone()
+        req_query = req_target[q + 1..].clone()
+    } else {
+        req_path = req_target.clone()
+    }
+    let path: str = if rule.prepend_path && !rule.base_path.is_empty() && rule.base_path != "/" {
+        if rule.base_path.ends_with("/") && req_path.starts_with("/") {
+            "${rule.base_path[0..rule.base_path.len() - 1]}$req_path"
+        } else if !rule.base_path.ends_with("/") && !req_path.starts_with("/") && !req_path.is_empty() {
+            "${rule.base_path}/$req_path"
+        } else {
+            "${rule.base_path}$req_path"
+        }
+    } else if req_path.is_empty() {
+        "/"
+    } else {
+        req_path
+    }
+    if !rule.base_query.is_empty() && !req_query.is_empty() { "$path?${rule.base_query}&$req_query" }
+    else if !rule.base_query.is_empty() { "$path?${rule.base_query}" }
+    else if !req_query.is_empty() { "$path?$req_query" }
+    else { path }
+}
+
+// ---------------------------------------------------------------- Upstream dialing
+
+priv struct ProxyError { message: str }
+
+/// Resolves `host` (IP literal or DNS, trying both IPv6 & IPv4 addresses in OS order) and connects.
+priv fn dial_upstream(host: str, port: u16, timeout_ms: u64) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { ProxyError } {
+    let addrs: Vec<std.sys.SocketAddr> = []
+    if (try std.sys.SocketAddr.parse_ip(host, port)).ok() is .Some(a) {
+        addrs.push(a)
+    } else {
+        let ips = std.sys.Dns.resolve(host) catch { e => fail ProxyError { message: "DNS resolution failed for $host: $e" } }
+        for ip in ips {
+            if (try std.sys.SocketAddr.parse_ip(ip, port)).ok() is .Some(a) { addrs.push(a) }
+        }
+    }
+    if addrs.is_empty() { fail ProxyError { message: "no addresses for $host" } }
+    let ms = if timeout_ms > 0 { timeout_ms } else { DEFAULT_PROXY_TIMEOUT_MS }
+    let ts = std.os.Timespec { sec: (ms / 1000).to_i64(), nsec: ((ms % 1000) * 1000000).to_i64() }
+    let last_err: str = "connect failed"
+    for a in addrs {
+        let got = try std.sys.Net.connect(a, .Some(ts))
+        match move got {
+            .Ok(fd) => return fd
+            .Err(e) => last_err = "$e"
+        }
+    }
+    fail ProxyError { message: "connect to $host:$port failed: $last_err" }
+}
+
+// ---------------------------------------------------------------- Header serialization
+
+priv fn is_hop_by_hop(low_name: str, extra: [str]) -> bool {
+    match low_name {
+        "connection" | "keep-alive" | "proxy-authenticate" | "proxy-authorization" | "te" | "trailer" | "transfer-encoding" | "upgrade" => true
+        _ => {
+            for e in extra { if e == low_name { return true } }
+            false
+        }
+    }
+}
+
+priv fn connection_tokens(headers: [http.Header]) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in headers {
+        if text.lower(h.name) == "connection" {
+            for part in text.lower(h.value).split(",") {
+                let t: str = text.trim(part).to_owned()
+                if !t.is_empty() { out.push(move t) }
+            }
+        }
+    }
+    out
+}
+
+priv fn has_custom_header(vars: conf.Vars, low_name: str) -> bool {
+    for n in vars.names { if text.lower(n) == low_name { return true } }
+    false
+}
+
+priv fn push_header_sanitized(mut out: std.bytes.Bytes, name: str, value: str) {
+    out.push_str(name)
+    out.push_str(": ")
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b != '\r' && b != '\n' { out.push_byte(b) }
+    }
+    out.push_str("\r\n")
+}
+
+priv fn port_of_host(host: str, fallback: u16) -> str {
+    if host.starts_with("[") {
+        if text.find(host, "]:") is .Some(at) && at + 2 < host.len() { return host[at + 2..].clone() }
+        return "$fallback"
+    }
+    if text.rfind(host, ":") is .Some(at) && at + 1 < host.len() { return host[at + 1..].clone() }
+    "$fallback"
+}
+
+/// Builds raw HTTP/1.1 request bytes for upstream (both plain HTTP and WebSocket upgrade).
+pub fn build_proxy_request(rule: conf.ProxyRule, r: http.Request, upstream_path: str, is_ws: bool, server_port: u16) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(512 + r.body.len())
+    out.push_str(r.method)
+    out.push_byte(' ')
+    out.push_str(upstream_path)
+    out.push_str(" HTTP/1.1\r\n")
+    let extra_hop = if is_ws { [] } else { connection_tokens(r.headers.view_of()) }
+    let had_length_or_te = false
+    let had_origin = false
+    let incoming_host: str = r.value("host").to_owned()
+    let xff: str = ""
+    let has_xfp = false
+    let has_xfh = false
+    let has_xfport = false
+    for h in r.headers {
+        let low = text.lower(h.name)
+        if low == "content-length" || low == "transfer-encoding" { had_length_or_te = true; continue }
+        if !is_ws && is_hop_by_hop(low, extra_hop.view_of()) { continue }
+        if has_custom_header(rule.headers, low) { continue }
+        if low == "host" {
+            if rule.change_origin { push_header_sanitized(mut out, "host", rule.host_header) }
+            else { push_header_sanitized(mut out, "host", h.value) }
+            continue
+        }
+        if low == "origin" {
+            had_origin = true
+            if is_ws && rule.rewrite_ws_origin {
+                push_header_sanitized(mut out, "origin", rule.origin)
+                continue
+            }
+        }
+        if low == "x-forwarded-for" { xff = h.value.clone(); if rule.xfwd { continue } }
+        if low == "x-forwarded-proto" { has_xfp = true }
+        if low == "x-forwarded-host" { has_xfh = true }
+        if low == "x-forwarded-port" { has_xfport = true }
+        push_header_sanitized(mut out, h.name, h.value)
+    }
+    if incoming_host.is_empty() && !has_custom_header(rule.headers, "host") {
+        push_header_sanitized(mut out, "host", rule.host_header)
+    }
+    if rule.xfwd {
+        if !has_custom_header(rule.headers, "x-forwarded-for") {
+            push_header_sanitized(mut out, "x-forwarded-for", if xff.is_empty() { "127.0.0.1" } else { "$xff, 127.0.0.1" })
+        }
+        if !has_xfport && !has_custom_header(rule.headers, "x-forwarded-port") {
+            push_header_sanitized(mut out, "x-forwarded-port", port_of_host(incoming_host, server_port))
+        }
+        if !has_xfp && !has_custom_header(rule.headers, "x-forwarded-proto") {
+            push_header_sanitized(mut out, "x-forwarded-proto", if is_ws { "ws" } else { "http" })
+        }
+        if !has_xfh && !incoming_host.is_empty() && !has_custom_header(rule.headers, "x-forwarded-host") {
+            push_header_sanitized(mut out, "x-forwarded-host", incoming_host)
+        }
+    }
+    for i in 0..rule.headers.names.len() {
+        push_header_sanitized(mut out, rule.headers.names[i], rule.headers.values[i])
+    }
+    let _ = had_origin
+    if !is_ws {
+        out.push_str("Connection: close\r\n")
+        if r.body.len() > 0 || had_length_or_te || r.method == "POST" || r.method == "PUT" || r.method == "PATCH" {
+            out.push_str("Content-Length: ")
+            out.push_u64(r.body.len())
+            out.push_str("\r\n")
+        }
+    }
+    out.push_str("\r\n")
+    if !is_ws && r.body.len() > 0 { out.push_bytes(r.body.view_of()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// ---------------------------------------------------------------- Upstream HTTP response parsing
+
+priv struct UpstreamResponse {
+    status: u64
+    reason: str
+    headers: Vec<http.Header>
+    body: Vec<u8>
+}
+
+priv fn find_head_end(data: [u8]) -> Option<u64> {
+    if data.len() < 4 { return .None }
+    for i in 0..data.len() - 3 {
+        if data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n' { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_crlf_bytes(data: [u8]) -> Option<u64> {
+    if data.len() < 2 { return .None }
+    for i in 0..data.len() - 1 {
+        if data[i] == '\r' && data[i + 1] == '\n' { return .Some(i) }
+    }
+    .None
+}
+
+priv fn parse_chunk_hex(line: [u8]) -> Option<u64> {
+    let end = line.len()
+    for i in 0..line.len() { if line[i] == ';' { end = i; break } }
+    while end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t') { end -= 1 }
+    if end == 0 || end > 16 { return .None }
+    let val: u64 = 0
+    for i in 0..end {
+        let .Some(d) = std.enc.hex_nibble(line[i]) else { return .None }
+        val = (val << 4) | d.to_u64()
+    }
+    .Some(val)
+}
+
+priv fn read_more(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> u64 needs { std.sys.Net } fails { ProxyError } {
+    std.sys.Net.recv_upto(fd, mut buf, 65536) catch { e => fail ProxyError { message: "upstream read error: $e" } }
+}
+
+priv fn read_chunked_body(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> Vec<u8> needs { std.sys.Net } fails { ProxyError } {
+    let out: Vec<u8> = []
+    loop {
+        while find_crlf_bytes(buf.view_of()).is_none() {
+            if buf.len() > 1024 { fail ProxyError { message: "upstream chunk header too long" } }
+            if read_more(fd, mut buf)? == 0 { fail ProxyError { message: "unexpected EOF in chunked upstream body" } }
+        }
+        let .Some(pos) = find_crlf_bytes(buf.view_of()) else { fail ProxyError { message: "bad chunked response" } }
+        let .Some(sz) = parse_chunk_hex(buf.view_of()[0..pos]) else { fail ProxyError { message: "invalid upstream chunk size" } }
+        buf.consume(pos + 2)
+        if sz == 0 {
+            // Drain trailing headers until empty line `\r\n`
+            loop {
+                while find_crlf_bytes(buf.view_of()).is_none() {
+                    if buf.len() > PROXY_MAX_HEAD { fail ProxyError { message: "upstream trailers too large" } }
+                    if read_more(fd, mut buf)? == 0 { return out }
+                }
+                let .Some(tpos) = find_crlf_bytes(buf.view_of()) else { return out }
+                buf.consume(tpos + 2)
+                if tpos == 0 { return out }
+            }
+        }
+        if sz > PROXY_MAX_BODY || out.len() + sz > PROXY_MAX_BODY { fail ProxyError { message: "upstream chunked response too large" } }
+        let need = sz
+        while need > 0 {
+            if buf.len() == 0 {
+                if read_more(fd, mut buf)? == 0 { fail ProxyError { message: "truncated upstream chunk" } }
+            }
+            let take = std.num.min(need, buf.len())
+            let v = buf.view_of()
+            for k in 0..take { out.push(v[k]) }
+            buf.consume(take)
+            need -= take
+        }
+        while buf.len() < 2 {
+            if read_more(fd, mut buf)? == 0 { fail ProxyError { message: "missing CRLF after upstream chunk" } }
+        }
+        buf.consume(2)
+    }
+}
+
+priv fn read_upstream_response(fd: std.os.Fd, method: str) -> UpstreamResponse needs { std.sys.Net } fails { ProxyError } {
+    let buf = std.bytes.Bytes.new()
+    let status: u64 = 0
+    let reason: str = ""
+    let headers: Vec<http.Header> = []
+    // Loop to skip any 1xx interim responses (e.g. 100 Continue).
+    loop {
+        while find_head_end(buf.view_of()).is_none() {
+            if buf.len() > PROXY_MAX_HEAD { fail ProxyError { message: "upstream response headers too large" } }
+            if read_more(fd, mut buf)? == 0 { fail ProxyError { message: "upstream closed before sending response headers" } }
+        }
+        let .Some(head_end) = find_head_end(buf.view_of()) else { fail ProxyError { message: "bad upstream headers" } }
+        let head = std.text.from_utf8_lossy(buf.view_of()[0..head_end])
+        buf.consume(head_end + 4)
+        let lines = head.split("\r\n")
+        if lines.is_empty() { fail ProxyError { message: "empty upstream response" } }
+        let first: view str = lines[0]
+        let .Some(sp1) = text.find(first, " ") else { fail ProxyError { message: "malformed upstream status line" } }
+        if !first[0..sp1].starts_with("HTTP/1.") { fail ProxyError { message: "unsupported upstream HTTP version" } }
+        let after_sp1: view str = first[sp1 + 1..]
+        let sp2 = text.find(after_sp1, " ")
+        let code_str: view str = if sp2 is .Some(at) { after_sp1[0..at] } else { after_sp1 }
+        status = std.num.parse_u64(code_str) catch { _ => fail ProxyError { message: "invalid upstream status code" } }
+        reason = if sp2 is .Some(at) { after_sp1[at + 1..].clone() } else { "" }
+        headers = []
+        for l in 1..lines.len() {
+            let line: view str = lines[l]
+            let .Some(colon) = text.find(line, ":") else { continue }
+            if colon == 0 { continue }
+            let from = colon + 1
+            let to = line.len()
+            while from < to && (line.byte(from) == ' ' || line.byte(from) == '\t') { from += 1 }
+            while to > from && (line.byte(to - 1) == ' ' || line.byte(to - 1) == '\t') { to -= 1 }
+            headers.push(http.Header { name: line[0..colon].clone(), value: line[from..to].clone() })
+        }
+        if status >= 100 && status < 200 && status != 101 { continue }
+        break
+    }
+    let no_body = method == "HEAD" || status == 204 || status == 304 || (status >= 100 && status < 200)
+    let body: Vec<u8> = []
+    if !no_body {
+        let chunked = false
+        let content_len: Option<u64> = .None
+        for h in headers {
+            let low = text.lower(h.name)
+            if low == "transfer-encoding" && text.lower(h.value).contains("chunked") { chunked = true }
+            else if low == "content-length" { content_len = (try std.num.parse_u64(h.value)).ok() }
+        }
+        if chunked {
+            body = read_chunked_body(fd, mut buf)?
+        } else if content_len is .Some(expected) {
+            if expected > PROXY_MAX_BODY { fail ProxyError { message: "upstream response body too large" } }
+            let need = expected
+            while need > 0 {
+                if buf.len() == 0 {
+                    if read_more(fd, mut buf)? == 0 { break }
+                }
+                let take = std.num.min(need, buf.len())
+                let v = buf.view_of()
+                for k in 0..take { body.push(v[k]) }
+                buf.consume(take)
+                need -= take
+            }
+        } else {
+            loop {
+                if buf.len() > 0 {
+                    if body.len() + buf.len() > PROXY_MAX_BODY { fail ProxyError { message: "upstream response body too large" } }
+                    let v = buf.view_of()
+                    for k in 0..v.len() { body.push(v[k]) }
+                    buf.clear()
+                }
+                if read_more(fd, mut buf)? == 0 { break }
+            }
+        }
+    }
+    UpstreamResponse { status, reason, headers, body }
+}
+
+priv fn has_header_ci(headers: [http.Header], low_name: str) -> bool {
+    for h in headers { if text.lower(h.name) == low_name { return true } }
+    false
+}
+
+/// Middleware #6: HTTP reverse proxy. Returns `None` if no proxy rule matches `r.target`.
+pub fn http_proxy(site: state.Site, r: http.Request, vary: Vec<http.Header>) -> Option<http.Answer> needs { std.sys.Net, std.sys.Dns, std.sys.Stdio, std.sys.Clock } {
+    let .Some(rule) = find_proxy_rule(site.config.proxy.view_of(), r.target, false) else { return .None }
+    let up_path = upstream_target(rule, r.target)
+    let got = try {
+        let fd = dial_upstream(rule.host, rule.port, rule.proxy_timeout)?
+        defer std.sys.Net.close_quiet(move fd)
+        let req_bytes = build_proxy_request(rule, r, up_path, false, site.port)
+        std.sys.Net.send(fd, req_bytes.view_of()) catch { e => fail ProxyError { message: "upstream write error: $e" } }
+        read_upstream_response(fd, r.method)?
+    }
+    match move got {
+        .Err(ProxyError { message }) => {
+            let t = site.term
+            t.error("${t.stamp(.Error)} ${t.red("http proxy error: ${r.target}")}\n$message")
+            let a = http.Answer { status: 502, headers: vary.clone() }
+            a.with("Content-Type", "text/plain")
+            .Some(move a)
+        }
+        .Ok(resp) => {
+            let extra_hop = connection_tokens(resp.headers.view_of())
+            let is_head = r.method == "HEAD"
+            let out_headers: Vec<http.Header> = []
+            // Keep CORS / Vary headers from middleware #2 unless upstream overrides them.
+            for vh in vary {
+                let low = text.lower(vh.name)
+                if !has_header_ci(resp.headers.view_of(), low) { out_headers.push(vh.clone()) }
+            }
+            let head_has_cl = false
+            for h in resp.headers {
+                let low = text.lower(h.name)
+                if is_hop_by_hop(low, extra_hop.view_of()) || low == "date" { continue }
+                if low == "content-length" {
+                    if is_head { head_has_cl = true; out_headers.push(h.clone()) }
+                    continue
+                }
+                out_headers.push(h.clone())
+            }
+            let length = if is_head && head_has_cl { http.Length.Own } else { http.Length.Added }
+            .Some(http.Answer { status: resp.status, reason: resp.reason, headers: out_headers, body: resp.body, length })
+        }
+    }
+}
+
+/// WebSocket proxy upgrade handler. Returns `true` if a WS-enabled proxy rule matched and handled the upgrade.
+pub fn ws_proxy(site: state.Site, conn: u64, r: http.Request) -> bool needs { state.State, std.sys.Net, std.sys.Dns, std.sys.Stdio, std.sys.Clock } {
+    let .Some(rule) = find_proxy_rule(site.config.proxy.view_of(), r.target, true) else { return false }
+    // OJ trap #45: reject disallowed Host before touching upstream!
+    if !is_host_allowed(site.config, r.header("host")) {
+        let host = text.quote(without_port(r.value("host").to_owned()))
+        let said = "Blocked request. This host ($host) is not allowed.\nTo allow this host, add $host to `server.allowedHosts` in vite.config.js."
+        let a = http.Answer { status: 403, body: std.bytes.of_str(said), then: .Close }
+        a.with("Content-Type", "text/plain")
+        state.State.answer(conn, move a)
+        return true
+    }
+    let up_path = upstream_target(rule, r.target)
+    let dialed = try {
+        let fd = dial_upstream(rule.host, rule.port, rule.proxy_timeout)?
+        errdefer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.set_nonblocking(fd, true) catch { e => fail ProxyError { message: "set_nonblocking failed: $e" } }
+        std.os.into_raw(move fd)
+    }
+    match dialed {
+        .Err(ProxyError { message }) => {
+            let t = site.term
+            t.error("${t.stamp(.Error)} ${t.red("ws proxy error: ${r.target}")}\n$message")
+            let a = http.Answer { status: 502, then: .Close }
+            a.with("Content-Type", "text/plain")
+            state.State.answer(conn, move a)
+            true
+        }
+        .Ok(raw) => {
+            let initial = build_proxy_request(rule, r, up_path, true, site.port)
+            state.State.tunnel(conn, raw, move initial)
+            true
+        }
+    }
+}

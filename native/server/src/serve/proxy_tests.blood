@@ -1,0 +1,390 @@
+/// Unit and end-to-end TCP/WebSocket integration tests for native `server.proxy`.
+namespace serve
+
+test "proxy target URL parser accepts http/ws and declines https/wss/invalid" {
+    assert conf.parse_proxy_target("http://localhost:8080") is .Ok { scheme: "http", host: "localhost", port: 8080, base_path: "", base_query: "", origin: "http://localhost:8080", host_header: "localhost:8080" }
+    assert conf.parse_proxy_target("http://127.0.0.1/api?a=1") is .Ok { scheme: "http", host: "127.0.0.1", port: 80, base_path: "/api", base_query: "a=1", origin: "http://127.0.0.1", host_header: "127.0.0.1" }
+    assert conf.parse_proxy_target("ws://[::1]:9617/ws") is .Ok { scheme: "ws", host: "::1", port: 9617, base_path: "/ws", origin: "ws://[::1]:9617", host_header: "[::1]:9617" }
+    assert conf.parse_proxy_target("https://example.com") is .Tls
+    assert conf.parse_proxy_target("wss://example.com/ws") is .Tls
+    assert conf.parse_proxy_target("ftp://example.com") is .Invalid
+    assert conf.parse_proxy_target("http://user:pass@localhost:8080") is .Invalid
+    assert conf.parse_proxy_target("http://localhost:99999") is .Invalid
+    assert conf.parse_proxy_target("http://localhost:0") is .Invalid
+    assert conf.parse_proxy_target("not-a-url") is .Invalid
+}
+
+test "proxy regex matcher supports common JS patterns and declines unsupported syntax" {
+    assert conf.is_supported_proxy_regex("^/fallback/.*")
+    assert conf.is_supported_proxy_regex("^/api/(v1|v2)/[a-z0-9]+\\.json$")
+    assert conf.is_supported_proxy_regex("^/(?:foo|bar)/\\d+/?$")
+    // Unsupported constructs must be cleanly declined at config load time
+    assert !conf.is_supported_proxy_regex("^/(?=api)")
+    assert !conf.is_supported_proxy_regex("^/(a)\\1")
+    assert !conf.is_supported_proxy_regex("^/api/[unclosed")
+    assert !conf.is_supported_proxy_regex("^/api/(unclosed")
+    assert !conf.is_supported_proxy_regex("^/api/{2,3}")
+
+    assert regex_match("^/fallback/.*", "/fallback/anything/here?x=1")
+    assert !regex_match("^/fallback/.*", "/other/fallback/x")
+    assert regex_match("^/api/(v1|v2)/[a-z0-9]+\\.json$", "/api/v2/item42.json")
+    assert !regex_match("^/api/(v1|v2)/[a-z0-9]+\\.json$", "/api/v3/item42.json")
+    assert !regex_match("^/api/(v1|v2)/[a-z0-9]+\\.json$", "/api/v2/item42.json/extra")
+    assert regex_match("^/(?:foo|bar)/\\d+/?$", "/bar/123/")
+    assert !regex_match("^/(?:foo|bar)/\\d+/?$", "/bar/abc")
+}
+
+test "upstream_target respects prependPath, ignorePath, and preserves odd paths verbatim" {
+    let base_rule = conf.ProxyRule {
+        context: "/api", target: "http://127.0.0.1:8080/v1", scheme: "http", host: "127.0.0.1", port: 8080
+        base_path: "/v1", base_query: "", origin: "http://127.0.0.1:8080", host_header: "127.0.0.1:8080"
+        change_origin: false, ws: false, headers: conf.Vars {}, secure: true, prepend_path: true, ignore_path: false
+        timeout: 0, proxy_timeout: 0, rewrite_ws_origin: false, xfwd: false
+    }
+    assert upstream_target(base_rule, "/api/users?a=1") == "/v1/api/users?a=1"
+    assert upstream_target(base_rule, "/api//127.0.0.1:1/evil") == "/v1/api//127.0.0.1:1/evil"
+
+    let no_prepend = base_rule.clone()
+    no_prepend.prepend_path = false
+    assert upstream_target(no_prepend, "/api/users?a=1") == "/api/users?a=1"
+
+    let ignore = base_rule.clone()
+    ignore.ignore_path = true
+    ignore.base_query = "fixed=1"
+    assert upstream_target(ignore, "/api/users?a=1") == "/v1?fixed=1"
+}
+
+/// Reads one HTTP/1.1 request (with Content-Length body) from a blocking socket.
+priv fn read_one_req(fd: std.os.Fd) -> (str, str, str, str) needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.new()
+    while find_head_end(buf.view_of()).is_none() {
+        let n = (try std.sys.Net.recv_upto(fd, mut buf, 4096)).ok() ?? 0
+        if n == 0 { break }
+    }
+    let .Some(end) = find_head_end(buf.view_of()) else { return ("", "", "", "") }
+    let head = std.text.from_utf8_lossy(buf.view_of()[0..end])
+    buf.consume(end + 4)
+    let lines = head.split("\r\n")
+    let first = lines[0]
+    let sp1 = text.find(first, " ") ?? 0
+    let sp2 = text.rfind(first, " ") ?? first.len()
+    let method = first[0..sp1].clone()
+    let target = first[sp1 + 1..sp2].clone()
+    let cl: u64 = 0
+    for i in 1..lines.len() {
+        let low = text.lower(lines[i])
+        if low.starts_with("content-length:") {
+            cl = (try std.num.parse_u64(text.trim(lines[i][15..]).to_owned())).ok() ?? 0
+        }
+    }
+    while buf.len() < cl {
+        let n = (try std.sys.Net.recv_upto(fd, mut buf, 4096)).ok() ?? 0
+        if n == 0 { break }
+    }
+    let body = if cl > 0 && buf.len() >= cl { std.text.from_utf8_lossy(buf.view_of()[0..cl]) } else { "" }
+    (method, target, head, body)
+}
+
+/// Runs a real `http.Loop` + `serve.work` dev server on an ephemeral port with `vite.config.js` and runs `client`.
+priv fn run_proxy_server(config_js: str, total_requests: u64) -> (u16, std.os.Fd, std.r#test.TempDir, state.Site) needs { std.sys.Host, tools.Native } fails { std.sys.IoError, conf.Decline, tools.Failed, std.Malformed } {
+    let _ = total_requests
+    let dir = std.r#test.TempDir.with_prefix("blood-vite-proxy")?
+    errdefer std.r#test.TempDir.close_quiet(move dir)
+    let root = std.sys.Fs.resolve(dir.path())?
+    write(root, "package.json", "{}")?
+    write(root, "node_modules/vite/package.json", "{\"version\":\"${conf.VERSION}\"}")?
+    write(root, "node_modules/vite/dist/client/client.mjs", "import \"@vite/env\";\nconst token = __WS_TOKEN__;\n")?
+    write(root, "node_modules/vite/dist/client/env.mjs", "const defines = __DEFINES__;\n")?
+    write(root, "index.html", "<html><body>home</body></html>")?
+    write(root, "vite.config.js", config_js)?
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.parse_ip("127.0.0.1", 0)?, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 16 })?
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let port = std.sys.Net.local_port(listener)?
+    let cfg = conf.load(conf.read_cli([])?, root)?
+    let site = state.Site {
+        config: cfg.clone(), cwd: cfg.root.clone(), definer: state.definer(cfg)?
+        transformer: tools.Transformer.new("{\"cwd\":${text.quote(cfg.root)},\"jsx\":{\"development\":true}}")?
+        resolver: tools.Resolver.new(resolve.options(cfg))?, term: term.Term {}, port, host: "127.0.0.1", cli: conf.Cli {}
+    }
+    (port, move listener, move dir, move site)
+}
+
+priv fn raw_http_call(port: u16, parts: Vec<str>, gap_ms: u64) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.parse_ip("127.0.0.1", port)?, .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    for i in 0..parts.len() {
+        std.sys.Net.send(fd, std.bytes.of_str(parts[i]))?
+        if gap_ms > 0 && i + 1 < parts.len() { std.sys.Clock.sleep(std.time.Duration { ns: (gap_ms * 1000000).to_i64() }) }
+    }
+    let out = std.bytes.Bytes.new()
+    while ((try std.sys.Net.recv(fd, mut out)).ok() ?? 0) > 0 {}
+    text.of(move out)
+}
+
+priv fn inc_hits(hits: std.sync.Mutex<u64>) {
+    let _ = hits.with { mut c => { c += 1; c } }
+}
+
+priv fn get_hits(hits: std.sync.Mutex<u64>) -> u64 {
+    hits.with { mut c => c }
+}
+
+priv fn run_test_loop(queue: std.sync.Mutex<std.sys.Poller>, raw_l: i32, sig_m: std.sync.Mutex<std.sys.SignalWatcher>) needs { state.State, http.Desk, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } {
+    let l = http.Loop.new()
+    let _ = sig_m.with { mut s => queue.with { mut p => try l.run(mut p, [raw_l], s) } }
+    state.State.close()
+}
+
+priv fn listen_ephemeral(nonblocking: bool) -> (i32, u16) needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.parse_ip("127.0.0.1", 0)?, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 16 })?
+    errdefer std.sys.Net.close_quiet(move fd)
+    if nonblocking { std.sys.Net.set_nonblocking(fd, true)? }
+    let port = std.sys.Net.local_port(fd)?
+    (std.os.into_raw(move fd), port)
+}
+
+test "HTTP proxy forwards methods, split/chunked bodies, changeOrigin, headers, regex, handles 502, and enforces Host check first (OJ trap #45)" {
+    provide { std.sys.Host, std.tasks.PoolTasks, tools.Native } {
+        // Start an in-process mock HTTP backend that handles 7 requests and records a hit counter.
+        let (raw_b, bport) = listen_ephemeral(false)?
+        defer { let _ = try std.sys.Net.close(std.os.from_raw(raw_b)) }
+        // Find an unused port for 502 test (bind then immediately close).
+        let (raw_dead, dead_port) = listen_ephemeral(false)?
+        let _ = try std.sys.Net.close(std.os.from_raw(raw_dead))
+
+        let cfg_js = """
+export default {
+  server: {
+    proxy: {
+      "/api": "http://127.0.0.1:${bport}",
+      "/preserve": { target: "http://127.0.0.1:${bport}", changeOrigin: false, headers: { "X-Custom": "yes" } },
+      "^/fallback/.*": { target: "http://127.0.0.1:${bport}", changeOrigin: true },
+      "/dead": "http://127.0.0.1:${dead_port}"
+    }
+  }
+}
+"""
+        let (sport, listener, dir, site) = run_proxy_server(cfg_js, 8)?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let raw_l = std.os.into_raw(move listener)
+        defer { let _ = try std.sys.Net.close(std.os.from_raw(raw_l)) }
+        let signals = std.sys.Signals.open([.Hup])?
+        let sig_m = std.sync.Mutex.new(move signals)
+        defer { let _ = try std.sys.Signals.close(std.sync.Mutex.into_inner(move sig_m)) }
+        let poller = std.sys.Poll.open()?
+        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+        let queue = std.sync.Mutex.new(move poller)
+        defer { let _ = std.sync.Mutex.into_inner(move queue) }
+        let hits: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+        defer { let _ = std.sync.Mutex.into_inner(move hits) }
+        provide { state.Live(move waker) } {
+            let results: Vec<str> = []
+            let evil_hits: u64 = 99
+            scope {
+                let backend_task = fork {
+                    let bl = std.os.from_raw(raw_b)
+                    for _ in 0..7 {
+                        let .Ok(cfd) = try std.sys.Net.accept(bl) else { break }
+                        inc_hits(hits)
+                        let (method, target, head, body) = read_one_req(cfd)
+                        let host_hdr: str = ""
+                        let custom_hdr: str = ""
+                        for line in head.split("\r\n") {
+                            let low = text.lower(line)
+                            if low.starts_with("host:") { host_hdr = text.trim(line[5..]).to_owned() }
+                            if low.starts_with("x-custom:") { custom_hdr = text.trim(line[9..]).to_owned() }
+                        }
+                        if target == "/api/chunked-resp" {
+                            let resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+                            let _ = try std.sys.Net.send(cfd, std.bytes.of_str(resp))
+                        } else if method == "HEAD" {
+                            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 42\r\nX-Seen-Method: HEAD\r\n\r\n"
+                            let _ = try std.sys.Net.send(cfd, std.bytes.of_str(resp))
+                        } else {
+                            let payload = "backend:$method:$target:host=$host_hdr:custom=$custom_hdr:body=$body"
+                            let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${payload.len()}\r\n\r\n$payload"
+                            let _ = try std.sys.Net.send(cfd, std.bytes.of_str(resp))
+                        }
+                        std.sys.Net.close_quiet(move cfd)
+                    }
+                    let _ = std.os.into_raw(move bl)
+                }
+                let worker_task = fork { serve.work(site) }
+                let loop_task = fork { run_test_loop(queue, raw_l, sig_m) }
+                // 1. OJ trap #45: Disallowed Host MUST be rejected 403 BEFORE proxy (backend NOT contacted!)
+                results.push((try raw_http_call(sport, ["GET /api/secret HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n"], 0)).ok() ?? "")
+                evil_hits = get_hits(hits)
+                // 2. String shorthand (`changeOrigin: true`) + odd SSRF-style path goes ONLY to configured backend
+                results.push((try raw_http_call(sport, ["GET /api//127.0.0.1:1/evil HTTP/1.1\r\nHost: localhost:$sport\r\nConnection: close\r\n\r\n"], 0)).ok() ?? "")
+                // 3. Multi-part POST body arriving in two TCP writes with a gap
+                results.push((try raw_http_call(sport, ["POST /api/echo HTTP/1.1\r\nHost: localhost:$sport\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello", " world"], 25)).ok() ?? "")
+                // 4. Chunked PUT request body
+                results.push((try raw_http_call(sport, ["PUT /api/put HTTP/1.1\r\nHost: localhost:$sport\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nfoo\r\n3\r\nbar\r\n0\r\n\r\n"], 0)).ok() ?? "")
+                // 5. Object config with `changeOrigin: false` + custom `headers` + DELETE
+                results.push((try raw_http_call(sport, ["DELETE /preserve/item HTTP/1.1\r\nHost: localhost:$sport\r\nConnection: close\r\n\r\n"], 0)).ok() ?? "")
+                // 6. Regex context key `^/fallback/.*` + PATCH
+                results.push((try raw_http_call(sport, ["PATCH /fallback/x/y HTTP/1.1\r\nHost: localhost:$sport\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"], 0)).ok() ?? "")
+                // 7. HEAD preserves upstream Content-Length and sends no body
+                results.push((try raw_http_call(sport, ["HEAD /api/head HTTP/1.1\r\nHost: localhost:$sport\r\nConnection: close\r\n\r\n"], 0)).ok() ?? "")
+                // 8. Chunked upstream response decoded cleanly
+                results.push((try raw_http_call(sport, ["GET /api/chunked-resp HTTP/1.1\r\nHost: localhost:$sport\r\nConnection: close\r\n\r\n"], 0)).ok() ?? "")
+                // 9. Dead upstream returns 502 without crashing server
+                results.push((try raw_http_call(sport, ["GET /dead/ping HTTP/1.1\r\nHost: localhost:$sport\r\nConnection: close\r\n\r\n"], 0)).ok() ?? "")
+                // 10. Server still serves non-proxied local index.html after 502!
+                results.push((try raw_http_call(sport, ["GET / HTTP/1.1\r\nHost: localhost:$sport\r\nAccept: text/html\r\nConnection: close\r\n\r\n"], 0)).ok() ?? "")
+
+                state.State.stop("")
+                std.tasks.Task.join_ok(move loop_task)
+                std.tasks.Task.join_ok(move worker_task)
+                std.tasks.Task.join_ok(move backend_task)
+            }
+            assert evil_hits == 0
+            assert results[0].starts_with("HTTP/1.1 403 ") && results[0].contains("evil.example")
+            assert results[1].contains("backend:GET:/api//127.0.0.1:1/evil:host=127.0.0.1:$bport:custom=:body=")
+            assert results[2].contains("backend:POST:/api/echo:host=127.0.0.1:$bport:custom=:body=hello world")
+            assert results[3].contains("backend:PUT:/api/put:host=127.0.0.1:$bport:custom=:body=foobar")
+            assert results[4].contains("backend:DELETE:/preserve/item:host=localhost:$sport:custom=yes:body=")
+            assert results[5].contains("backend:PATCH:/fallback/x/y:host=127.0.0.1:$bport:custom=:body=ok")
+            assert results[6].starts_with("HTTP/1.1 200 ") && results[6].contains("Content-Length: 42")
+            assert results[7].ends_with("\r\n\r\nhello world")
+            assert results[8].starts_with("HTTP/1.1 502 ")
+            assert results[9].starts_with("HTTP/1.1 200 ") && results[9].contains("home")
+            assert get_hits(hits) == 7
+        }
+        site.transformer.free()
+        site.definer.free()
+        site.resolver.free()
+    }
+}
+
+/// Builds a masked client-to-server WebSocket text frame.
+priv fn make_masked_ws_frame(text_msg: str) -> Vec<u8> {
+    let payload = std.bytes.of_str(text_msg)
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x81) // FIN + TEXT
+    out.push_byte((0x80 | payload.len()).to_u8())
+    let mask: [u8; 4] = [0x12, 0x34, 0x56, 0x78]
+    for m in mask { out.push_byte(m) }
+    for i in 0..payload.len() { out.push_byte(payload[i] ^ mask[i & 3]) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "WebSocket proxy tunnels non-Vite upgrades bidirectionally and enforces Host check first" {
+    provide { std.sys.Host, std.tasks.PoolTasks, tools.Native } {
+        let (raw_b, bport) = listen_ephemeral(false)?
+        defer { let _ = try std.sys.Net.close(std.os.from_raw(raw_b)) }
+        let cfg_js = """
+export default {
+  server: {
+    proxy: {
+      "/ws-app": { target: "http://127.0.0.1:${bport}", ws: true, changeOrigin: true }
+    }
+  }
+}
+"""
+        let (sport, listener, dir, site) = run_proxy_server(cfg_js, 1)?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let raw_l = std.os.into_raw(move listener)
+        defer { let _ = try std.sys.Net.close(std.os.from_raw(raw_l)) }
+        let signals = std.sys.Signals.open([.Hup])?
+        let sig_m = std.sync.Mutex.new(move signals)
+        defer { let _ = try std.sys.Signals.close(std.sync.Mutex.into_inner(move sig_m)) }
+        let poller = std.sys.Poll.open()?
+        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+        let queue = std.sync.Mutex.new(move poller)
+        defer { let _ = std.sync.Mutex.into_inner(move queue) }
+        let hits: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+        defer { let _ = std.sync.Mutex.into_inner(move hits) }
+        provide { state.Live(move waker) } {
+            let evil_ws_resp: str = ""
+            let evil_hits: u64 = 99
+            let echoed_payload: str = ""
+            let saw_101 = false
+            scope {
+                let backend_task = fork {
+                    let bl = std.os.from_raw(raw_b)
+                    if (try std.sys.Net.accept(bl)).ok() is .Some(cfd) {
+                        inc_hits(hits)
+                        let (_, _, head, _) = read_one_req(cfd)
+                        let key: str = ""
+                        for line in head.split("\r\n") {
+                            if text.lower(line).starts_with("sec-websocket-key:") { key = text.trim(line[18..]).to_owned() }
+                        }
+                        let accept = ws.accept_key(key)
+                        let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+                        let _ = try std.sys.Net.send(cfd, std.bytes.of_str(resp))
+                        // Read one masked WS text frame from proxied client and echo it back unmasked!
+                        let in_buf = std.bytes.Bytes.new()
+                        loop {
+                            let n = (try std.sys.Net.recv_upto(cfd, mut in_buf, 4096)).ok() ?? 0
+                            if n == 0 { break }
+                            if ws.read_frame(in_buf.view_of()) is .Frame { payload, .. } {
+                                let reply = std.bytes.Bytes.new()
+                                let msg = "echo:${std.text.from_utf8_lossy(payload.view_of())}"
+                                ws.push_frame(mut reply, ws.TEXT, std.bytes.of_str(msg))
+                                let _ = try std.sys.Net.send(cfd, reply.view_of())
+                                break
+                            }
+                        }
+                        std.sys.Net.close_quiet(move cfd)
+                    }
+                    let _ = std.os.into_raw(move bl)
+                }
+                let worker_task = fork { serve.work(site) }
+                let loop_task = fork { run_test_loop(queue, raw_l, sig_m) }
+                // 1. Disallowed Host on WS proxy upgrade must be refused 403 before contacting backend
+                let evil_req = "GET /ws-app/chat HTTP/1.1\r\nHost: evil.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                evil_ws_resp = (try raw_http_call(sport, [evil_req], 0)).ok() ?? ""
+                evil_hits = get_hits(hits)
+
+                // 2. Valid WS upgrade is tunneled bidirectionally to upstream backend
+                if (try std.sys.SocketAddr.parse_ip("127.0.0.1", sport)).ok() is .Some(addr) {
+                    if (try std.sys.Net.connect(addr, .None)).ok() is .Some(cfd) {
+                        let upgrade_req = "GET /ws-app/chat HTTP/1.1\r\nHost: localhost:$sport\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                        let _ = try std.sys.Net.send(cfd, std.bytes.of_str(upgrade_req))
+                        let rbuf = std.bytes.Bytes.new()
+                        while find_head_end(rbuf.view_of()).is_none() {
+                            if ((try std.sys.Net.recv_upto(cfd, mut rbuf, 4096)).ok() ?? 0) == 0 { break }
+                        }
+                        if find_head_end(rbuf.view_of()) is .Some(hend) {
+                            let head = std.text.from_utf8_lossy(rbuf.view_of()[0..hend])
+                            saw_101 = head.starts_with("HTTP/1.1 101 ")
+                            rbuf.consume(hend + 4)
+                        }
+                        // Send a masked WS text frame through the tunnel
+                        let frame = make_masked_ws_frame("ping-proxy")
+                        let _ = try std.sys.Net.send(cfd, frame.view_of())
+                        // Read unmasked server WS frame back
+                        while rbuf.len() < 2 {
+                            if ((try std.sys.Net.recv_upto(cfd, mut rbuf, 4096)).ok() ?? 0) == 0 { break }
+                        }
+                        if rbuf.len() >= 2 {
+                            let plen = (rbuf.view_of()[1] & 127).to_u64()
+                            while rbuf.len() < 2 + plen {
+                                if ((try std.sys.Net.recv_upto(cfd, mut rbuf, 4096)).ok() ?? 0) == 0 { break }
+                            }
+                            if rbuf.len() >= 2 + plen {
+                                echoed_payload = std.text.from_utf8_lossy(rbuf.view_of()[2..2 + plen])
+                            }
+                        }
+                        std.sys.Net.close_quiet(move cfd)
+                    }
+                }
+
+                state.State.stop("")
+                std.tasks.Task.join_ok(move loop_task)
+                std.tasks.Task.join_ok(move worker_task)
+                std.tasks.Task.join_ok(move backend_task)
+            }
+            assert evil_hits == 0
+            assert evil_ws_resp.starts_with("HTTP/1.1 403 ")
+            assert saw_101
+            assert echoed_payload == "echo:ping-proxy"
+            assert get_hits(hits) == 1
+        }
+        site.transformer.free()
+        site.definer.free()
+        site.resolver.free()
+    }
+}
