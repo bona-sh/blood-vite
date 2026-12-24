@@ -1,0 +1,23 @@
+namespace react
+
+test "only what may have a component is wrapped" {
+    assert wrap("export const a = 1;\n", "/app/src/a.ts").is_none()
+    assert wrap("class A extends B {}", "/app/src/a.ts").is_none()
+    assert wrap("class A extends React.PureComponent {}", "/app/src/a.jsx").is_some()
+    assert wrap("class A extends  Component {}", "/app/src/a.jsx").is_some()
+    // Without functions there is nothing to register.
+    let class = wrap("class A extends Component {}\n", "/app/src/a.jsx") ?? ""
+    assert !class.contains("function $$RefreshReg$$")
+    assert class.contains("registerExportsForReactRefresh(\"/app/src/a.jsx\", currentExports)")
+    let code = "$$RefreshReg$$(_c, \"A\");\n"
+    let function = wrap(code, "/app/src/a.jsx") ?? ""
+    assert function.starts_with(code)
+    assert function.contains("RefreshRuntime.register(type, \"/app/src/a.jsx\" + ' ' + id)")
+}
+
+test "files with JSX, or with what it becomes" {
+    assert has_jsx("/app/a.tsx", "")
+    assert has_jsx("/app/a.jsx?x", "")
+    assert has_jsx("/app/a.js", "import { jsx } from 'react/jsx-runtime'")
+    assert !has_jsx("/app/a.ts", "let x = 1")
+}

@@ -1,0 +1,70 @@
+namespace watch
+
+/// All that happens until it is quiet. `Same` is left out: how often the system says it is not certain,
+/// and it only counts for a file that was read before.
+priv fn all(mut w: Watcher) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let said: Vec<str> = []
+    let quiet: u64 = 0
+    while quiet < 4 {
+        let events = w.next(100)
+        if events.is_empty() { quiet += 1 } else { quiet = 0 }
+        for e in events { if e.kind != .Same { said.push("${e.kind} ${url.base_name(e.path)}".replace("Kind.", "")) } }
+    }
+    said.sort()
+    std.text.join(said, ", ")
+}
+
+test "files that are made, changed, replaced and deleted, one by one and with their folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("blood-vite-watch")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.Fs.make_dir_all("$root/node_modules/a")?
+        std.sys.Fs.make_dir_all("$root/dist")?
+        std.sys.write_text("$root/src/a.ts", "1")?
+        let w = Watcher.open([root.clone()], ["$root/dist"])
+        defer { w.close() }
+        // The system may still tell about what is above.
+        let _ = all(mut w)
+        std.sys.write_text("$root/src/a.ts", "22")?
+        assert all(mut w) == "Update a.ts"
+        std.sys.write_text("$root/src/b.ts", "1")?
+        assert all(mut w) == "Create b.ts"
+        // As many editors save
+        std.sys.write_text("$root/dist/new", "333")?
+        std.sys.Fs.rename("$root/dist/new", "$root/src/a.ts")?
+        assert all(mut w) == "Update a.ts"
+        std.sys.Fs.make_dir_all("$root/src/deep/er")?
+        std.sys.write_text("$root/src/deep/er/c.ts", "1")?
+        assert all(mut w) == "Create c.ts"
+        std.sys.write_text("$root/src/deep/er/c.ts", "22")?
+        assert all(mut w) == "Update c.ts"
+        std.sys.Fs.remove_tree("$root/src/deep")?
+        assert all(mut w) == "Delete c.ts"
+        // Nobody wants to know about these.
+        std.sys.write_text("$root/node_modules/a/index.js", "1")?
+        std.sys.write_text("$root/dist/index.js", "1")?
+        assert all(mut w) == ""
+    }
+}
+
+test "a file outside is watched by its name, also before it is there" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("blood-vite-watch")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$root/app")?
+        std.sys.Fs.make_dir_all("$root/lib")?
+        let w = Watcher.open(["$root/app"], [])
+        defer { w.close() }
+        w.add("$root/lib/x.ts")
+        let _ = all(mut w)
+        std.sys.write_text("$root/lib/y.ts", "1")?
+        assert all(mut w) == ""
+        std.sys.write_text("$root/lib/x.ts", "1")?
+        assert all(mut w) == "Create x.ts"
+        std.sys.write_text("$root/lib/x.ts", "22")?
+        assert all(mut w) == "Update x.ts"
+    }
+}

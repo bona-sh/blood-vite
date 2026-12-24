@@ -1,0 +1,115 @@
+namespace deps
+
+priv fn dep(id: str, hash: str, version: str) -> Dep { Dep { id: id.clone(), file: "/p/node_modules/.vite/deps/${flat(id)}.js", src: "/p/node_modules/$id/index.js", hash: hash.clone(), version: version.clone() } }
+
+priv fn book_with(ids: Vec<str>) -> Book {
+    let b = Book { hash: "k", config: "c", lock: "l", version: "v1" }
+    for id in ids { b.optimized.push(dep(id, "h", "v1")) }
+    b
+}
+
+test "what is found while a bundle is made waits for the next one" {
+    let b = book_with(["a"])
+    b.discovered.push(dep("b", "", "v2"))
+    b.discovered.push(dep("late", "", "v3"))
+    let next = book_with(["a", "b"])
+    next.version = "v9"
+    next.optimized[0].version = "v9"
+    next.optimized[1].version = "v9"
+    assert b.turned(next).added == ["b"]
+    assert !b.is_broken_by(next)
+    // Nothing that a page has changed, so its URLs stay.
+    let kept = b.follow(next.clone(), true)
+    assert kept.version == "v1"
+    assert kept.optimized[0].version == "v1"
+    assert kept.optimized[1].version == "v2"
+    assert kept.discovered.len() == 1
+    assert kept.discovered[0].id == "late"
+    // With a reload they are all new.
+    let new = b.follow(next.clone(), false)
+    assert new.version == "v9"
+    assert new.optimized[0].version == "v9"
+    assert new.optimized[1].version == "v9"
+}
+
+test "pages load again when something that they have is not the same any more" {
+    let b = book_with(["a", "b"])
+    assert !b.is_broken_by(book_with(["a", "b", "c"]))
+    assert b.is_broken_by(book_with(["a"]))
+    let other = book_with(["a", "b"])
+    other.optimized[1].hash = "h2"
+    assert b.is_broken_by(other)
+    let options = book_with(["a", "b"])
+    options.hash = "k2"
+    assert b.is_broken_by(options)
+}
+
+test "a dependency that was imported as something else than it is" {
+    let b = book_with([])
+    b.discovered.push(dep("cjs", "", "v2"))
+    assert !b.know_interop("/p/node_modules/.vite/deps/cjs.js", false)
+    // The first answer counts.
+    assert !b.know_interop("/p/node_modules/.vite/deps/cjs.js", true)
+    let next = book_with(["cjs"])
+    next.optimized[0].interop = .Some(true)
+    assert b.mismatches(next) == ["cjs"]
+    assert b.is_broken_by(next)
+    next.optimized[0].interop = .Some(false)
+    assert !b.is_broken_by(next)
+}
+
+test "_metadata.json is read as it was written" {
+    let dir = "/p/node_modules/.vite/deps"
+    let b = book_with(["react", "@a/b"])
+    b.optimized[0].interop = .Some(true)
+    b.optimized[1].interop = .Some(false)
+    b.chunks.push(Dep { id: "chunk-ABCDEFGH", file: "$dir/chunk-ABCDEFGH.js", version: "v1", interop: .Some(false) })
+    let json = b.write(dir)
+    assert json.contains("\"src\": \"../../react/index.js\"")
+    let .Some(again) = read(json, dir) else { assert false; return }
+    assert again.write(dir) == json
+    assert again.optimized[0].file == "$dir/react.js"
+    assert again.optimized[0].src == "/p/node_modules/react/index.js"
+    assert again.chunks[0].file == "$dir/chunk-ABCDEFGH.js"
+    assert read(book_with([]).write(dir), dir).is_some()
+    for bad in ["", "{", "[]", "{}", "{\"hash\":\"a\",\"browserHash\":\"b\",\"optimized\":{\"x\":{}},\"chunks\":{}}"] { assert read(bad, dir).is_none() }
+}
+
+// The answers of Vite's `flattenId`
+test "the name of the file of a dependency" {
+    assert flat("react") == "react"
+    assert flat("react/jsx-dev-runtime") == "react_jsx-dev-runtime"
+    assert flat("@scope/some_pkg/dist/a__b.js") == "@scope_some___pkg_dist_a____b__js"
+    assert flat("a > b/c") == "a_n_b_c"
+    assert flat("a  >b.js") == "a_n_b__js"
+    assert flat("x?y=1&z") == "x_03f_y_03d_1_026_z"
+    assert flat("é/ü") == "é_ü"
+    let long: str = ""
+    for _ in 0..100 { long.push("a/") }
+    assert flat(long).len() == 170
+    assert flat(long).ends_with("a_a_fc917946")
+}
+
+// The order of `localeCompare`
+test "dependencies in the order that their hash is made in" {
+    let list: Vec<str> = ["react-dom", "react", "react/jsx", "React", "lodash_x", "lodash-es", "@a/b", "zustand", "react10", "react2", "a.b", "a-b", "A"]
+    list.sort_by { a, b => compare(a, b) }
+    assert std.text.join(list, " ") == "@a/b A a-b a.b lodash_x lodash-es react React react-dom react/jsx react10 react2 zustand"
+}
+
+test "what can be bundled, and what is a chunk" {
+    assert is_optimizable("/p/node_modules/a/index.js")
+    assert is_optimizable("/p/node_modules/a/index.mjs")
+    assert !is_optimizable("/p/node_modules/a/style.css")
+    assert is_chunk("/p/.vite/deps/chunk-ABCD1234.js")
+    assert is_chunk("/p/.vite/deps/chunk-ABCD1234.js?v=1")
+    assert !is_chunk("/p/.vite/deps/chunk-abcd1234.js")
+    assert !is_chunk("/p/.vite/deps/chunk-ABCD123.js")
+}
+
+test "interop: CommonJS always, and a module of which only a default is left" {
+    assert needs_interop(Exports { is_module: false, names: [], jsx: false }, .None)
+    assert !needs_interop(Exports { is_module: true, names: ["a"], jsx: false }, .None)
+    assert needs_interop(Exports { is_module: true, names: ["a"], jsx: false }, .Some(["default"]))
+    assert !needs_interop(Exports { is_module: true, names: ["default"], jsx: false }, .Some(["default"]))
+}
