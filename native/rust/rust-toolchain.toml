@@ -1,0 +1,4 @@
+# The toolchain rolldown 1.5.1 is built with (rust-toolchain.toml at its tag v1.5.1).
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

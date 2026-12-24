@@ -1,0 +1,45 @@
+[package]
+name = "bv_native"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "The native tools Vite 8.4.5 uses, behind a C ABI, for the Blood dev server"
+
+[lib]
+crate-type = ["staticlib"]
+
+# Exact versions: these are the ones in rolldown v1.5.1's Cargo.lock, which is what the npm
+# package rolldown 1.5.1 (the one Vite 8.4.5 installs) is built from. test/versions.mjs checks it.
+[dependencies]
+rolldown = { version = "=1.5.1", features = ["experimental"] }
+rolldown_common = { version = "=1.5.1", features = ["deserialize_bundler_options"] }
+rolldown_error = "=1.5.1"
+rolldown_plugin = "=1.5.1"
+rolldown_plugin_vite_resolve = "=1.5.1"
+rolldown_sourcemap = "=1.5.1"
+rolldown_utils = "=1.5.1"
+oxc = { version = "=0.163.0", features = ["ast_visit", "transformer", "semantic", "codegen", "serialize"] }
+oxc_resolver = { version = "=11.25.0", features = ["yarn_pnp"] }
+oxc_sourcemap = "=11.0.0"
+# The crate that npm's lightningcss 1.33.0 is published from.
+lightningcss = { version = "=1.0.0-alpha.72", features = ["browserslist"] }
+parcel_sourcemap = "2.1.1"
+anyhow = "1"
+arcstr = "1"
+dashmap = "6"
+futures = "0.3"
+mimalloc-safe = { version = "0.2", features = ["skip_collect_on_exit", "v3"] }
+indexmap = { version = "2", features = ["serde"] }
+rayon = "1"
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+
+# The same as rolldown's release profile.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = 3
+strip = "debuginfo"
