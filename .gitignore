@@ -1,10 +1,10 @@
 .blood/
-bench/.bin/
-bench/app/node_modules/
-bench/results.json
+node_modules/
 packages/blood-vite/dist/*
 !packages/blood-vite/dist/blood_vite.wasm
 packages/blood-vite/*.tgz
 packages/darwin-arm64/bin/*
 !packages/darwin-arm64/bin/blood-vite
 packages/darwin-arm64/*.tgz
+bench/
+.conformance/

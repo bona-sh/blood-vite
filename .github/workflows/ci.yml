@@ -133,11 +133,11 @@ jobs:
           set -euo pipefail
           node scripts/build-npm.mjs
 
-      - name: Install bench/app dependencies for Vite parity suite
+      - name: Install test/fixtures/basic dependencies for Vite parity suite
         shell: bash
         run: |
           set -euo pipefail
-          npm --prefix bench/app install --no-audit --no-fund
+          npm --prefix test/fixtures/basic install --no-audit --no-fund
 
       - name: Run security, Vite parity, and drop-in test suites
         shell: bash

@@ -15,11 +15,11 @@ import { createServer as createBloodServer } from "../packages/blood-vite/src/in
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const nativeBin = path.join(repoRoot, "packages/blood-vite/dist/blood-vite");
-const viteApiPath = path.join(repoRoot, "bench/app/node_modules/vite/dist/node/index.js");
-const benchNodeModules = path.join(repoRoot, "bench/app/node_modules");
+const viteApiPath = path.join(repoRoot, "test/fixtures/basic/node_modules/vite/dist/node/index.js");
+const fixtureNodeModules = path.join(repoRoot, "test/fixtures/basic/node_modules");
 
 const { createServer: createViteServer } = await import(viteApiPath);
-const vitePkg = JSON.parse(fs.readFileSync(path.join(benchNodeModules, "vite/package.json"), "utf8"));
+const vitePkg = JSON.parse(fs.readFileSync(path.join(fixtureNodeModules, "vite/package.json"), "utf8"));
 const viteVersion = vitePkg.version;
 const viteName = `Vite ${viteVersion}`;
 
@@ -27,8 +27,8 @@ const viteName = `Vite ${viteVersion}`;
 const fixtureDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "blood-vite-parity-")));
 fs.mkdirSync(path.join(fixtureDir, "src"), { recursive: true });
 fs.mkdirSync(path.join(fixtureDir, "public"), { recursive: true });
-// Symlink node_modules from bench/app so both Vite 6 and Blood-Vite resolve `nanoid` identically
-fs.symlinkSync(benchNodeModules, path.join(fixtureDir, "node_modules"));
+// Symlink node_modules from test/fixtures/basic so both Vite 6 and Blood-Vite resolve `nanoid` identically
+fs.symlinkSync(fixtureNodeModules, path.join(fixtureDir, "node_modules"));
 
 fs.writeFileSync(path.join(fixtureDir, "package.json"), JSON.stringify({ name: "parity-fixture", type: "module" }));
 fs.writeFileSync(path.join(fixtureDir, ".env"), 'VITE_TITLE="ParityApp"\nVITE_PUBLIC_KEY=pk_live_123\nSECRET_API_KEY=sk_top_secret\n');
@@ -267,7 +267,7 @@ async function checkWsHmr(port) {
 // Start all 3 servers!
 const viteServer = await createViteServer({
   root: fixtureDir,
-  server: { port: 0, host: "127.0.0.1", fs: { strict: true, allow: [fixtureDir, benchNodeModules] } },
+  server: { port: 0, host: "127.0.0.1", fs: { strict: true, allow: [fixtureDir, fixtureNodeModules] } },
   logLevel: "silent",
 });
 await viteServer.listen();
@@ -525,26 +525,26 @@ try {
     }
   });
 
-  await parityCheck("16. bench/app: every kind of module the benchmarks fetch is valid JS", async () => {
-    const benchRoot = path.join(repoRoot, "bench/app");
-    const benchWasm = await createBloodServer({ root: benchRoot, configFile: false, logLevel: "silent", server: { port: 0, host: "127.0.0.1" } });
-    await benchWasm.listen();
-    const benchNative = spawn(nativeBin, ["--root", benchRoot, "--port", "5492", "--strictPort"], { stdio: ["ignore", "pipe", "ignore"] });
+  await parityCheck("16. basic fixture: every kind of module it loads is valid JS", async () => {
+    const basicRoot = path.join(repoRoot, "test/fixtures/basic");
+    const basicWasm = await createBloodServer({ root: basicRoot, configFile: false, logLevel: "silent", server: { port: 0, host: "127.0.0.1" } });
+    await basicWasm.listen();
+    const basicNative = spawn(nativeBin, ["--root", basicRoot, "--port", "5492", "--strictPort"], { stdio: ["ignore", "pipe", "ignore"] });
     try {
       await new Promise((res, rej) => {
-        benchNative.stdout.on("data", (d) => { if (/ready in/i.test(d.toString())) res(); });
-        benchNative.once("exit", (c) => rej(new Error(`Native exited: ${c}`)));
+        basicNative.stdout.on("data", (d) => { if (/ready in/i.test(d.toString())) res(); });
+        basicNative.once("exit", (c) => rej(new Error(`Native exited: ${c}`)));
       });
-      for (const [name, port] of [["WASM", benchWasm.httpServer.address().port], ["Native", 5492]]) {
+      for (const [name, port] of [["WASM", basicWasm.httpServer.address().port], ["Native", 5492]]) {
         for (const p of ["/@vite/client", "/src/main.ts", "/src/styles.css", "/src/data.json", "/src/modules/mod1.ts", "/src/large/mod1.ts"]) {
           const r = await fetch(`http://127.0.0.1:${port}${p}`);
           assert.equal(r.status, 200, `${name} ${p} status`);
-          assertParsesAsEsm(await r.text(), `${name} bench/app ${p}`);
+          assertParsesAsEsm(await r.text(), `${name} test/fixtures/basic ${p}`);
         }
       }
     } finally {
-      benchNative.kill("SIGKILL");
-      await benchWasm.close();
+      basicNative.kill("SIGKILL");
+      await basicWasm.close();
     }
   });
 } finally {
