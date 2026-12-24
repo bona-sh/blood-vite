@@ -11,7 +11,7 @@ const note = (event) => fs.appendFileSync(process.env.JSON_CONFIG_LOG, JSON.stri
 const OF_THE_SUITE = new Set(["vite-plugin-throw-html-parse-error"]);
 const TOOLS = /\.(scss|sass|less|styl|stylus|pug|vue|svelte)(?:$|\?)/;
 
-function withoutCode(value, at, found) {
+export function withoutCode(value, at, found) {
   if (typeof value === "function") { found.push(at); return undefined; }
   if (value instanceof RegExp) { found.push(`${at} (RegExp, kept)`); return value; }
   if (Array.isArray(value)) return value.map((v, i) => withoutCode(v, `${at}[${i}]`, found)).filter((v) => v !== undefined);

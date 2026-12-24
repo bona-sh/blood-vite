@@ -78,6 +78,7 @@ export function createBuilder(...args) {
  * `server`, `bin`, `timeout` and `workers`.
  */
 export async function runPlaygrounds(project, checkout, target, filters) {
+  checkout = fs.realpathSync(checkout);
   const viteDir = fs.realpathSync(path.join(checkout, "packages/vite"));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bv-conformance-"));
   const removeTmp = () => fs.rmSync(tmp, { recursive: true, force: true });

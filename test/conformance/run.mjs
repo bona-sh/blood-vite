@@ -9,6 +9,7 @@
 //   node test/conformance/run.mjs --control          rebuild the list of tests that count
 //   node test/conformance/run.mjs --native           start every project with the command `vite`
 //   node test/conformance/run.mjs --native --update  record who served which spec
+//   node test/conformance/run.mjs --reduced          --native, without the plugins and functions of the configs
 //   node test/conformance/run.mjs css hmr            only these playgrounds
 //
 // Without a flag it is the Node engine that is tested, by createServer() as the suite calls it. With
@@ -18,6 +19,11 @@
 // is counted apart for the specs that the native program served to the end, for those that it gave to
 // Node while they ran, and for those that Node had from the start. native.json says who has to serve
 // which spec and why, and which tests are known to fail; any other outcome fails the run.
+//
+// Few playgrounds have a config that the native program takes, so --reduced also asks it for those
+// that only have it without their plugins and functions. What real Vite passes that way is in
+// native/fixtures/playgrounds.json. This says how much of a dev server the program is, not what a
+// user gets, and its numbers are never added to the others. Every such test has to pass.
 //
 // A test counts only when real Vite passes it, the target really started a dev server in
 // that spec file, and a server that answers nothing fails it (see null-server.mjs). A run
@@ -36,8 +42,8 @@ const nativeFile = path.join(here, "native.json");
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith("--")));
 const filters = args.filter((a) => !a.startsWith("--"));
-const unknown = [...flags].filter((f) => !["--update", "--vite", "--control", "--native"].includes(f));
-if (unknown.length || flags.size > (flags.has("--native") && flags.has("--update") ? 2 : 1)) stop(`unknown or conflicting flags: ${[...flags].join(" ")}\nflags: --update --vite --control --native (one at a time, or --native --update)`);
+const unknown = [...flags].filter((f) => !["--update", "--vite", "--control", "--native", "--reduced"].includes(f));
+if (unknown.length || flags.size > (flags.has("--native") && flags.has("--update") ? 2 : 1)) stop(`unknown or conflicting flags: ${[...flags].join(" ")}\nflags: --update --vite --control --native --reduced (one at a time, or --native --update)`);
 const checkout = setup();
 checkFilters(checkout, filters);
 
@@ -121,6 +127,11 @@ if (flags.has("--native")) {
   process.exitCode = await native(await timed("native"));
   process.exit();
 }
+if (flags.has("--reduced")) {
+  process.env.CONFORMANCE_REDUCED = "1";
+  process.exitCode = reduced(await timed("native"));
+  process.exit();
+}
 const { passed, failures, starts, usedBlood } = await timed("blood");
 const now = counted.filter((id) => passed.has(id));
 const nowSet = new Set(now);
@@ -152,6 +163,36 @@ if (flags.has("--update")) {
     console.log(`\n${lost.length} REGRESSED:\n  ${lost.slice(0, 40).join("\n  ")}`);
     process.exit(1);
   }
+}
+
+/** The specs that the native program served without the code in their config. Answers the exit status. */
+function reduced({ passed, failures, events }) {
+  const plain = JSON.parse(fs.readFileSync(path.join(here, "../../native/fixtures/playgrounds.json"), "utf8"));
+  const sides = {};
+  const wrong = [];
+  for (const e of events.filter((e) => e.event === "side")) {
+    (sides[e.spec] ??= new Set()).add(e.side === "native" && e.events.some((l) => l.event === "fallback") ? "mixed" : e.side);
+    if (e.differences?.length) wrong.push(`${e.spec}: ${e.differences.join("; ")}`);
+    if (e.wrong) stop(`This run proves nothing: ${e.spec}: ${e.wrong}`);
+  }
+  let good = 0;
+  let all = 0;
+  const lost = [];
+  for (const [spec, row] of Object.entries(plain).filter(([spec]) => sides[spec]?.size === 1 && sides[spec].has("native"))) {
+    if (row.reads || row.tools || row.ssr || row.middlewareMode || !row.passed) continue;
+    const asked = counted.filter((id) => id.startsWith(`${spec} > `) && !OF_THE_SUITE.has(id) && !(row.failed ?? []).some((f) => id.startsWith(`${spec} > ${f}`)));
+    const bad = asked.filter((id) => !passed.has(id));
+    all += asked.length;
+    good += asked.length - bad.length;
+    lost.push(...bad);
+    console.log(`  ${`${asked.length - bad.length}/${asked.length}`.padEnd(7)} ${spec}${bad.map((id) => `\n            fails: ${id.slice(spec.length + 3)}`).join("")}${bad.length ? `\n            ${failures[spec]?.slice(0, 200) ?? ""}` : ""}`);
+  }
+  console.log(`\nWithout the code in their configs the native program served ${all} tests that pass with Vite that way, and ${good} pass.`);
+  const others = Object.entries(plain).filter(([spec, row]) => sides[spec] && !sides[spec].has("native") && !row.reads && !row.tools && !row.ssr && !row.middlewareMode && row.passed);
+  if (others.length) console.log(`Node still had these, where Vite passes more tests:\n${others.map(([spec, row]) => `  ${String(row.passed).padEnd(4)} ${spec}   ${events.find((e) => e.event === "side" && e.spec === spec && e.reason)?.reason ?? "a Node program"}`).join("\n")}`);
+  if (wrong.length) console.log(`\nTHE CONFIG WAS READ OTHER THAN BY VITE:\n  ${wrong.join("\n  ")}`);
+  if (!all) stop("no spec was served by the native program");
+  return lost.length || wrong.length ? 1 : 0;
 }
 
 /** Who served each spec, and what came of it. Answers the exit status. */

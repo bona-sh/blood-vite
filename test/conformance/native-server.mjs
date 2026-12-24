@@ -11,6 +11,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { withoutCode } from "../../native/fixtures/json-config-server.mjs";
 import { differences, startCommand, valuesOf } from "../native.mjs";
 import { command, environment, note, program, sleep } from "./native-command.mjs";
 
@@ -25,6 +26,17 @@ function configOf(root) {
   return variant !== "__tests__" && fs.existsSync(file) ? ["--config", file] : [];
 }
 
+/** With --reduced: the config of the project without its plugins and functions, in a file of its own. */
+async function reduced(vite, root, [, from]) {
+  const { config = {} } = await vite.loadConfigFromFile({ command: "serve", mode: "development" }, from, root, "silent") ?? {};
+  const { plugins, ...rest } = config;
+  const source = (v) => v instanceof RegExp ? String(v) : Array.isArray(v) ? `[${v.map(source).join(", ")}]`
+    : v && typeof v === "object" ? `{ ${Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => `${JSON.stringify(k)}: ${source(x)}`).join(", ")} }` : String(JSON.stringify(v));
+  const file = path.join(root, "vite.config.reduced.mjs");
+  fs.writeFileSync(file, `export default ${source(withoutCode(rest, "", []))};\n`);
+  return ["--config", file];
+}
+
 export async function createServer(inline = {}) {
   const vite = await load();
   // The suite's own start has this logger and no file. Anything else is a spec that is a Node program,
@@ -35,7 +47,7 @@ export async function createServer(inline = {}) {
     return vite.createServer(inline);
   }
   const { root, customLogger: logger } = inline;
-  const args = configOf(root);
+  const args = process.env.CONFORMANCE_REDUCED ? await reduced(vite, root, configOf(root)) : configOf(root);
   const said = JSON.parse(execFileSync(command, args, { cwd: root, env: { ...environment(), BLOOD_VITE_ENGINE: "print" }, encoding: "utf8" }));
   if (said.engine !== "native") {
     note({ event: "side", side: "fallback", reason: said.reason });
