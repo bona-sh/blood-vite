@@ -235,6 +235,8 @@ export const scenarios = {
   plain: {
     app: "vanilla-ts",
     overlay: "plain",
+    // Written here, because git may change how the lines of a file end.
+    prepare: write("src/lib/crlf.ts", 'import { one } from "./one.mjs"\r\nexport const crlf: number = one\r\n'),
     async run(t) {
       await t.page("first load", "/");
       await t.page("a page in a folder", "/sub/");

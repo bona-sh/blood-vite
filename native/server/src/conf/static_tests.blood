@@ -42,6 +42,7 @@ test "read_static takes what a config file has for certain" {
         assert proven("export default ({ mode }) => ({ base: mode === 'production' ? '/x/' : '/' })") == "{base:\"/\",}"
         assert proven("const port = 5000\nexport default () => { const base = '/'; return { base, server: { port } } }") == "{base:\"/\",server:{port:5000,},}"
         assert proven("const a = { x: 1 }\nexport default { ...a, y: `v$${a.x}`, z: !true } satisfies object") == "{x:1,y:\"v1\",z:false,}"
+        assert proven("export default { define: { a: JSON.stringify('x'), b: JSON.stringify({ c: [1, null] }) } }") == "{define:{a:\"\\\"x\\\"\",b:\"{\\\"c\\\":[1,null]}\",},}"
         // Only a problem for who needs it.
         assert proven("export default { build: { rollupOptions: { output: { manualChunks: (id) => id } } } }") == "{build:{rollupOptions:{output:{manualChunks:unknown(`manualChunks`),},},},}"
     }

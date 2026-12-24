@@ -146,7 +146,6 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
             else if rest.starts_with(".glob") { fail state.Unsupported { why: "`import.meta.glob`" } }
             continue
         }
-        if i.kind == .Star { continue }
         if i.type_only { continue }
         if i.glob { fail state.Unsupported { why: "a dynamic import with variables" } }
         let dynamic = i.kind == .Dynamic

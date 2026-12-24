@@ -30,14 +30,15 @@ pub fn of_itself(code: str, source: str) -> str {
 }
 
 /// The map of a script that is a part of `file`, as `new MagicString(whole).snip(from, to)` makes it.
-pub fn of_part(whole: str, from: u64, to: u64, file: str) -> str {
+/// `content` is the file, and `whole` what the page was when the script was found in it.
+pub fn of_part(whole: str, from: u64, to: u64, file: str, content: str) -> str {
     let out = std.bytes.Bytes.with_capacity(whole.len() + (to - from) * 3 + 128)
     out.push_str("{\"version\":3,\"file\":")
     text.push_quoted(mut out, file)
     out.push_str(",\"sources\":[")
     text.push_quoted(mut out, url.base_name(file).to_owned())
     out.push_str("],\"sourcesContent\":[")
-    text.push_quoted(mut out, whole)
+    text.push_quoted(mut out, content)
     out.push_str("],\"names\":[],\"mappings\":\"")
     push_words(mut out, whole, from, to)
     out.push_str("\"}")

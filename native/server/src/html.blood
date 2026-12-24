@@ -238,8 +238,9 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
                 continue
             }
             let own = "$path?html-proxy&index=$index.js"
+            // The page can be asked for by another name, so the script belongs to the file.
+            state.State.put_inline("$file?html-proxy&index=${index}.js", content, maps.of_part(s, from, end, file, given))
             index += 1
-            state.State.put_inline(own, content, maps.of_part(s, from, end, file))
             inline.push(own.clone())
             warm.push(own.clone())
             edits.push(Edit { from: open, to: at, with: "<script type=\"module\" src=\"${text.escape_html(resolve.browser_url(site.config, own))}\"></script>" })
@@ -293,7 +294,7 @@ priv fn state.Site.visit(site: state.Site, a: Attr, path: str, original: str, fa
     let relative = u.starts_with(".") || (text.is_word(u.byte(0)) && !u.contains(":"))
     if (u.starts_with("/") && !u.starts_with("//")) || (relative && fallback) {
         // `path.posix.join(base, url)`
-        u = url.join(site.config.base, u)
+        u = url.normalize(url.join(site.config.base, u))
     }
     if request_url(u, original) is .Some(asked) {
         if has_entity { fail odd("a URL with `&`") }

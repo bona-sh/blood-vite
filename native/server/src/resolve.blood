@@ -29,12 +29,11 @@ priv fn is_bare(spec: str) -> bool { !spec.starts_with("/") && !spec.starts_with
 /// The id of what `spec` means in `importer`, or nothing when it is not there.
 pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { tools.Native, std.sys.Fs } fails { state.Unsupported } {
     let wanted = alias(site.config, spec) ?? spec.clone()
-    // `vite:html-inline-proxy` and `vite:asset` keep what is theirs.
-    if url.is_html_proxy(wanted) { return .Some(wanted) }
     let found = site.resolver.resolve(wanted, importer, tools.Ask { kind, entry: false, scan: false }) catch {
         tools.Failed { .. } => fail state.Unsupported { why: "the import `$spec`" }
     }
     let .Some(r) = move found else {
+        // `vite:asset` keeps what is in `public/`.
         if (url.is_asset(url.clean(wanted)) || url.has_word(wanted, "url")) && is_public(site, wanted) { return .Some(wanted) }
         return .None
     }

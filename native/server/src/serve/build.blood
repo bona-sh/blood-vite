@@ -294,8 +294,11 @@ priv fn final_map(map: str, file: str) -> graph.Mapped {
 }
 
 priv fn style(site: state.Site, id: str, source: str, files: Vec<graph.Stamp>) -> Made needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Broken, state.Unsupported } {
-    let content = without_bom(css.compile(id, source)?)
+    let whole = css.compile(id, source)?
+    let content = without_bom(whole)
     if url.is_direct(id) {
+        // Only what goes into JavaScript loses its byte order mark.
+        content = whole
         let _ = state.State.link(id, [], [], true)
         return Made { built: graph.Built { etag: text.etag(std.bytes.of_str(content)), code: content, map: .Empty, is_css: true, files: files.clone() }, warm: [] }
     }

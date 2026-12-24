@@ -251,6 +251,7 @@ priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } 
                 "__filename" => Val.Str(r.file.clone())
                 "process" => Val.Import("process.default")
                 "URL" => Val.Import("url.URL")
+                "JSON" => Val.Import("JSON.default")
                 _ => fail no("`$name`", n)
             }
         }
@@ -345,6 +346,7 @@ priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } 
                 }
                 if module == "process.env" { return if std.sys.Env.var(name) is .Some(x) { Val.Str(x.clone()) } else { Val.Undefined } }
                 if module.ends_with("path.default") || module.ends_with("path.*") { return .Import("path.$name") }
+                if module == "JSON.default" && name == "stringify" { return .Import("JSON.stringify") }
                 fail no("`$name`", n)
             }
             if v is .Object { .. } { return if v.get(name) is .Some(x) { known(x.to_owned())? } else { Val.Undefined } }
@@ -397,6 +399,13 @@ priv fn Reader.called(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env }
         let options: Vec<Val> = []
         for i in 0..args.len() { if args.at_view(i) is .Some(a) { options.push(r.value(a)?) } }
         return .Plugin { package: "@vitejs/plugin-react", options }
+    }
+    if name == "JSON.stringify" {
+        let .Some(a) = args.at_view(0) else { fail no("`JSON.stringify()`", n) }
+        let v = r.value(a)?
+        if args.len() != 1 { fail no("`JSON.stringify()` like this", n) }
+        if v == Val.Undefined { return .Undefined }
+        return .Str(to_json(v) ?? { fail no("`JSON.stringify()` of this", n) })
     }
     let function: str = if text.rfind(name, ".") is .Some(at) { name[at + 1..].clone() } else { "" }
     let package: str = name[0..name.len() - function.len()].clone()
