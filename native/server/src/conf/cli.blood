@@ -135,3 +135,244 @@ pub fn read_cli(args: Vec<str>) -> Cli fails { Decline } {
     if positional.len() == from + 1 { c.root = positional[from].clone() }
     c
 }
+
+/// CLI options for `vite preview`.
+pub struct PreviewCli {
+    root: str = ""
+    config: Option<str> = .None
+    base: Option<str> = .None
+    log_level: Option<term.Level> = .None
+    clear_screen: Option<bool> = .None
+    mode: Option<str> = .None
+    host: Host = .Default
+    port: Option<u16> = .None
+    strict_port: Option<bool> = .None
+    cors: Option<bool> = .None
+    out_dir: Option<str> = .None
+}
+
+/// CLI options for `vite build`.
+pub struct BuildCli {
+    root: str = ""
+    config: Option<str> = .None
+    base: Option<str> = .None
+    log_level: Option<term.Level> = .None
+    clear_screen: Option<bool> = .None
+    mode: Option<str> = .None
+    out_dir: Option<str> = .None
+    assets_dir: Option<str> = .None
+    assets_inline_limit: Option<u64> = .None
+    minify: Option<bool> = .None
+    sourcemap: Option<str> = .None
+    empty_out_dir: Option<bool> = .None
+}
+
+/// Top-level command selected on the CLI.
+pub enum Command {
+    Dev(Cli)
+    Preview(PreviewCli)
+    Build(BuildCli)
+}
+
+priv fn quiet_decline(why: str) -> Decline { Decline { why: why.clone(), quiet: true } }
+
+priv fn parse_log_level(given: str) -> term.Level fails { Decline } {
+    match given {
+        "info" => term.Level.Info
+        "warn" => term.Level.Warn
+        "error" => term.Level.Error
+        "silent" => term.Level.Silent
+        _ => fail quiet_decline("the log level `$given` is unknown")
+    }
+}
+
+priv fn parse_port(given: str) -> u16 fails { Decline } {
+    let n = std.num.parse_u64(given) catch { _ => fail quiet_decline("the port `$given` is no number") }
+    if n > 65535 { fail quiet_decline("the port $n is too high") }
+    n.to_u16()
+}
+
+/// Detects `"build"` or `"preview"` subcommand from `args` (if present as first positional).
+priv fn subcommand_of(args: Vec<str>) -> Option<str> {
+    let i: u64 = 0
+    while i < args.len() {
+        let arg: view str = args[i]
+        i += 1
+        if !arg.starts_with("-") || arg == "-" {
+            if arg == "build" || arg == "preview" { return .Some(arg.to_owned()) }
+            return .None
+        }
+        if arg == "--" { return .None }
+        if arg.starts_with("--") {
+            if text.find(arg, "=").is_some() { continue }
+            let name = camel(arg[2..])
+            if name == "config" || name == "base" || name == "logLevel" || name == "mode" || name == "port" || name == "outDir" || name == "assetsDir" || name == "assetsInlineLimit" || name == "host" {
+                if is_value(args, i) { i += 1 }
+            }
+        } else if arg == "-c" || arg == "-l" || arg == "-m" {
+            if is_value(args, i) { i += 1 }
+        }
+    }
+    .None
+}
+
+/// Parses `vite preview [root]` flags, quietly declining unsupported options to Node.
+pub fn read_preview_cli(args: Vec<str>) -> PreviewCli fails { Decline } {
+    let c = PreviewCli {}
+    let i: u64 = 0
+    let positional: Vec<str> = []
+    while i < args.len() {
+        let arg: view str = args[i]
+        i += 1
+        if !arg.starts_with("-") || arg == "-" { positional.push(arg.to_owned()); continue }
+        if arg == "--" { fail quiet_decline("the command line has `--`") }
+        let name: str = ""
+        let value: Option<str> = .None
+        if arg.starts_with("--") {
+            let end = text.find(arg, "=") ?? arg.len()
+            name = camel(arg[2..end])
+            if end < arg.len() { value = .Some(arg[end + 1..].clone()) }
+        } else {
+            name = match arg {
+                "-c" => "config"
+                "-l" => "logLevel"
+                "-m" => "mode"
+                _ => fail quiet_decline("the command line has `$arg`")
+            }
+        }
+        let on = true
+        if name.starts_with("no") && name.len() > 2 && arg.starts_with("--no-") { on = false; name = camel(arg[5..]) }
+        if name == "strictPort" || name == "cors" || name == "clearScreen" {
+            if value is .Some(v) {
+                if v == "false" { on = false } else if v != "true" { fail quiet_decline("the command line has `$arg`") }
+            } else if is_value(args, i) && (args[i] == "true" || args[i] == "false") { fail quiet_decline("the command line has `$arg ${args[i]}`") }
+            match name {
+                "strictPort" => c.strict_port = .Some(on)
+                "cors" => c.cors = .Some(on)
+                "clearScreen" => c.clear_screen = .Some(on)
+                _ => ()
+            }
+            continue
+        }
+        if !on {
+            if name == "host" { c.host = .Off; continue }
+            fail quiet_decline("the command line has `$arg`")
+        }
+        if value.is_none() && is_value(args, i) { value = .Some(args[i].clone()); i += 1 }
+        if name == "host" {
+            c.host = if value is .Some(v) { Host.Name(v.clone()) } else { Host.All }
+            if c.host == Host.Name("true") { c.host = .All }
+            continue
+        }
+        let known = name == "config" || name == "base" || name == "logLevel" || name == "mode" || name == "port" || name == "outDir"
+        if !known { fail quiet_decline("the command line has `$arg`") }
+        let .Some(given) = move value else { fail quiet_decline("`$arg` has no value") }
+        match name {
+            "config" => c.config = .Some(move given)
+            "base" => c.base = .Some(move given)
+            "mode" => c.mode = .Some(move given)
+            "outDir" => c.out_dir = .Some(move given)
+            "logLevel" => c.log_level = .Some(parse_log_level(given)?)
+            _ => c.port = .Some(parse_port(given)?)
+        }
+    }
+    if positional.is_empty() || positional[0] != "preview" { fail quiet_decline("not preview") }
+    if positional.len() > 2 { fail quiet_decline("the command line has two folders") }
+    if positional.len() == 2 { c.root = positional[1].clone() }
+    c
+}
+
+/// Parses `vite build [root]` flags, quietly declining unsupported options to Node.
+pub fn read_build_cli(args: Vec<str>) -> BuildCli fails { Decline } {
+    let c = BuildCli {}
+    let i: u64 = 0
+    let positional: Vec<str> = []
+    while i < args.len() {
+        let arg: view str = args[i]
+        i += 1
+        if !arg.starts_with("-") || arg == "-" { positional.push(arg.to_owned()); continue }
+        if arg == "--" { fail quiet_decline("the command line has `--`") }
+        let name: str = ""
+        let value: Option<str> = .None
+        if arg.starts_with("--") {
+            let end = text.find(arg, "=") ?? arg.len()
+            name = camel(arg[2..end])
+            if end < arg.len() { value = .Some(arg[end + 1..].clone()) }
+        } else {
+            name = match arg {
+                "-c" => "config"
+                "-l" => "logLevel"
+                "-m" => "mode"
+                _ => fail quiet_decline("the command line has `$arg`")
+            }
+        }
+        let on = true
+        if name.starts_with("no") && name.len() > 2 && arg.starts_with("--no-") { on = false; name = camel(arg[5..]) }
+        if name == "clearScreen" || name == "emptyOutDir" {
+            if value is .Some(v) {
+                if v == "false" { on = false } else if v != "true" { fail quiet_decline("the command line has `$arg`") }
+            } else if is_value(args, i) && (args[i] == "true" || args[i] == "false") { fail quiet_decline("the command line has `$arg ${args[i]}`") }
+            if name == "clearScreen" { c.clear_screen = .Some(on) } else { c.empty_out_dir = .Some(on) }
+            continue
+        }
+        if name == "minify" {
+            if !on { c.minify = .Some(false); continue }
+            if value.is_none() && is_value(args, i) && (args[i] == "false" || args[i] == "true" || args[i] == "oxc" || args[i] == "esbuild" || args[i] == "terser") {
+                value = .Some(args[i].clone())
+                i += 1
+            }
+            if value is .Some(v) {
+                if v == "false" { c.minify = .Some(false) }
+                else if v == "true" || v == "oxc" { c.minify = .Some(true) }
+                else { fail quiet_decline("`--minify $v`") }
+            } else {
+                c.minify = .Some(true)
+            }
+            continue
+        }
+        if name == "sourcemap" {
+            if !on { c.sourcemap = .Some("false"); continue }
+            if value.is_none() && is_value(args, i) && (args[i] == "false" || args[i] == "true" || args[i] == "inline" || args[i] == "hidden") {
+                value = .Some(args[i].clone())
+                i += 1
+            }
+            let v = value ?? "true"
+            if v == "false" || v == "true" || v == "inline" || v == "hidden" {
+                c.sourcemap = .Some(v)
+            } else {
+                fail quiet_decline("`--sourcemap $v`")
+            }
+            continue
+        }
+        if !on { fail quiet_decline("the command line has `$arg`") }
+        if value.is_none() && is_value(args, i) { value = .Some(args[i].clone()); i += 1 }
+        let known = name == "config" || name == "base" || name == "logLevel" || name == "mode" || name == "outDir" || name == "assetsDir" || name == "assetsInlineLimit"
+        if !known { fail quiet_decline("the command line has `$arg`") }
+        let .Some(given) = move value else { fail quiet_decline("`$arg` has no value") }
+        match name {
+            "config" => c.config = .Some(move given)
+            "base" => c.base = .Some(move given)
+            "mode" => c.mode = .Some(move given)
+            "outDir" => c.out_dir = .Some(move given)
+            "assetsDir" => c.assets_dir = .Some(move given)
+            "logLevel" => c.log_level = .Some(parse_log_level(given)?)
+            _ => {
+                let n = std.num.parse_u64(given) catch { _ => fail quiet_decline("`--assetsInlineLimit $given`") }
+                c.assets_inline_limit = .Some(n)
+            }
+        }
+    }
+    if positional.is_empty() || positional[0] != "build" { fail quiet_decline("not build") }
+    if positional.len() > 2 { fail quiet_decline("the command line has two folders") }
+    if positional.len() == 2 { c.root = positional[1].clone() }
+    c
+}
+
+/// Parses dev, preview, or build command lines.
+pub fn read_command(args: Vec<str>) -> Command fails { Decline } {
+    if subcommand_of(args) is .Some(sub) {
+        if sub == "preview" { return .Preview(read_preview_cli(args)?) }
+        if sub == "build" { return .Build(read_build_cli(args)?) }
+    }
+    .Dev(read_cli(args)?)
+}

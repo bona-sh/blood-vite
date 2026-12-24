@@ -1,0 +1,1286 @@
+/// Native `vite build`: production bundling with Rolldown 1.5.1 + Oxc + Lightning CSS.
+namespace build
+
+pub shareable extern service Hooks {
+    @c_symbol("blood_vite_build_hook")
+    fn build_hook() -> std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>
+}
+
+pub enum BuildEnd {
+    Ok
+    Error
+    Fallback { why: str }
+}
+
+priv const UNSUPPORTED_PREFIX: str = "__BV_UNSUPPORTED__:"
+priv const PUBLIC_PREFIX: str = "\0bv-public:"
+
+priv fn bytes_str(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// Reads the entire contents of `fd` using thread-safe `pread` from offset 0.
+priv fn pread_all(fd: i32) -> str needs { std.os.Libc } {
+    if fd < 0 { return "" }
+    let out = std.bytes.Bytes.new()
+    let buf: Vec<u8> = Vec.from_fn(4096) { _ => 0 }
+    let off: i64 = 0
+    loop {
+        let got = std.os.Libc.pread(fd, mut buf.items.slice_mut(0, buf.len()), off) catch { std.os.Errno { .. } => break }
+        if got <= 0 { break }
+        let n = got.to_u64()
+        out.push_bytes(buf.view_of()[0..n])
+        off += got
+    }
+    text.of(move out)
+}
+
+priv fn libc_is_file(path: str) -> bool needs { std.os.Libc } {
+    let raw = std.os.Libc.open(path, std.os.O_RDONLY, 0) catch { std.os.Errno { .. } => return false }
+    defer { let _ = try std.os.close(std.os.from_raw(raw)) }
+    let st = std.sys.stat_of(0, 0)
+    let _ = std.os.Libc.fstat(raw, mut st) catch { std.os.Errno { .. } => return false }
+    std.sys.stat_meta(st).kind == .File
+}
+
+priv fn libc_read_bytes(path: str) -> Option<Vec<u8>> needs { std.os.Libc } {
+    let raw = std.os.Libc.open(path, std.os.O_RDONLY, 0) catch { std.os.Errno { .. } => return .None }
+    defer { let _ = try std.os.close(std.os.from_raw(raw)) }
+    let out: Vec<u8> = []
+    let buf: Vec<u8> = Vec.from_fn(16384) { _ => 0 }
+    loop {
+        let got = std.os.Libc.read(raw, mut buf.items.slice_mut(0, buf.len())) catch { std.os.Errno { .. } => return .None }
+        if got <= 0 { break }
+        let n = got.to_u64()
+        for i in 0..n { out.push(buf[i]) }
+    }
+    .Some(move out)
+}
+
+priv fn libc_read_text(path: str) -> Option<str> needs { std.os.Libc } {
+    let .Some(bytes) = libc_read_bytes(path) else { return .None }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+priv fn libc_append_line(fd: i32, line: str) needs { std.os.Libc } {
+    if fd < 0 { return }
+    let _ = try std.os.Libc.write(fd, std.bytes.of_str("$line\n").view_of())
+}
+
+priv fn libc_is_public(public_dir: str, rel: str) -> bool needs { std.os.Libc } {
+    if public_dir.is_empty() || !rel.starts_with("/") || rel.contains("\0") { return false }
+    let norm = url.normalize(url.clean(rel).to_owned())
+    if norm.ends_with("/") { return false }
+    libc_is_file("$public_dir$norm")
+}
+
+priv struct HookCfg {
+    root: str
+    base: str
+    public_dir: str
+    assets_dir: str
+    inline_limit: u64
+    resolver: u64
+    aliases: Vec<conf.Alias>
+}
+
+priv fn parse_hook_cfg(cfg_fd: i32) -> Option<HookCfg> needs { std.os.Libc } {
+    let raw = pread_all(cfg_fd)
+    if raw.is_empty() { return .None }
+    let v = (try std.json.Value.parse(raw)).ok() ?? { return .None }
+    let root = if v.get_view("root") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let base = if v.get_view("base") is .Some(x) { x.as_str() ?? "/" } else { "/" }
+    let public_dir = if v.get_view("publicDir") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let assets_dir = if v.get_view("assetsDir") is .Some(x) { x.as_str() ?? "assets" } else { "assets" }
+    let inline_limit = if v.get_view("inlineLimit") is .Some(x) { x.as_u64() ?? 4096 } else { 4096 }
+    let resolver = if v.get_view("resolver") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+    let aliases: Vec<conf.Alias> = []
+    if v.get_view("aliases") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(pair) = list.at_view(i) else { continue }
+            let find = if pair.at_view(0) is .Some(a) { a.as_str() ?? "" } else { "" }
+            let to = if pair.at_view(1) is .Some(b) { b.as_str() ?? "" } else { "" }
+            if !find.is_empty() { aliases.push(conf.Alias { find, to }) }
+        }
+    }
+    .Some(HookCfg { root, base, public_dir, assets_dir, inline_limit, resolver, aliases })
+}
+
+priv fn serialize_hook_cfg(c: BuildConfig, resolver: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"root\":${text.quote(c.root)},\"base\":${text.quote(c.base)},\"publicDir\":${text.quote(c.public_dir)},\"assetsDir\":${text.quote(c.assets_dir)},\"inlineLimit\":${c.inline_limit},\"resolver\":$resolver,\"aliases\":[")
+    for i in 0..c.aliases.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_str("[${text.quote(c.aliases[i].find)},${text.quote(c.aliases[i].to)}]")
+    }
+    out.push_str("]}")
+    text.of(move out)
+}
+
+priv fn is_unsupported_ext(path: str) -> Option<str> {
+    let clean = url.clean(path)
+    let ext = text.lower(url.extension(clean).to_owned())
+    match ext {
+        ".vue" | ".svelte" | ".astro" | ".marko" | ".imba" | ".scss" | ".sass" | ".less" | ".styl" | ".stylus" | ".pcss" | ".postcss" | ".sss" | ".wasm" => .Some(ext)
+        _ => .None
+    }
+}
+
+priv fn apply_alias(aliases: Vec<conf.Alias>, spec: str) -> Option<str> {
+    for a in aliases {
+        if spec == a.find || (spec.starts_with(a.find) && spec.byte(a.find.len()) == '/') {
+            return .Some("${a.to}${spec[a.find.len()..]}")
+        }
+    }
+    .None
+}
+
+priv fn hash_bytes(bytes: [u8]) -> str {
+    let all = std.enc.hex_32(std.crypto.sha256(bytes))
+    all[0..8].clone()
+}
+
+priv fn hashed_asset_name(assets_dir: str, src_path: str, bytes: [u8]) -> str {
+    let base = url.base_name(src_path)
+    let ext = url.extension(src_path)
+    let stem: str = if ext.is_empty() { base.to_owned() } else { base[0..base.len() - ext.len()].clone() }
+    let h = hash_bytes(bytes)
+    if assets_dir.is_empty() { "$stem-$h$ext" } else { "$assets_dir/$stem-$h$ext" }
+}
+
+priv fn data_uri_of(src_path: str, bytes: [u8]) -> str {
+    let kind = mime.of(src_path) ?? "application/octet-stream"
+    let b64 = std.enc.base64_str(bytes, .Standard)
+    "data:$kind;base64,$b64"
+}
+
+priv fn is_public_file(public_dir: str, rel: str) -> bool needs { std.sys.Fs } {
+    if public_dir.is_empty() || !rel.starts_with("/") || rel.contains("\0") { return false }
+    let norm = url.normalize(url.clean(rel).to_owned())
+    if norm.ends_with("/") { return false }
+    conf.is_file("$public_dir$norm")
+}
+
+/// Checks for `new URL(..., import.meta.url)` in user code.
+priv fn has_new_url(code: str) -> bool {
+    let from: u64 = 0
+    while text.find(code, "import.meta.url", from) is .Some(at) {
+        from = at + 15
+        let i = at
+        while i > 0 && (code.byte(i - 1) == ' ' || code.byte(i - 1) == '\n' || code.byte(i - 1) == '\t' || code.byte(i - 1) == '\r') { i -= 1 }
+        if i > 0 && code.byte(i - 1) == ',' { return true }
+    }
+    false
+}
+
+/// Parses `exports` from lightningcss's JSON output into `Vec<css.Export>`.
+priv fn parse_css_exports(found_json: str) -> Vec<css.Export> fails { Fallback } {
+    let out: Vec<css.Export> = []
+    if found_json.is_empty() { return out }
+    let v = (try std.json.Value.parse(found_json)).ok() ?? { return out }
+    let .Some(ex) = v.get_view("exports") else { return out }
+    match ex {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let key = keys[i].clone()
+                let entry = values[i].clone()
+                let scoped = if entry.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+                if scoped.is_empty() { continue }
+                let value = scoped.clone()
+                if entry.get_view("composes") is .Some(list) && list.len() > 0 {
+                    for j in 0..list.len() {
+                        let .Some(c) = list.at_view(j) else { continue }
+                        let kind = if c.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+                        let cname = if c.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+                        if kind == "local" || kind == "global" {
+                            if !cname.is_empty() { value.push(" $cname") }
+                        } else {
+                            fail Fallback { why: "CSS Modules composes from another file" }
+                        }
+                    }
+                }
+                out.push(css.Export { key, value })
+            }
+        }
+        _ => ()
+    }
+    out
+}
+
+priv fn css_module_opts(root: str, minify: bool) -> str {
+    "{\"projectRoot\":${text.quote(root)},\"minify\":$minify,\"analyzeDependencies\":{\"preserveImports\":true},\"cssModules\":{\"pattern\":\"_[local]_[hash]\",\"animation\":true,\"grid\":false,\"container\":false,\"customIdents\":false,\"dashedIdents\":false}}"
+}
+
+/// Rolldown plugin hook for native production builds.
+/// `user` packs `(cfg_fd << 32) | log_fd`: `cfg_fd` is read via MT-safe `pread`, `log_fd` is
+/// appended with `O_APPEND` for atomic cross-thread CSS/asset recording.
+@c_fn("blood_vite_build_hook")
+pub fn build_hook(user: u64, asked: u32, a: [u8], b: [u8], flags: u32, answer: u64) -> u32 needs { tools.Native, std.os.Libc } {
+    let to = tools.Answer.of(answer)
+    let id = bytes_str(a)
+    if asked == tools.ASK_TRANSFORM {
+        if !url.in_node_modules(id) && !id.starts_with("\0") {
+            let code = bytes_str(b)
+            if code.contains("import.meta.glob") {
+                to.set(.Main, "${UNSUPPORTED_PREFIX}import.meta.glob")
+                return tools.ANSWERED_ERROR
+            }
+            if has_new_url(code) {
+                to.set(.Main, "${UNSUPPORTED_PREFIX}new URL(..., import.meta.url)")
+                return tools.ANSWERED_ERROR
+            }
+        }
+        return tools.NO_ANSWER
+    }
+    let cfg_fd = (user >> 32).to_i32()
+    let log_fd = (user & 4294967295).to_i32()
+    if asked == tools.ASK_LOAD {
+        let clean = url.clean(id).to_owned()
+        let is_pub = id.starts_with(PUBLIC_PREFIX)
+        let is_raw = url.has_word(id, "raw")
+        let is_inline = url.has_word(id, "inline")
+        let is_url = url.has_word(id, "url")
+        let is_css_file = url.is_css(clean)
+        let is_asset_file = url.is_asset(clean)
+        if !is_pub && !is_raw && !is_inline && !is_url && !is_css_file && !is_asset_file {
+            if is_unsupported_ext(clean) is .Some(ext) {
+                to.set(.Main, "${UNSUPPORTED_PREFIX}$ext file `$clean`")
+                return tools.ANSWERED_ERROR
+            }
+            return tools.NO_ANSWER
+        }
+        let .Some(cfg) = parse_hook_cfg(cfg_fd) else { return tools.NO_ANSWER }
+        if is_pub {
+            let rel = id[PUBLIC_PREFIX.len()..].clone()
+            let out_url = url.normalize(url.join(cfg.base, rel))
+            to.set(.Main, "export default ${text.quote(out_url)};\n")
+            to.set(.ModuleType, "js")
+            return tools.ANSWERED
+        }
+        if is_unsupported_ext(clean) is .Some(ext) {
+            to.set(.Main, "${UNSUPPORTED_PREFIX}$ext file `$clean`")
+            return tools.ANSWERED_ERROR
+        }
+        if is_raw {
+            let .Some(content) = libc_read_text(clean) else {
+                to.set(.Main, "Failed to read `$clean`")
+                return tools.ANSWERED_ERROR
+            }
+            to.set(.Main, "export default ${text.quote(content)};\n")
+            to.set(.ModuleType, "js")
+            return tools.ANSWERED
+        }
+        if is_inline {
+            if is_css_file {
+                let .Some(source) = libc_read_text(clean) else {
+                    to.set(.Main, "Failed to read `$clean`")
+                    return tools.ANSWERED_ERROR
+                }
+                let res = tools.lightningcss(clean, source, "{\"projectRoot\":${text.quote(cfg.root)},\"minify\":true}") catch {
+                    tools.Failed { problems, .. } => {
+                        to.set(.Main, problems)
+                        return tools.ANSWERED_ERROR
+                    }
+                }
+                to.set(.Main, "export default ${text.quote(res.code)};\n")
+                to.set(.ModuleType, "js")
+                return tools.ANSWERED
+            }
+            let .Some(bytes) = libc_read_bytes(clean) else {
+                to.set(.Main, "Failed to read `$clean`")
+                return tools.ANSWERED_ERROR
+            }
+            to.set(.Main, "export default ${text.quote(data_uri_of(clean, bytes.view_of()))};\n")
+            to.set(.ModuleType, "js")
+            return tools.ANSWERED
+        }
+        if is_url {
+            let .Some(bytes) = libc_read_bytes(clean) else {
+                to.set(.Main, "Failed to read `$clean`")
+                return tools.ANSWERED_ERROR
+            }
+            let file_name = hashed_asset_name(cfg.assets_dir, clean, bytes.view_of())
+            libc_append_line(log_fd, "asset\t$file_name\t$clean")
+            let pub_url = url.join(cfg.base, file_name)
+            to.set(.Main, "export default ${text.quote(pub_url)};\n")
+            to.set(.ModuleType, "js")
+            return tools.ANSWERED
+        }
+        if is_css_file {
+            let lang = url.css_language(clean) ?? "css"
+            if lang != "css" {
+                to.set(.Main, "${UNSUPPORTED_PREFIX}.$lang file `$clean`")
+                return tools.ANSWERED_ERROR
+            }
+            libc_append_line(log_fd, "css\t$clean")
+            if url.is_css_module(clean) {
+                let .Some(source) = libc_read_text(clean) else {
+                    to.set(.Main, "Failed to read `$clean`")
+                    return tools.ANSWERED_ERROR
+                }
+                if text.lower(source).contains("@value") {
+                    to.set(.Main, "${UNSUPPORTED_PREFIX}@value in CSS module `$clean`")
+                    return tools.ANSWERED_ERROR
+                }
+                let res = tools.lightningcss(clean, source, css_module_opts(cfg.root, false)) catch {
+                    tools.Failed { problems, .. } => {
+                        to.set(.Main, problems)
+                        return tools.ANSWERED_ERROR
+                    }
+                }
+                let exports = parse_css_exports(res.found) catch { Fallback { why } => {
+                    to.set(.Main, "${UNSUPPORTED_PREFIX}$why")
+                    return tools.ANSWERED_ERROR
+                } }
+                to.set(.Main, css.exports_to_esm(exports))
+                to.set(.ModuleType, "js")
+                return tools.ANSWERED
+            }
+            to.set(.Main, "")
+            to.set(.ModuleType, "js")
+            return tools.ANSWERED
+        }
+        if is_asset_file {
+            let .Some(bytes) = libc_read_bytes(clean) else {
+                to.set(.Main, "Failed to read `$clean`")
+                return tools.ANSWERED_ERROR
+            }
+            if bytes.len() < cfg.inline_limit {
+                to.set(.Main, "export default ${text.quote(data_uri_of(clean, bytes.view_of()))};\n")
+            } else {
+                let file_name = hashed_asset_name(cfg.assets_dir, clean, bytes.view_of())
+                libc_append_line(log_fd, "asset\t$file_name\t$clean")
+                let pub_url = url.join(cfg.base, file_name)
+                to.set(.Main, "export default ${text.quote(pub_url)};\n")
+            }
+            to.set(.ModuleType, "js")
+            return tools.ANSWERED
+        }
+        return tools.NO_ANSWER
+    }
+    if asked == tools.ASK_RESOLVE {
+        let importer = bytes_str(b)
+        if url.has_word(id, "worker") || url.has_word(id, "sharedworker") {
+            to.set(.Main, "${UNSUPPORTED_PREFIX}worker import `$id`")
+            return tools.ANSWERED_ERROR
+        }
+        if is_unsupported_ext(id) is .Some(ext) {
+            to.set(.Main, "${UNSUPPORTED_PREFIX}$ext module `$id`")
+            return tools.ANSWERED_ERROR
+        }
+        let has_special_query = url.has_word(id, "raw") || url.has_word(id, "url") || url.has_word(id, "inline")
+        // Fast path: plain relative imports without special queries never match aliases or root-relative paths
+        if id.starts_with("./") || id.starts_with("../") {
+            if !has_special_query { return tools.NO_ANSWER }
+        }
+        let .Some(cfg) = parse_hook_cfg(cfg_fd) else { return tools.NO_ANSWER }
+        let aliased = apply_alias(cfg.aliases, id)
+        let wanted = aliased.clone() ?? id.clone()
+        let wanted_query = has_special_query || url.has_word(wanted, "raw") || url.has_word(wanted, "url") || url.has_word(wanted, "inline")
+        let clean_len = url.clean_len(wanted)
+        let clean_spec: str = wanted[0..clean_len].clone()
+        let query: str = wanted[clean_len..].clone()
+        let root_rel = false
+        if clean_spec.starts_with("/") && !clean_spec.starts_with("//") {
+            if !clean_spec.starts_with("${cfg.root}/") && !libc_is_file(clean_spec) {
+                if libc_is_file("${cfg.root}$clean_spec") {
+                    clean_spec = "${cfg.root}$clean_spec"
+                    root_rel = true
+                } else if libc_is_public(cfg.public_dir, clean_spec) {
+                    to.set(.Main, "$PUBLIC_PREFIX$clean_spec")
+                    return tools.ANSWERED
+                }
+            }
+        }
+        if aliased.is_some() || wanted_query || root_rel {
+            let resolver = tools.Resolver.of_number(cfg.resolver)
+            let how = tools.asked_of(flags)
+            let resolved = resolver.resolve(clean_spec, importer, tools.Ask { kind: how, entry: (flags & 16) != 0, scan: false }) catch {
+                tools.Failed { problems, .. } => {
+                    to.set(.Main, problems)
+                    return tools.ANSWERED_ERROR
+                }
+            }
+            let .Some(found) = resolved else {
+                if root_rel && libc_is_file(clean_spec) {
+                    to.set(.Main, "$clean_spec$query")
+                    return tools.ANSWERED
+                }
+                return tools.NO_ANSWER
+            }
+            if is_unsupported_ext(found.id) is .Some(ext) {
+                to.set(.Main, "${UNSUPPORTED_PREFIX}$ext module `${found.id}`")
+                return tools.ANSWERED_ERROR
+            }
+            to.set(.Main, "${found.id}$query")
+            return tools.ANSWERED
+        }
+        return tools.NO_ANSWER
+    }
+    tools.NO_ANSWER
+}
+
+// ---------------------------------------------------------------- HTML entry parsing & rewriting
+
+priv struct HtmlAttr {
+    name: str
+    value: str
+    from: u64
+    to: u64
+    has_value: bool
+}
+
+priv struct HtmlEdit {
+    from: u64
+    to: u64
+    with: str
+}
+
+priv struct HtmlEntry {
+    html_path: str
+    rel_out: str
+    entry_name: str
+    /// Source HTML with `%ENV%` applied
+    source: str
+    /// Local module `<script type="module" src="...">` resolved file paths
+    scripts: Vec<str>
+    /// Local `<link rel="stylesheet" href="...">` resolved file paths
+    styles: Vec<str>
+    /// Edits that remove dev `<script>`/`<link>` tags and rewrite asset/public URLs
+    edits: Vec<HtmlEdit>
+    /// Assets discovered directly in HTML attributes (`file_name -> src_path`)
+    assets: Vec<(str, str)>
+}
+
+priv fn same_word_at(s: str, at: u64, word: str) -> bool {
+    at + word.len() <= s.len() && text.lower(s[at..at + word.len()]) == word
+}
+
+priv fn read_html_tag(s: str, start: u64, mut attrs: Vec<HtmlAttr>) -> u64 fails { Fallback } {
+    let at = start
+    loop {
+        while at < s.len() && (text.space_at(s, at) > 0 || s.byte(at) == '/') { at += 1 }
+        if at >= s.len() { fail Fallback { why: "unclosed HTML tag" } }
+        if s.byte(at) == '>' { return at + 1 }
+        let from = at
+        while at < s.len() && text.space_at(s, at) == 0 && s.byte(at) != '/' && s.byte(at) != '>' && s.byte(at) != '=' {
+            let b = s.byte(at)
+            if b == '"' || b == '\'' || b == '<' { fail Fallback { why: "unusual HTML attribute" } }
+            at += 1
+        }
+        let name = text.lower(s[from..at])
+        if name.is_empty() { fail Fallback { why: "empty HTML attribute name" } }
+        let attr = HtmlAttr { name, value: "", from: at, to: at, has_value: false }
+        let next = at
+        while next < s.len() && text.space_at(s, next) > 0 { next += 1 }
+        if next < s.len() && s.byte(next) == '=' {
+            at = next + 1
+            while at < s.len() && text.space_at(s, at) > 0 { at += 1 }
+            if at >= s.len() { fail Fallback { why: "unclosed HTML attribute" } }
+            let q = s.byte(at)
+            attr.has_value = true
+            if q == '"' || q == '\'' {
+                attr.from = at + 1
+                at += 1
+                while at < s.len() && s.byte(at) != q { at += 1 }
+                if at >= s.len() { fail Fallback { why: "unclosed HTML string" } }
+                attr.to = at
+                at += 1
+            } else {
+                attr.from = at
+                while at < s.len() && text.space_at(s, at) == 0 && s.byte(at) != '>' { at += 1 }
+                attr.to = at
+            }
+            attr.value = s[attr.from..attr.to].clone()
+        }
+        let seen = false
+        for a in attrs { if a.name == attr.name { seen = true } }
+        if !seen { attrs.push(move attr) }
+    }
+}
+
+priv fn html_attr(attrs: Vec<HtmlAttr>, name: str) -> Option<u64> {
+    for i in 0..attrs.len() { if attrs[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn env_val_text(c: BuildConfig, name: str) -> Option<str> {
+    let raw: Option<str> = if c.define.find("import.meta.env.$name") is .Some(v) { .Some(v.to_owned()) }
+        else if c.env.find(name) is .Some(v) { .Some(v.to_owned()) }
+        else { .None }
+    let .Some(code) = raw else { return .None }
+    if !code.starts_with("\"") { return .Some(code) }
+    let parsed = (try std.json.Value.parse(code)).ok() ?? { return .Some(code) }
+    .Some(parsed.as_str() ?? code)
+}
+
+priv fn replace_html_env(c: BuildConfig, source: str) -> str {
+    if !source.contains("%") { return source.clone() }
+    let out = std.bytes.Bytes.with_capacity(source.len())
+    let i: u64 = 0
+    while i < source.len() {
+        if source.byte(i) != '%' { out.push_byte(source.byte(i)); i += 1; continue }
+        let end = i + 1
+        while end < source.len() && text.space_at(source, end) == 0 && !(source.byte(end) == '%' && end > i + 1) { end += 1 }
+        if end >= source.len() || source.byte(end) != '%' { out.push_byte('%'); i += 1; continue }
+        let name: str = source[i + 1..end].clone()
+        if env_val_text(c, name) is .Some(v) { out.push_str(v) } else { out.push_str(source[i..end + 1]) }
+        i = end + 1
+    }
+    text.of(move out)
+}
+
+priv fn resolve_html_asset_path(c: BuildConfig, html_dir: str, raw: str) -> Option<str> needs { std.sys.Fs } {
+    if raw.is_empty() || url.is_external(raw) || url.is_data(raw) || raw.starts_with("#") || raw.contains(":") { return .None }
+    let clean = url.clean(raw).to_owned()
+    if clean.starts_with("/") {
+        let candidate = conf.resolve_path(c.root, clean[1..].clone())
+        if conf.is_file(candidate) { return .Some(candidate) }
+        return .None
+    }
+    let candidate = conf.resolve_path(html_dir, clean)
+    if conf.is_file(candidate) { return .Some(candidate) }
+    .None
+}
+
+priv fn parse_html_entry(c: BuildConfig, html_path: str) -> HtmlEntry needs { std.sys.Fs } fails { Fallback } {
+    let raw = std.sys.Fs.read_text(html_path) catch { _ => fail Fallback { why: "cannot read $html_path" } }
+    let s = replace_html_env(c, raw)
+    let html_dir = url.dir(html_path).to_owned()
+    let rel_out = url.relative(c.root, html_path)
+    if rel_out.starts_with("..") { fail Fallback { why: "HTML entry outside root" } }
+    let base_name = url.base_name(html_path).to_owned()
+    let entry_name = if base_name.ends_with(".html") { base_name[0..base_name.len() - 5].clone() } else { base_name }
+    let scripts: Vec<str> = []
+    let styles: Vec<str> = []
+    let edits: Vec<HtmlEdit> = []
+    let assets: Vec<(str, str)> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let .Some(open) = text.find(s, "<", at) else { break }
+        at = open + 1
+        if at >= s.len() { break }
+        if s[at..].starts_with("!--") {
+            let .Some(end) = text.find(s, "-->", at + 3) else { fail Fallback { why: "unclosed HTML comment" } }
+            at = end + 3
+            continue
+        }
+        let b = s.byte(at)
+        if b == '!' || b == '?' {
+            at = (text.find(s, ">", at) ?? { fail Fallback { why: "unclosed HTML declaration" } }) + 1
+            continue
+        }
+        let is_end = b == '/'
+        if is_end { at += 1 }
+        if at >= s.len() || !text.is_word(s.byte(at)) || text.is_digit(s.byte(at)) || s.byte(at) == '_' { continue }
+        let name_at = at
+        while at < s.len() && text.space_at(s, at) == 0 && s.byte(at) != '/' && s.byte(at) != '>' { at += 1 }
+        let tag = text.lower(s[name_at..at])
+        let attrs: Vec<HtmlAttr> = []
+        at = read_html_tag(s, at, mut attrs)?
+        if is_end { continue }
+        if html_attr(attrs, "vite-ignore").is_some() { fail Fallback { why: "`vite-ignore` in HTML" } }
+        if tag == "script" {
+            let from = at
+            let end = loop {
+                let .Some(e) = text.find(s, "</", at) else { fail Fallback { why: "unclosed `<script>`" } }
+                at = e + 2
+                if same_word_at(s, at, "script") {
+                    let after = at + 6
+                    if after < s.len() && (s.byte(after) == '>' || s.byte(after) == '/' || text.space_at(s, after) > 0) { break e }
+                }
+            }
+            let content = text.trim(s[from..end]).to_owned()
+            let ignored: Vec<HtmlAttr> = []
+            at = read_html_tag(s, end + 8, mut ignored)?
+            let is_module = if html_attr(attrs, "type") is .Some(i) { text.lower(attrs[i].value) == "module" } else { false }
+            if !is_module { continue }
+            if html_attr(attrs, "src") is .Some(i) {
+                let src = attrs[i].value.clone()
+                if url.is_external(src) || url.is_data(src) || src.starts_with("//") { continue }
+                let .Some(resolved) = resolve_html_asset_path(c, html_dir, src) else { fail Fallback { why: "unresolved script `$src`" } }
+                scripts.push(resolved)
+                // Remove leading indentation + trailing newline if the script was on its own line
+                let cut_from = open
+                while cut_from > 0 && (s.byte(cut_from - 1) == ' ' || s.byte(cut_from - 1) == '\t') { cut_from -= 1 }
+                let cut_to = at
+                if cut_to < s.len() && s.byte(cut_to) == '\r' { cut_to += 1 }
+                if cut_to < s.len() && s.byte(cut_to) == '\n' { cut_to += 1 }
+                edits.push(HtmlEdit { from: cut_from, to: cut_to, with: "" })
+            } else if !content.is_empty() {
+                fail Fallback { why: "inline module script in HTML" }
+            }
+            continue
+        }
+        if tag == "style" {
+            let from = at
+            let end = loop {
+                let .Some(e) = text.find(s, "</", at) else { fail Fallback { why: "unclosed `<style>`" } }
+                at = e + 2
+                if same_word_at(s, at, "style") {
+                    let after = at + 5
+                    if after < s.len() && (s.byte(after) == '>' || s.byte(after) == '/' || text.space_at(s, after) > 0) { break e }
+                }
+            }
+            let ignored: Vec<HtmlAttr> = []
+            at = read_html_tag(s, end + 7, mut ignored)?
+            let _ = from
+            continue
+        }
+        if tag == "link" {
+            if html_attr(attrs, "href") is .Some(i) {
+                let href = attrs[i].value.clone()
+                if url.is_external(href) || url.is_data(href) || href.starts_with("#") || href.starts_with("//") { continue }
+                let rel = if html_attr(attrs, "rel") is .Some(ri) { text.lower(attrs[ri].value) } else { "" }
+                if rel.contains("stylesheet") {
+                    if resolve_html_asset_path(c, html_dir, href) is .Some(resolved) {
+                        if is_unsupported_ext(resolved) is .Some(ext) { fail Fallback { why: "$ext stylesheet in HTML" } }
+                        styles.push(resolved)
+                        let cut_from = open
+                        while cut_from > 0 && (s.byte(cut_from - 1) == ' ' || s.byte(cut_from - 1) == '\t') { cut_from -= 1 }
+                        let cut_to = at
+                        if cut_to < s.len() && s.byte(cut_to) == '\r' { cut_to += 1 }
+                        if cut_to < s.len() && s.byte(cut_to) == '\n' { cut_to += 1 }
+                        edits.push(HtmlEdit { from: cut_from, to: cut_to, with: "" })
+                        continue
+                    }
+                }
+                // Public file or local static asset in `<link href="...">`
+                if href.starts_with("/") && is_public_file(c.public_dir, href) {
+                    let rewritten = url.normalize(url.join(c.base, href))
+                    if rewritten != href { edits.push(HtmlEdit { from: attrs[i].from, to: attrs[i].to, with: rewritten }) }
+                } else if resolve_html_asset_path(c, html_dir, href) is .Some(resolved) {
+                    if (try std.sys.Fs.read(resolved)).ok() is .Some(bytes) {
+                        let file_name = hashed_asset_name(c.assets_dir, resolved, bytes.view_of())
+                        assets.push((file_name.clone(), resolved))
+                        let rewritten = url.join(c.base, file_name)
+                        edits.push(HtmlEdit { from: attrs[i].from, to: attrs[i].to, with: rewritten })
+                    }
+                }
+            }
+            continue
+        }
+        if tag == "img" || tag == "source" || tag == "audio" || tag == "video" {
+            if html_attr(attrs, "src") is .Some(i) {
+                let src = attrs[i].value.clone()
+                if url.is_external(src) || url.is_data(src) || src.starts_with("#") || src.starts_with("//") { continue }
+                if src.starts_with("/") && is_public_file(c.public_dir, src) {
+                    let rewritten = url.normalize(url.join(c.base, src))
+                    if rewritten != src { edits.push(HtmlEdit { from: attrs[i].from, to: attrs[i].to, with: rewritten }) }
+                } else if resolve_html_asset_path(c, html_dir, src) is .Some(resolved) {
+                    if (try std.sys.Fs.read(resolved)).ok() is .Some(bytes) {
+                        let rewritten = if bytes.len() < c.inline_limit {
+                            data_uri_of(resolved, bytes.view_of())
+                        } else {
+                            let file_name = hashed_asset_name(c.assets_dir, resolved, bytes.view_of())
+                            assets.push((file_name.clone(), resolved))
+                            url.join(c.base, file_name)
+                        }
+                        edits.push(HtmlEdit { from: attrs[i].from, to: attrs[i].to, with: rewritten })
+                    }
+                }
+            }
+        }
+    }
+    HtmlEntry { html_path: html_path.clone(), rel_out, entry_name, source: s, scripts, styles, edits, assets }
+}
+
+priv fn inject_into_head(html_text: str, tags: str) -> str {
+    if tags.is_empty() { return html_text.clone() }
+    let low = text.lower(html_text)
+    if text.find(low, "</head>") is .Some(at) {
+        let indent_start = at
+        while indent_start > 0 && (html_text.byte(indent_start - 1) == ' ' || html_text.byte(indent_start - 1) == '\t') { indent_start -= 1 }
+        return "${html_text[0..indent_start]}$tags${html_text[indent_start..]}"
+    }
+    if text.find(low, "</body>") is .Some(at) {
+        return "${html_text[0..at]}$tags${html_text[at..]}"
+    }
+    "$html_text$tags"
+}
+
+priv fn rewrite_html(entry: HtmlEntry, base: str, js_entries: Vec<str>, preloads: Vec<str>, css_files: Vec<str>) -> str {
+    let out = std.bytes.Bytes.with_capacity(entry.source.len() + 256)
+    let done: u64 = 0
+    for e in entry.edits {
+        out.push_str(entry.source[done..e.from])
+        out.push_str(e.with)
+        done = e.to
+    }
+    out.push_str(entry.source[done..])
+    let injected = std.bytes.Bytes.new()
+    for js in js_entries {
+        let href = text.escape_html(url.join(base, js))
+        injected.push_str("    <script type=\"module\" crossorigin src=\"$href\"></script>\n")
+    }
+    for pre in preloads {
+        let href = text.escape_html(url.join(base, pre))
+        injected.push_str("    <link rel=\"modulepreload\" crossorigin href=\"$href\">\n")
+    }
+    for css_file in css_files {
+        let href = text.escape_html(url.join(base, css_file))
+        injected.push_str("    <link rel=\"stylesheet\" crossorigin href=\"$href\">\n")
+    }
+    inject_into_head(text.of(move out), text.of(move injected))
+}
+
+// ---------------------------------------------------------------- CSS extraction & bundling
+
+priv struct CssOut {
+    code: str
+    /// Assets emitted from CSS `url(...)` (`file_name -> src_path`)
+    assets: Vec<(str, str)>
+}
+
+priv fn compile_css_file(
+    c: BuildConfig,
+    resolver: tools.Resolver,
+    file: str,
+    mut visited: Set<str>,
+    mut external_imports: Vec<str>,
+    mut emitted_assets: Vec<(str, str)>,
+) -> str needs { tools.Native, std.sys.Fs } fails { Fallback, tools.Failed } {
+    if !visited.insert(file.clone()) { return "" }
+    let source = std.sys.Fs.read_text(file) catch { _ => fail Fallback { why: "cannot read CSS `$file`" } }
+    let is_mod = url.is_css_module(file)
+    let opts = if is_mod {
+        "{\"projectRoot\":${text.quote(c.root)},\"minify\":false,\"analyzeDependencies\":true,\"cssModules\":{\"pattern\":\"_[local]_[hash]\",\"animation\":true,\"grid\":false,\"container\":false,\"customIdents\":false,\"dashedIdents\":false}}"
+    } else {
+        "{\"projectRoot\":${text.quote(c.root)},\"minify\":false,\"analyzeDependencies\":true}"
+    }
+    let res = tools.lightningcss(file, source, opts)?
+    let imported_css = std.bytes.Bytes.new()
+    let body = res.code.clone()
+    if !res.found.is_empty() {
+        if (try std.json.Value.parse(res.found)).ok() is .Some(v) && v.get_view("dependencies") is .Some(deps) {
+            let done_placeholders: Set<str> = Set.new()
+            for i in 0..deps.len() {
+                let .Some(dep) = deps.at_view(i) else { continue }
+                let kind = if dep.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+                let raw_url = if dep.get_view("url") is .Some(u) { u.as_str() ?? "" } else { "" }
+                let placeholder = if dep.get_view("placeholder") is .Some(p) { p.as_str() ?? "" } else { "" }
+                if kind == "import" {
+                    if url.is_external(raw_url) || url.is_data(raw_url) || raw_url.starts_with("//") {
+                        external_imports.push("@import url(${text.quote(raw_url)});")
+                        continue
+                    }
+                    let wanted = apply_alias(c.aliases, raw_url) ?? raw_url.clone()
+                    let target: Option<str> = if wanted.starts_with("/") {
+                        let p = conf.resolve_path(c.root, wanted[1..].clone())
+                        if conf.is_file(p) { .Some(p) } else { .None }
+                    } else if wanted.starts_with(".") {
+                        let p = conf.resolve_path(url.dir(file).to_owned(), wanted)
+                        if conf.is_file(p) { .Some(p) } else { .None }
+                    } else {
+                        let r = resolver.resolve(wanted, file, tools.Ask { kind: .CssImport, entry: false, scan: false }) catch { tools.Failed { .. } => .None }
+                        if r is .Some(f) { .Some(f.id) } else { .None }
+                    }
+                    let .Some(imp_file) = target else { fail Fallback { why: "unresolved CSS @import `$raw_url`" } }
+                    if is_unsupported_ext(imp_file) is .Some(ext) { fail Fallback { why: "$ext CSS @import" } }
+                    let sub = compile_css_file(c, resolver, imp_file, mut visited, mut external_imports, mut emitted_assets)?
+                    if !sub.is_empty() {
+                        imported_css.push_str(sub)
+                        if !sub.ends_with("\n") { imported_css.push_byte('\n') }
+                    }
+                } else if kind == "url" && !placeholder.is_empty() && done_placeholders.insert(placeholder.clone()) {
+                    let resolved_url = resolve_css_asset_url(c, raw_url, file, mut emitted_assets)
+                    body = body.replace(placeholder, resolved_url.replace("\"", "\\\""))
+                }
+            }
+        }
+    }
+    imported_css.push_str(body)
+    text.of(move imported_css)
+}
+
+priv fn resolve_css_asset_url(c: BuildConfig, raw_url: str, importer: str, mut emitted_assets: Vec<(str, str)>) -> str needs { std.sys.Fs } {
+    if raw_url.is_empty() || url.is_external(raw_url) || url.is_data(raw_url) || raw_url.starts_with("#") || raw_url.starts_with("//") {
+        return raw_url.clone()
+    }
+    let clean_len = url.clean_len(raw_url)
+    let clean_part: str = raw_url[0..clean_len].clone()
+    let suffix: str = raw_url[clean_len..].clone()
+    if clean_part.starts_with("/") && is_public_file(c.public_dir, clean_part) {
+        return "${url.normalize(url.join(c.base, clean_part))}$suffix"
+    }
+    let aliased = apply_alias(c.aliases, clean_part) ?? clean_part.clone()
+    let target: str = if aliased.starts_with("/") {
+        let p = conf.resolve_path(c.root, aliased[1..].clone())
+        if conf.is_file(p) { p } else if conf.is_file(aliased) { aliased } else { "" }
+    } else {
+        let p = conf.resolve_path(url.dir(importer).to_owned(), aliased)
+        if conf.is_file(p) { p } else { "" }
+    }
+    if target.is_empty() { return raw_url.clone() }
+    let .Ok(bytes) = try std.sys.Fs.read(target) else { return raw_url.clone() }
+    if bytes.len() < c.inline_limit && suffix.is_empty() {
+        return data_uri_of(target, bytes.view_of())
+    }
+    let file_name = hashed_asset_name(c.assets_dir, target, bytes.view_of())
+    emitted_assets.push((file_name.clone(), target))
+    "${url.join(c.base, file_name)}$suffix"
+}
+
+priv fn bundle_css_files(c: BuildConfig, resolver: tools.Resolver, files: Vec<str>) -> CssOut needs { tools.Native, std.sys.Fs } fails { Fallback, tools.Failed } {
+    let visited: Set<str> = Set.new()
+    let external_imports: Vec<str> = []
+    let emitted_assets: Vec<(str, str)> = []
+    let combined = std.bytes.Bytes.new()
+    for f in files {
+        let chunk = compile_css_file(c, resolver, f, mut visited, mut external_imports, mut emitted_assets)?
+        if !chunk.is_empty() {
+            combined.push_str(chunk)
+            if !chunk.ends_with("\n") { combined.push_byte('\n') }
+        }
+    }
+    let assembled = std.bytes.Bytes.new()
+    for imp in external_imports {
+        assembled.push_str(imp)
+        assembled.push_byte('\n')
+    }
+    assembled.push_bytes(combined.view_of())
+    let raw_css = text.of(move assembled)
+    if raw_css.is_empty() { return CssOut { code: "", assets: emitted_assets } }
+    if c.css_minify {
+        let min = tools.lightningcss("bundle.css", raw_css, "{\"projectRoot\":${text.quote(c.root)},\"minify\":true}")?
+        return CssOut { code: min.code, assets: emitted_assets }
+    }
+    CssOut { code: raw_css, assets: emitted_assets }
+}
+
+// ---------------------------------------------------------------- Filesystem helpers
+
+priv fn copy_dir_recursive(src: str, dst: str, depth: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if depth > 32 { return }
+    let entries = std.sys.Fs.list(src)?
+    std.sys.Fs.make_dir_all(dst)?
+    for e in entries {
+        let from = "$src/${e.name}"
+        let to = "$dst/${e.name}"
+        let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(from))?
+        if s.kind == .Dir {
+            copy_dir_recursive(from, to, depth + 1)?
+        } else if s.kind == .File {
+            let bytes = std.sys.Fs.read(from)?
+            std.sys.Fs.write(to, bytes)?
+        }
+    }
+}
+
+priv fn write_file_ensuring_dir(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = url.dir(path).to_owned()
+    if !dir.is_empty() && dir != "." { std.sys.Fs.make_dir_all(dir)? }
+    std.sys.Fs.write(path, bytes)?
+}
+
+// ---------------------------------------------------------------- Reporting & table
+
+priv struct ReportRow {
+    file: str
+    kind: u8 // 0 = html, 1 = asset, 2 = css, 3 = js
+    size: u64
+    gzip: Option<u64>
+}
+
+priv fn format_kb(bytes: u64) -> str {
+    let hundredths = (bytes * 100 + 512) / 1024
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    let frac_s = if frac < 10 { "0$frac" } else { "$frac" }
+    "$whole.$frac_s kB"
+}
+
+priv fn format_duration(ms: u64) -> str {
+    if ms < 1000 { return "${ms}ms" }
+    let hundredths = (ms + 5) / 10
+    let secs = hundredths / 100
+    let frac = hundredths % 100
+    let frac_s = if frac < 10 { "0$frac" } else { "$frac" }
+    "$secs.${frac_s}s"
+}
+
+priv fn should_gzip_report(name: str) -> bool {
+    name.ends_with(".html") || name.ends_with(".js") || name.ends_with(".mjs") || name.ends_with(".css") || name.ends_with(".svg") || name.ends_with(".json")
+}
+
+priv fn print_report(t: term.Term, out_label: str, rows: Vec<ReportRow>) needs { std.sys.Stdio } {
+    let max_name: u64 = 0
+    let max_size: u64 = 0
+    let size_strs: Vec<str> = []
+    let gzip_strs: Vec<str> = []
+    for r in rows {
+        let full_len = out_label.len() + 1 + r.file.len()
+        max_name = std.num.max(max_name, full_len)
+        let s = format_kb(r.size)
+        max_size = std.num.max(max_size, s.len())
+        size_strs.push(s)
+        gzip_strs.push(if r.gzip is .Some(g) { format_kb(g) } else { "" })
+    }
+    let max_gzip: u64 = 0
+    for g in gzip_strs { max_gzip = std.num.max(max_gzip, g.len()) }
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let full_len = out_label.len() + 1 + r.file.len()
+        let pad_name = std.text.repeat(" ", max_name - full_len + 2)
+        let pad_size = std.text.repeat(" ", max_size - size_strs[i].len())
+        let colored_file = match r.kind {
+            0 => t.green(r.file)
+            2 => t.magenta(r.file)
+            3 => t.cyan(r.file)
+            _ => t.green(r.file)
+        }
+        let prefix = "${t.dim("$out_label/")}$colored_file"
+        let size_part = t.bold(t.dim("$pad_size${size_strs[i]}"))
+        let gzip_part = if !gzip_strs[i].is_empty() {
+            let pad_g = std.text.repeat(" ", max_gzip - gzip_strs[i].len())
+            t.dim(" │ gzip: $pad_g${gzip_strs[i]}")
+        } else { "" }
+        t.info("$prefix$pad_name$size_part$gzip_part")
+    }
+}
+
+// ---------------------------------------------------------------- Rolldown options & execution
+
+priv fn prod_resolver_options(c: BuildConfig) -> str {
+    "{\"resolveOptions\":{\"asSrc\":true,\"root\":${text.quote(c.root)},\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":[\"module\",\"browser\",\"production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":true},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+}
+
+priv fn build_define_json(c: BuildConfig) -> str {
+    let all = conf.Vars {}
+    let env_obj = conf.Vars {}
+    for i in 0..c.env.names.len() {
+        all.set("import.meta.env.${c.env.names[i]}", c.env.values[i])
+        env_obj.set(c.env.names[i], c.env.values[i])
+    }
+    let node_env_q = text.quote(c.node_env)
+    all.set("process.env.NODE_ENV", node_env_q)
+    all.set("global.process.env.NODE_ENV", node_env_q)
+    all.set("globalThis.process.env.NODE_ENV", node_env_q)
+    for i in 0..c.define.names.len() {
+        let k = c.define.names[i]
+        let v = c.define.values[i]
+        all.set(k, v)
+        if k.starts_with("import.meta.env.") {
+            env_obj.set(k[16..].clone(), v)
+        }
+    }
+    // Also define `import.meta.env` as the whole object for destructuring/logging.
+    let obj_out = std.bytes.Bytes.new()
+    obj_out.push_byte('{')
+    for i in 0..env_obj.names.len() {
+        if i > 0 { obj_out.push_byte(',') }
+        text.push_quoted(mut obj_out, env_obj.names[i])
+        obj_out.push_byte(':')
+        obj_out.push_str(env_obj.values[i])
+    }
+    obj_out.push_byte('}')
+    all.set("import.meta.env", text.of(move obj_out))
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    for i in 0..all.names.len() {
+        if i > 0 { out.push_byte(',') }
+        text.push_quoted(mut out, all.names[i])
+        out.push_byte(':')
+        text.push_quoted(mut out, all.values[i])
+    }
+    out.push_byte('}')
+    text.of(move out)
+}
+
+priv fn build_rolldown_options(c: BuildConfig, entries: Vec<(str, str)>) -> str {
+    let input = std.bytes.Bytes.new()
+    for i in 0..entries.len() {
+        if i > 0 { input.push_byte(',') }
+        let (name, file) = entries[i].clone()
+        input.push_str("{\"name\":${text.quote(name)},\"import\":${text.quote(file)}}")
+    }
+    let prefix = if c.assets_dir.is_empty() { "" } else { "${c.assets_dir}/" }
+    let entry_pat = "${prefix}[name]-[hash].js"
+    let chunk_pat = "${prefix}[name]-[hash].js"
+    let asset_pat = "${prefix}[name]-[hash][extname]"
+    let sm = match c.sourcemap {
+        "true" => ",\"sourcemap\":\"File\""
+        "inline" => ",\"sourcemap\":\"Inline\""
+        "hidden" => ",\"sourcemap\":\"Hidden\""
+        _ => ""
+    }
+    let jsx_opt = if c.react { ",\"jsx\":{\"runtime\":\"automatic\",\"development\":false}" } else { "" }
+    let transform = "\"transform\":{\"target\":[\"chrome111\",\"edge111\",\"firefox114\",\"safari16.4\",\"ios16.4\"]$jsx_opt}"
+    let define = build_define_json(c)
+    "{\"cwd\":${text.quote(c.root)},\"input\":[${text.of(move input)}],\"platform\":\"browser\",\"dir\":${text.quote(c.out_dir)},\"format\":\"esm\",\"entryFilenames\":${text.quote(entry_pat)},\"chunkFilenames\":${text.quote(chunk_pat)},\"assetFilenames\":${text.quote(asset_pat)},\"minify\":${if c.minify { "true" } else { "false" }}$sm,\"logLevel\":\"silent\",\"define\":$define,$transform,\"resolve\":{\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditionNames\":[\"module\",\"browser\",\"production\",\"import\",\"default\"],\"symlinks\":true}}"
+}
+
+priv fn extract_unsupported(problems_json: str) -> Option<str> {
+    if text.find(problems_json, UNSUPPORTED_PREFIX) is .Some(at) {
+        let rest = problems_json[at + UNSUPPORTED_PREFIX.len()..].clone()
+        let end = text.find(rest, "\"") ?? (text.find(rest, "\n") ?? rest.len())
+        return .Some(rest[0..end].clone())
+    }
+    .None
+}
+
+priv fn format_problems(problems_json: str) -> str {
+    let list: Vec<tools.Problem> = tools.problems(problems_json) catch { std.json.Bad { .. } => [] }
+    if list.is_empty() { return problems_json.clone() }
+    let out = std.bytes.Bytes.new()
+    for i in 0..list.len() {
+        if i > 0 { out.push_byte('\n') }
+        out.push_str(list[i].message)
+    }
+    text.of(move out)
+}
+
+/// Orders CSS files collected during bundling: HTML `<link>` CSS first, then entry/chunk CSS
+/// in deterministic topological order.
+priv fn collect_ordered_css(html_styles: Vec<str>, files: Vec<tools.BundleFile>, manifest_css: Vec<str>) -> Vec<str> {
+    let ordered: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for s in html_styles {
+        if seen.insert(s.clone()) { ordered.push(s.clone()) }
+    }
+    // Check `moduleIds` of chunks (preserves exact module graph order for non-empty CSS modules)
+    for f in files {
+        if f.r#type != "chunk" { continue }
+        if f.moduleIds is .Some(mids) {
+            for m in mids {
+                let clean = url.clean(m).to_owned()
+                if url.is_css(clean) && seen.insert(clean.clone()) { ordered.push(clean) }
+            }
+        }
+    }
+    // Append remaining side-effect `.css` recorded by the load hook
+    for s in manifest_css {
+        if seen.insert(s.clone()) { ordered.push(s.clone()) }
+    }
+    ordered
+}
+
+/// Runs `vite build` natively for a resolved `BuildConfig`.
+pub fn execute_build(c: BuildConfig, begun: u64) -> BuildEnd needs { Hooks, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let t = term.Term.new(c.log_level, c.clear_screen)
+    // Parse all HTML entries before printing or mutating `outDir` so unsupported HTML falls back cleanly!
+    let html_entries: Vec<HtmlEntry> = []
+    let js_inputs: Vec<(str, str)> = []
+    for html_path in c.input {
+        let entry = parse_html_entry(c, html_path) catch { Fallback { why } => return .Fallback { why } }
+        for i in 0..entry.scripts.len() {
+            let name = if entry.scripts.len() == 1 { entry.entry_name.clone() } else { "${entry.entry_name}_$i" }
+            js_inputs.push((name, entry.scripts[i].clone()))
+        }
+        html_entries.push(move entry)
+    }
+    let resolver = tools.Resolver.new(prod_resolver_options(c)) catch { tools.Failed { problems, .. } => return .Fallback { why: problems } }
+    defer resolver.free()
+
+    // Prepare temp config & manifest files inside `outDir` (deleted right after bundling)
+    let uid = "${std.sys.Process.pid()}-${std.sync.next_unique_id()}"
+    let cfg_path = "${c.out_dir}/.bv-cfg-$uid"
+    let log_path = "${c.out_dir}/.bv-manifest-$uid"
+
+    // Clean `outDir` if configured (or default when inside root)
+    let should_empty = c.empty_out_dir ?? url.is_in(c.root, c.out_dir)
+    if should_empty && conf.is_dir(c.out_dir) {
+        let _ = try std.sys.Fs.remove_tree(c.out_dir)
+    }
+    if (try std.sys.Fs.make_dir_all(c.out_dir)).is_err() {
+        t.error(t.red("Could not create output directory ${c.out_dir}"))
+        return .Error
+    }
+
+    // Run Rolldown bundle FIRST so any unsupported module discovered during bundling falls back cleanly!
+    let bundle_files: Vec<tools.BundleFile> = []
+    let module_count: u64 = 0
+    if !js_inputs.is_empty() {
+        let options = build_rolldown_options(c, js_inputs)
+        let hook_cfg = serialize_hook_cfg(c, resolver.number())
+        if (try std.sys.write_text(cfg_path, hook_cfg)).is_err() {
+            return .Fallback { why: "hook config write failed" }
+        }
+        let .Ok(cfg_fd) = try std.sys.Fs.open(cfg_path, .Read) else {
+            let _ = try std.sys.Fs.remove(cfg_path)
+            return .Fallback { why: "hook config open failed" }
+        }
+        let .Ok(log_fd) = try std.sys.Fs.open(log_path, .Append) else {
+            std.sys.Fs.close_quiet(move cfg_fd)
+            let _ = try std.sys.Fs.remove(cfg_path)
+            return .Fallback { why: "hook manifest open failed" }
+        }
+        let cfg_raw = std.os.into_raw(move cfg_fd)
+        let log_raw = std.os.into_raw(move log_fd)
+        let user_word: u64 = (cfg_raw.to_u64() << 32) | (log_raw.to_u64() & 4294967295)
+        let hook = Hooks.build_hook()
+        let bundled = try tools.bundle(options, true, .Some(hook), user_word)
+        std.sys.Fs.close_quiet(std.os.from_raw(cfg_raw))
+        std.sys.Fs.close_quiet(std.os.from_raw(log_raw))
+        let _ = try std.sys.Fs.remove(cfg_path)
+        match move bundled {
+            .Ok(b) => {
+                let decoded = std.json.decode<Vec<tools.BundleFile>>(b.files) catch { std.json.Bad { .. } => {
+                    let _ = try std.sys.Fs.remove(log_path)
+                    t.error(t.red("Failed to decode bundle output"))
+                    return .Error
+                } }
+                let seen_mods: Set<str> = Set.new()
+                for f in decoded {
+                    if f.moduleIds is .Some(mids) {
+                        for m in mids { let _ = seen_mods.insert(m.clone()) }
+                    }
+                }
+                module_count = seen_mods.len()
+                bundle_files = move decoded
+            }
+            .Err(tools.Failed { problems, .. }) => {
+                let _ = try std.sys.Fs.remove(log_path)
+                if extract_unsupported(problems) is .Some(why) {
+                    return .Fallback { why }
+                }
+                t.info(t.cyan("${c.product} v${c.version} ${t.green("building client environment for ${c.mode}...")}"))
+                t.error(t.red("✗ Build failed: ${format_problems(problems)}"))
+                return .Error
+            }
+        }
+    }
+
+    // Read manifest recorded by the hook (CSS files & emitted assets), then remove temp file
+    let manifest_css: Vec<str> = []
+    let manifest_assets: Vec<(str, str)> = []
+    if (try std.sys.Fs.read_text(log_path)).ok() is .Some(content) {
+        for line in content.split("\n") {
+            if line.is_empty() { continue }
+            let parts = line.split("\t")
+            if parts.len() >= 2 && parts[0] == "css" {
+                manifest_css.push(parts[1].clone())
+            } else if parts.len() >= 3 && parts[0] == "asset" {
+                manifest_assets.push((parts[1].clone(), parts[2].clone()))
+            }
+        }
+    }
+    let _ = try std.sys.Fs.remove(log_path)
+
+    // Collect & compile CSS with Lightning CSS
+    let html_styles: Vec<str> = []
+    for entry in html_entries {
+        for st in entry.styles { html_styles.push(st.clone()) }
+        for a in entry.assets { manifest_assets.push(a.clone()) }
+    }
+    let ordered_css = collect_ordered_css(html_styles, bundle_files, manifest_css)
+    let css_out = bundle_css_files(c, resolver, ordered_css) catch {
+        Fallback { why } => return .Fallback { why }
+        tools.Failed { problems, .. } => {
+            t.info(t.cyan("${c.product} v${c.version} ${t.green("building client environment for ${c.mode}...")}"))
+            t.error(t.red("✗ CSS build failed: ${format_problems(problems)}"))
+            return .Error
+        }
+    }
+    for a in css_out.assets { manifest_assets.push(a.clone()) }
+
+    // Now we are 100% committed to native build! Print Vite banner!
+    write_engine_log("{\"event\":\"build\",\"engine\":\"native\",\"pid\":${std.sys.Process.pid()}}")
+    t.info(t.cyan("${c.product} v${c.version} ${t.green("building client environment for ${c.mode}...")}"))
+
+    let report: Vec<ReportRow> = []
+    let css_emitted: Vec<str> = []
+    if !css_out.code.is_empty() {
+        let css_bytes = std.bytes.of_str(css_out.code)
+        let css_hash = hash_bytes(css_bytes.view_of())
+        let prefix = if c.assets_dir.is_empty() { "" } else { "${c.assets_dir}/" }
+        let css_name = if html_entries.len() == 1 { "${prefix}${html_entries[0].entry_name}-$css_hash.css" } else { "${prefix}style-$css_hash.css" }
+        if (try write_file_ensuring_dir("${c.out_dir}/$css_name", css_bytes)).is_err() {
+            t.error(t.red("Failed to write $css_name"))
+            return .Error
+        }
+        css_emitted.push(css_name.clone())
+        let gz = std.compress.gzip.compress(css_bytes.view_of()).len()
+        report.push(ReportRow { file: css_name, kind: 2, size: css_bytes.len(), gzip: .Some(gz) })
+    }
+
+    // Write emitted static assets (deduplicated)
+    let written_assets: Set<str> = Set.new()
+    for (file_name, src_path) in manifest_assets {
+        if !written_assets.insert(file_name.clone()) { continue }
+        let .Ok(bytes) = try std.sys.Fs.read(src_path) else { continue }
+        if (try write_file_ensuring_dir("${c.out_dir}/$file_name", bytes.clone())).is_err() {
+            t.error(t.red("Failed to write $file_name"))
+            return .Error
+        }
+        let gz: Option<u64> = if should_gzip_report(file_name) { .Some(std.compress.gzip.compress(bytes.view_of()).len()) } else { .None }
+        report.push(ReportRow { file: file_name.clone(), kind: 1, size: bytes.len(), gzip: gz })
+    }
+
+    // Copy `public/` into `outDir`
+    if c.copy_public_dir && !c.public_dir.is_empty() && conf.is_dir(c.public_dir) {
+        let _ = try copy_dir_recursive(c.public_dir, c.out_dir, 0)
+    }
+
+    // Map entry JS chunks and static chunk imports (`modulepreload`)
+    let entry_chunks: Vec<str> = []
+    let preload_chunks: Vec<str> = []
+    let seen_preload: Set<str> = Set.new()
+    for f in bundle_files {
+        if f.r#type != "chunk" { continue }
+        if f.isEntry == .Some(true) {
+            entry_chunks.push(f.fileName.clone())
+            if f.imports is .Some(imps) {
+                for imp in imps {
+                    let imp_path = if imp.starts_with("./") {
+                        let dir = url.dir(f.fileName)
+                        if dir == "." { imp[2..].clone() } else { "$dir/${imp[2..]}" }
+                    } else { imp.clone() }
+                    if seen_preload.insert(imp_path.clone()) { preload_chunks.push(imp_path) }
+                }
+            }
+        }
+    }
+
+    // Rewrite and emit HTML entries
+    let html_rows: Vec<ReportRow> = []
+    for entry in html_entries {
+        let my_js: Vec<str> = []
+        if html_entries.len() == 1 {
+            my_js = entry_chunks.clone()
+        } else {
+            for f in bundle_files {
+                if f.r#type != "chunk" || f.isEntry != .Some(true) { continue }
+                if f.facadeModuleId is .Some(fac) && entry.scripts.contains(fac) { my_js.push(f.fileName.clone()) }
+            }
+        }
+        let final_html = rewrite_html(entry, c.base, my_js, preload_chunks, css_emitted)
+        let html_bytes = std.bytes.of_str(final_html)
+        if (try write_file_ensuring_dir("${c.out_dir}/${entry.rel_out}", html_bytes)).is_err() {
+            t.error(t.red("Failed to write ${entry.rel_out}"))
+            return .Error
+        }
+        let gz = std.compress.gzip.compress(html_bytes.view_of()).len()
+        html_rows.push(ReportRow { file: entry.rel_out.clone(), kind: 0, size: html_bytes.len(), gzip: .Some(gz) })
+    }
+
+    // Collect JS chunk sizes for report
+    let js_rows: Vec<ReportRow> = []
+    for f in bundle_files {
+        if f.r#type != "chunk" { continue }
+        if (try std.sys.Fs.read("${c.out_dir}/${f.fileName}")).ok() is .Some(bytes) {
+            let gz = std.compress.gzip.compress(bytes.view_of()).len()
+            js_rows.push(ReportRow { file: f.fileName.clone(), kind: 3, size: bytes.len(), gzip: .Some(gz) })
+        }
+    }
+
+    // Assemble report in Vite order: HTML, assets, CSS, JS
+    let ordered_rows: Vec<ReportRow> = []
+    for r in html_rows { ordered_rows.push(r.clone()) }
+    for r in report { if r.kind == 1 { ordered_rows.push(r.clone()) } }
+    for r in report { if r.kind == 2 { ordered_rows.push(r.clone()) } }
+    for r in js_rows { ordered_rows.push(r.clone()) }
+
+    let total_mods = module_count + ordered_css.len()
+    t.info("${t.green("✓")} $total_mods modules transformed.")
+    let out_label = url.relative(c.root, c.out_dir)
+    if out_label.is_empty() { out_label = "." }
+    print_report(t, out_label, ordered_rows)
+    let elapsed_ms = (std.sys.Clock.now() - begun + 999999) / 1000000
+    t.info(t.green("✓ built in ${format_duration(elapsed_ms)}"))
+    .Ok
+}
+
+/// Entry point for `vite build`.
+pub fn run_build(cli: conf.BuildCli, cwd: str, begun: u64) -> BuildEnd needs { Hooks, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let c = load_build(cli, cwd) catch { Fallback { why } => return .Fallback { why } }
+    execute_build(c, begun)
+}

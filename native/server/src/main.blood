@@ -2,7 +2,7 @@
 namespace server
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, tools.Native, Exec, conf.Processes, deps.Hooks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tools.Native, Exec, conf.Processes, deps.Hooks, build.Hooks } {
         let begun = std.sys.Clock.now()
         std.sys.Process.ignore_sigpipe()
         let args = std.os.args()
@@ -10,24 +10,57 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == "--native-version" { let _ = try std.sys.Stdio.write_out("${conf.VERSION}\n"); return 0 }
         let cwd = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("The folder it was started in is gone."); return 1 } }
         if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("node") { return hand_over(args, cwd, "", .None) }
-        let cli = conf.read_cli(args) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
-        let config = conf.load(cli, cwd) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
-        if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("print") {
-            let site = site_of(cli, config, cwd, term.Term.new(.Silent, false), 0, "") catch { tools.Failed { .. } => return hand_over(args, config.root, "these options", .None) }
-            let seen = deps.survey(site, std.u64.MAX / 2)
-            if !seen.strange.is_empty() { return hand_over(args, config.root, seen.strange, .None) }
-            let _ = try std.sys.Stdio.write_out("{\"engine\":\"native\",\"config\":${config.to_json()}}\n")
-            return 0
-        }
-        let end = serve_project(cli, config, cwd, begun)
-        match end {
-            .Exit(code) => code
-            // Whoever started this is to see that it was the signal. The one of `std` is closed by now.
-            .Interrupted => {
-                let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), 2)
-                130
+        let cmd = conf.read_command(args) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
+        match move cmd {
+            .Preview(pcli) => {
+                match build.run_preview(pcli, cwd) {
+                    .Exit(code) => return code
+                    .Interrupted => {
+                        let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), 2)
+                        return 130
+                    }
+                    .Fallback { why } => {
+                        if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("native") {
+                            std.sys.Stdio.eprintln("[blood-vite] The native preview engine does not have $why, and BLOOD_VITE_ENGINE=native does not allow Node.")
+                            return 1
+                        }
+                        return hand_over(args, cwd, "", .None)
+                    }
+                }
             }
-            .Node { why, port } => hand_over(args, config.root, why, .Some(port))
+            .Build(bcli) => {
+                match build.run_build(bcli, cwd, begun) {
+                    .Ok => return 0
+                    .Error => return 1
+                    .Fallback { why } => {
+                        if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("native") {
+                            std.sys.Stdio.eprintln("[blood-vite] The native build engine does not have $why, and BLOOD_VITE_ENGINE=native does not allow Node.")
+                            return 1
+                        }
+                        return hand_over(args, cwd, "", .None)
+                    }
+                }
+            }
+            .Dev(cli) => {
+                let config = conf.load(cli, cwd) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
+                if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("print") {
+                    let site = site_of(cli, config, cwd, term.Term.new(.Silent, false), 0, "") catch { tools.Failed { .. } => return hand_over(args, config.root, "these options", .None) }
+                    let seen = deps.survey(site, std.u64.MAX / 2)
+                    if !seen.strange.is_empty() { return hand_over(args, config.root, seen.strange, .None) }
+                    let _ = try std.sys.Stdio.write_out("{\"engine\":\"native\",\"config\":${config.to_json()}}\n")
+                    return 0
+                }
+                let end = serve_project(cli, config, cwd, begun)
+                match end {
+                    .Exit(code) => code
+                    // Whoever started this is to see that it was the signal. The one of `std` is closed by now.
+                    .Interrupted => {
+                        let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), 2)
+                        130
+                    }
+                    .Node { why, port } => hand_over(args, config.root, why, .Some(port))
+                }
+            }
         }
     }
 }

@@ -1,0 +1,589 @@
+/// Configuration loading for native `vite build` and `vite preview`.
+namespace build
+
+/// Quiet handover to Node for build/preview features outside the native subset.
+pub struct Fallback { why: str }
+
+pub struct PreviewConfig {
+    root: str
+    out_dir: str
+    base: str
+    raw_base: str
+    host: conf.Host
+    port: u16
+    strict_port: bool
+    cors: bool
+    cors_any: bool
+    headers: conf.Vars
+    log_level: term.Level
+    clear_screen: bool
+    product: str
+    version: str
+}
+
+pub struct BuildConfig {
+    root: str
+    out_dir: str
+    assets_dir: str
+    public_dir: str
+    base: str
+    raw_base: str
+    mode: str
+    node_env: str
+    env: conf.Vars
+    env_prefixes: Vec<str>
+    define: conf.Vars
+    aliases: Vec<conf.Alias>
+    input: Vec<str>
+    inline_limit: u64
+    minify: bool
+    css_minify: bool
+    sourcemap: str
+    empty_out_dir: Option<bool>
+    copy_public_dir: bool
+    react: bool
+    log_level: term.Level
+    clear_screen: bool
+    product: str
+    version: str
+}
+
+priv fn read_json(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let source = (try std.sys.Fs.read_text(path)).ok() ?? { return .None }
+    (try std.json.Value.parse(if source.starts_with("\u{feff}") { source[3..].clone() } else { source })).ok()
+}
+
+priv fn find_config(config_opt: Option<str>, cwd: str, root: str) -> str needs { std.sys.Fs } fails { Fallback } {
+    if config_opt is .Some(name) {
+        let path = conf.resolve_path(cwd, name)
+        if !conf.is_file(path) { fail Fallback { why: "the config file `$name`" } }
+        return path
+    }
+    for end in ["js", "mjs", "ts", "cjs", "mts", "cts"] {
+        let path = "$root/vite.config.$end"
+        if conf.is_file(path) { return path }
+    }
+    ""
+}
+
+priv fn node_env_override_check() needs { std.sys.Env } fails { Fallback } {
+    for name in ["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS", "VP_RUN_NODE_CLIENT_PATH", "VITE_USER_NODE_ENV"] {
+        if !(std.sys.Env.var(name) ?? "").is_empty() { fail Fallback { why: "the variable $name" } }
+    }
+    let debug = std.sys.Env.var("DEBUG") ?? ""
+    if debug.contains("vite") || debug.contains("*") { fail Fallback { why: "DEBUG=$debug" } }
+    for word in (std.sys.Env.var("NODE_OPTIONS") ?? "").split(" ") {
+        for name in ["-r", "--require", "--import", "--loader", "--experimental-loader", "--inspect", "--inspect-brk", "--inspect-wait"] {
+            if word == name || word.starts_with("$name=") { fail Fallback { why: "NODE_OPTIONS with $name" } }
+        }
+    }
+}
+
+priv fn kind_of(n: std.json.Value) -> str {
+    if n.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+}
+
+/// Checks if the exported config AST is a function with parameters (which may branch on `command`
+/// or `isPreview`, since `conf.read_static` evaluates with `command: "serve"`).
+priv fn is_dynamic_config_fn(n: std.json.Value) -> bool {
+    let k = kind_of(n)
+    if k == "ParenthesizedExpression" || k == "TSAsExpression" || k == "TSSatisfiesExpression" || k == "TSNonNullExpression" {
+        if n.get_view("expression") is .Some(expr) { return is_dynamic_config_fn(expr.to_owned()) }
+        return false
+    }
+    if k == "CallExpression" {
+        if n.get_view("arguments") is .Some(args) && args.len() == 1 {
+            if args.at_view(0) is .Some(first) { return is_dynamic_config_fn(first.to_owned()) }
+        }
+        return false
+    }
+    if k == "ArrowFunctionExpression" || k == "FunctionExpression" || k == "FunctionDeclaration" {
+        if n.get_view("params") is .Some(params) && params.len() > 0 { return true }
+        return false
+    }
+    false
+}
+
+priv fn read_config_val(path: str, mode: str) -> conf.Val needs { tools.Native, std.sys.Env, std.sys.Fs } fails { Fallback } {
+    if path.is_empty() { return conf.Val.Object { keys: [], values: [] } }
+    let source = std.sys.Fs.read_text(path) catch { _ => fail Fallback { why: "${url.base_name(path)} cannot be read" } }
+    let real = std.sys.Fs.resolve(path) catch { _ => fail Fallback { why: "${url.base_name(path)} cannot be read" } }
+    let json = tools.syntax_tree(real, source) catch { tools.Failed { .. } => fail Fallback { why: "syntax error in ${url.base_name(path)}" } }
+    let tree = std.json.Value.parse(json) catch { std.json.Bad { .. } => fail Fallback { why: "syntax tree of ${url.base_name(path)}" } }
+    if tree.get_view("body") is .Some(body) {
+        for i in 0..body.len() {
+            let .Some(s) = body.at_view(i) else { continue }
+            if kind_of(s.to_owned()) == "ExportDefaultDeclaration" {
+                if s.get_view("declaration") is .Some(decl) && is_dynamic_config_fn(decl.to_owned()) {
+                    fail Fallback { why: "function config in ${url.base_name(path)}" }
+                }
+            }
+        }
+    }
+    conf.read_static(real, source, mode) catch { conf.Unproven { why, .. } => fail Fallback { why: "$why in ${url.base_name(path)}" } }
+}
+
+priv fn val_text(key: str, v: conf.Val) -> str fails { Fallback } {
+    if v is .Str(s) { return s.clone() }
+    fail Fallback { why: "`$key`" }
+}
+
+priv fn val_flag(key: str, v: conf.Val) -> bool fails { Fallback } {
+    if v is .Bool(b) { return b }
+    fail Fallback { why: "`$key`" }
+}
+
+priv fn val_count(key: str, v: conf.Val) -> u64 fails { Fallback } {
+    if v is .Number(s) { return std.num.parse_u64(s) catch { _ => fail Fallback { why: "`$key`" } } }
+    fail Fallback { why: "`$key`" }
+}
+
+priv fn val_to_json(v: conf.Val) -> Option<str> {
+    match v {
+        .Null => .Some("null")
+        .Bool(b) => .Some(if b { "true" } else { "false" })
+        .Str(s) => .Some(text.quote(s))
+        .Number(s) => {
+            for i in 0..s.len() { if !text.is_digit(s.byte(i)) && !(s.byte(i) == '-' && i == 0) { return .None } }
+            if s.len() > 15 || (s.len() > 1 && s.starts_with("0")) || s == "-0" { return .None }
+            .Some(s.clone())
+        }
+        .List(list) => {
+            let out: str = "["
+            for i in 0..list.len() { if i > 0 { out.push(",") }; out.push(val_to_json(list[i]) ?? { return .None }) }
+            out.push("]")
+            .Some(out)
+        }
+        .Object { keys, values } => {
+            let out: str = "{"
+            for i in 0..keys.len() {
+                for j in 0..i { if keys[j] == keys[i] { return .None } }
+                if text.is_digit(if keys[i].is_empty() { 0 } else { keys[i].byte(0) }) { return .None }
+                if values[i] == conf.Val.Undefined { continue }
+                if out.len() > 1 { out.push(",") }
+                out.push(text.quote(keys[i]))
+                out.push(":")
+                out.push(val_to_json(values[i]) ?? { return .None })
+            }
+            out.push("}")
+            .Some(out)
+        }
+        _ => .None
+    }
+}
+
+priv fn val_vars(key: str, v: conf.Val, is_define: bool) -> conf.Vars fails { Fallback } {
+    let .Object { keys, values } = v else { fail Fallback { why: "`$key`" } }
+    let out = conf.Vars {}
+    for i in 0..keys.len() {
+        if values[i] == conf.Val.Undefined && !is_define { continue }
+        out.set(keys[i], if !is_define { val_text("$key.${keys[i]}", values[i])? }
+            else if values[i] is .Str(s) { s.clone() }
+            else if values[i] == conf.Val.Undefined { "undefined" }
+            else { val_to_json(values[i]) ?? { fail Fallback { why: "`$key.${keys[i]}`" } } })
+    }
+    out
+}
+
+priv fn val_entries(name: str, v: conf.Val) -> Vec<str> fails { Fallback } {
+    let out: Vec<str> = []
+    match v {
+        .Undefined | .Null => ()
+        .Str(s) => if !s.is_empty() { out.push(s.clone()) }
+        .List(list) => {
+            if list.is_empty() { fail Fallback { why: "`$name`" } }
+            for one in list { out.push(val_text(name, one)?) }
+        }
+        .Object { values, .. } => {
+            if values.is_empty() { fail Fallback { why: "`$name`" } }
+            for one in values { out.push(val_text(name, one)?) }
+        }
+        _ => fail Fallback { why: "`$name`" }
+    }
+    out
+}
+
+/// Checks plugins list for build/preview: only `@vitejs/plugin-react` without options is native-eligible.
+priv fn check_plugins(v: conf.Val, mut has_react: bool) fails { Fallback } {
+    match v {
+        .List(list) => for one in list { check_plugins(one, mut has_react)? }
+        .Undefined | .Null | .Bool(_) => ()
+        .Plugin { package, options } => {
+            if package == "@vitejs/plugin-react" {
+                if has_react { fail Fallback { why: "plugin `$package` twice" } }
+                for o in options {
+                    if (o is .Object { keys, .. } && keys.is_empty()) || o == conf.Val.Undefined { continue }
+                    fail Fallback { why: "plugin `$package` with options" }
+                }
+                has_react = true
+            } else {
+                fail Fallback { why: "plugin `$package`" }
+            }
+        }
+        _ => fail Fallback { why: "a plugin" }
+    }
+}
+
+priv fn read_aliases(v: conf.Val, mut aliases: Vec<conf.Alias>) fails { Fallback } {
+    let .Object { keys, values } = v else { fail Fallback { why: "`resolve`" } }
+    for i in 0..keys.len() {
+        if values[i] == conf.Val.Undefined { continue }
+        if keys[i] != "alias" { fail Fallback { why: "`resolve.${keys[i]}`" } }
+        match values[i] {
+            .Object { keys: finds, values: to } => for j in 0..finds.len() { push_alias(finds[j], to[j], mut aliases)? }
+            .List(list) => for one in list {
+                let .Object { keys: names, .. } = one else { fail Fallback { why: "`resolve.alias`" } }
+                for n in names { if n != "find" && n != "replacement" { fail Fallback { why: "`resolve.alias`" } } }
+                push_alias(val_text("resolve.alias", one.get("find") ?? conf.Val.Null)?, one.get("replacement") ?? conf.Val.Null, mut aliases)?
+            }
+            _ => fail Fallback { why: "`resolve.alias`" }
+        }
+    }
+}
+
+priv fn push_alias(find: str, given: conf.Val, mut aliases: Vec<conf.Alias>) fails { Fallback } {
+    let to = val_text("resolve.alias", given)?
+    if find.is_empty() { fail Fallback { why: "`resolve.alias`" } }
+    if find.ends_with("/") && to.ends_with("/") {
+        aliases.push(conf.Alias { find: find[0..find.len() - 1].clone(), to: to[0..to.len() - 1].clone() })
+        return
+    }
+    aliases.push(conf.Alias { find: find.clone(), to })
+}
+
+priv fn has_prefix(name: str, prefixes: Vec<str>) -> bool {
+    for p in prefixes { if name.starts_with(p) { return true } }
+    false
+}
+
+priv fn load_env(dir: str, mode: str, prefixes: Vec<str>) -> conf.Vars needs { std.sys.Fs, std.sys.Env } fails { Fallback } {
+    let parsed = conf.Vars {}
+    for name in [".env", ".env.local", ".env.$mode", ".env.$mode.local"] {
+        let path = "$dir/$name"
+        if !conf.is_file(path) { continue }
+        conf.parse_env(std.sys.Fs.read_text(path) catch { _ => fail Fallback { why: "$name cannot be read" } }, mut parsed)
+    }
+    if parsed.find("NODE_ENV") is .Some(_) { fail Fallback { why: "NODE_ENV in a .env file" } }
+    conf.expand(mut parsed) catch { conf.Hard { name } => fail Fallback { why: "variable `$name` in .env" } }
+    let out = conf.Vars {}
+    for i in 0..parsed.names.len() { if has_prefix(parsed.names[i], prefixes) { out.set(parsed.names[i], parsed.values[i]) } }
+    for e in std.sys.Env.vars_bytes() {
+        let name = e.key.to_str() catch { std.Malformed { .. } => continue }
+        if has_prefix(name, prefixes) { out.set(name, e.value.to_str() catch { _ => fail Fallback { why: "variable `$name`" } }) }
+    }
+    out
+}
+
+/// Determines product name and display version from the installed package.json.
+priv fn find_product(root: str) -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let pkg_dir: str = ""
+    if std.sys.Env.var("BLOOD_VITE_PACKAGE") is .Some(dir) && !dir.is_empty() && conf.is_file("$dir/package.json") {
+        pkg_dir = dir
+    } else if (try std.sys.Process.self_path()).ok() is .Some(exe) {
+        if (try std.sys.Fs.resolve(exe)).ok() is .Some(real) {
+            let dir = url.dir(url.dir(real)).to_owned()
+            if conf.is_file("$dir/package.json") { pkg_dir = dir }
+        }
+    }
+    if pkg_dir.is_empty() {
+        let dir = root.clone()
+        loop {
+            let here = "$dir/node_modules/vite"
+            if conf.is_file("$here/package.json") { pkg_dir = here; break }
+            if dir == "/" || dir.is_empty() { break }
+            dir = url.dir(dir).to_owned()
+        }
+    }
+    if !pkg_dir.is_empty() {
+        if read_json("$pkg_dir/package.json") is .Some(p) && p.get_view("name") is .Some(name) && name.as_str() == .Some("blood-vite") && p.get_view("version") is .Some(v) && v.as_str() is .Some(own) {
+            return ("blood-vite", "$own (Vite ${conf.VERSION})")
+        }
+    }
+    ("vite", conf.VERSION)
+}
+
+/// Resolves configuration for `vite preview`.
+pub fn load_preview(cli: conf.PreviewCli, cwd: str) -> PreviewConfig needs { tools.Native, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Fallback } {
+    node_env_override_check()?
+    let started = conf.resolve_path(cwd, cli.root)
+    let path = find_config(cli.config, cwd, started)?
+    let mode = cli.mode.clone() ?? "production"
+    let val = read_config_val(path, mode)?
+    let .Object { keys, values } = val else { fail Fallback { why: "config is not an object" } }
+    let root = if cli.root.is_empty() { cwd.clone() } else { started.clone() }
+    let base: str = "/"
+    let out_dir: str = "dist"
+    let host = cli.host.clone()
+    let port: u16 = cli.port ?? 4173
+    let strict_port = cli.strict_port ?? false
+    let cors = cli.cors ?? true
+    let cors_any = cli.cors == .Some(true)
+    let headers = conf.Vars {}
+    let log_level = cli.log_level ?? term.Level.Info
+    let clear_screen = cli.clear_screen ?? true
+    let has_react = false
+    for i in 0..keys.len() {
+        let key: view str = keys[i]
+        let v = values[i].clone()
+        if v == conf.Val.Undefined { continue }
+        match key {
+            "root" => if cli.root.is_empty() { root = conf.resolve_path(cwd, val_text(key, v)?) }
+            "base" => base = val_text(key, v)?
+            "mode" => ()
+            "appType" => if v != conf.Val.Str("spa") { fail Fallback { why: "`appType`" } }
+            "clearScreen" => if cli.clear_screen.is_none() { clear_screen = val_flag(key, v)? }
+            "logLevel" => if cli.log_level.is_none() {
+                log_level = match val_text(key, v)? {
+                    "info" => term.Level.Info
+                    "warn" => term.Level.Warn
+                    "error" => term.Level.Error
+                    "silent" => term.Level.Silent
+                    _ => fail Fallback { why: "`logLevel`" }
+                }
+            }
+            "plugins" => check_plugins(v, mut has_react)?
+            "build" => {
+                let .Object { .. } = v else { fail Fallback { why: "`build`" } }
+                if v.get("outDir") is .Some(d) && d != conf.Val.Undefined { out_dir = val_text("build.outDir", d.to_owned())? }
+            }
+            "preview" => {
+                let .Object { keys: pk, values: pv } = v else { fail Fallback { why: "`preview`" } }
+                for j in 0..pk.len() {
+                    let pkey: view str = pk[j]
+                    let pval = pv[j].clone()
+                    if pval == conf.Val.Undefined { continue }
+                    match pkey {
+                        "port" => {
+                            let n = val_count("preview.port", pval)?
+                            if n > 65535 { fail Fallback { why: "`preview.port`" } }
+                            if cli.port.is_none() { port = n.to_u16() }
+                        }
+                        "strictPort" => {
+                            let on = val_flag("preview.strictPort", pval)?
+                            if cli.strict_port.is_none() { strict_port = on }
+                        }
+                        "host" => {
+                            let h = if pval is .Bool(b) { if b { conf.Host.All } else { conf.Host.Off } } else { conf.Host.Name(val_text("preview.host", pval)?) }
+                            if h == conf.Host.Name("") { fail Fallback { why: "`preview.host`" } }
+                            if cli.host == conf.Host.Default { host = move h }
+                        }
+                        "cors" => {
+                            let on = val_flag("preview.cors", pval)?
+                            if cli.cors.is_none() { cors = on; cors_any = on }
+                        }
+                        "headers" => headers = val_vars("preview.headers", pval, false)?
+                        "open" => if pval != conf.Val.Bool(false) { fail Fallback { why: "`preview.open`" } }
+                        "https" => if pval != conf.Val.Bool(false) && pval != conf.Val.Null { fail Fallback { why: "`preview.https`" } }
+                        "proxy" => {
+                            if pval is .Object { keys: prk, .. } && prk.is_empty() { continue }
+                            if pval != conf.Val.Null { fail Fallback { why: "`preview.proxy`" } }
+                        }
+                        _ => fail Fallback { why: "`preview.$pkey`" }
+                    }
+                }
+            }
+            // Ignored for preview:
+            "define" | "publicDir" | "cacheDir" | "envDir" | "envPrefix" | "resolve" | "server" | "optimizeDeps" | "input" | "test" => ()
+            _ => fail Fallback { why: "`$key`" }
+        }
+    }
+    let (raw_base, full_base) = conf.read_base(cli.base ?? base) catch { conf.Decline { why, .. } => fail Fallback { why } }
+    let resolved_root = std.sys.Fs.resolve(root) catch { _ => fail Fallback { why: "root folder" } }
+    if !conf.is_dir(resolved_root) { fail Fallback { why: "root folder does not exist" } }
+    let final_out_dir = conf.resolve_path(resolved_root, cli.out_dir ?? out_dir)
+    let (product, version) = find_product(resolved_root)
+    PreviewConfig {
+        root: resolved_root
+        out_dir: final_out_dir
+        base: full_base
+        raw_base
+        host
+        port
+        strict_port
+        cors
+        cors_any
+        headers
+        log_level
+        clear_screen
+        product
+        version
+    }
+}
+
+/// Resolves configuration for `vite build`.
+pub fn load_build(cli: conf.BuildCli, cwd: str) -> BuildConfig needs { tools.Native, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Fallback } {
+    node_env_override_check()?
+    let started = conf.resolve_path(cwd, cli.root)
+    let path = find_config(cli.config, cwd, started)?
+    let mode = cli.mode.clone() ?? "production"
+    let val = read_config_val(path, mode)?
+    let .Object { keys, values } = val else { fail Fallback { why: "config is not an object" } }
+    let root = if cli.root.is_empty() { cwd.clone() } else { started.clone() }
+    let base: str = "/"
+    let public_opt: Option<str> = .Some("public")
+    let env_dir: str = "."
+    let prefixes: Vec<str> = ["VITE_"]
+    let define = conf.Vars {}
+    let aliases: Vec<conf.Alias> = []
+    let top_input: Option<Vec<str>> = .None
+    let build_input: Vec<str> = []
+    let out_dir: str = "dist"
+    let assets_dir: str = "assets"
+    let inline_limit: u64 = 4096
+    let minify = true
+    let css_minify = true
+    let sourcemap: str = "false"
+    let empty_out_dir: Option<bool> = .None
+    let copy_public_dir = true
+    let has_react = false
+    let log_level = cli.log_level ?? term.Level.Info
+    let clear_screen = cli.clear_screen ?? true
+    for i in 0..keys.len() {
+        let key: view str = keys[i]
+        let v = values[i].clone()
+        if v == conf.Val.Undefined { continue }
+        match key {
+            "root" => if cli.root.is_empty() { root = conf.resolve_path(cwd, val_text(key, v)?) }
+            "base" => base = val_text(key, v)?
+            "mode" => if cli.mode.is_none() { mode = val_text(key, v)? }
+            "define" => define = val_vars(key, v, true)?
+            "publicDir" => public_opt = if v == conf.Val.Bool(false) || v == conf.Val.Str("") { .None } else { .Some(val_text(key, v)?) }
+            "envDir" => env_dir = val_text(key, v)?
+            "envPrefix" => {
+                prefixes = []
+                if v is .List(list) { for one in list { prefixes.push(val_text(key, one)?) } } else { prefixes.push(val_text(key, v)?) }
+                for p in prefixes { if p.is_empty() || p.contains(" ") || p.contains("\t") { fail Fallback { why: "`envPrefix`" } } }
+            }
+            "appType" => if v != conf.Val.Str("spa") { fail Fallback { why: "`appType`" } }
+            "clearScreen" => if cli.clear_screen.is_none() { clear_screen = val_flag(key, v)? }
+            "logLevel" => if cli.log_level.is_none() {
+                log_level = match val_text(key, v)? {
+                    "info" => term.Level.Info
+                    "warn" => term.Level.Warn
+                    "error" => term.Level.Error
+                    "silent" => term.Level.Silent
+                    _ => fail Fallback { why: "`logLevel`" }
+                }
+            }
+            "plugins" => check_plugins(v, mut has_react)?
+            "resolve" => read_aliases(v, mut aliases)?
+            "input" => top_input = .Some(val_entries("input", v)?)
+            "build" => {
+                let .Object { keys: bk, values: bv } = v else { fail Fallback { why: "`build`" } }
+                for j in 0..bk.len() {
+                    let bkey: view str = bk[j]
+                    let bval = bv[j].clone()
+                    if bval == conf.Val.Undefined { continue }
+                    match bkey {
+                        "outDir" => out_dir = val_text("build.outDir", bval)?
+                        "assetsDir" => assets_dir = val_text("build.assetsDir", bval)?
+                        "assetsInlineLimit" => inline_limit = val_count("build.assetsInlineLimit", bval)?
+                        "emptyOutDir" => if bval != conf.Val.Null { empty_out_dir = .Some(val_flag("build.emptyOutDir", bval)?) }
+                        "copyPublicDir" => copy_public_dir = val_flag("build.copyPublicDir", bval)?
+                        "minify" => {
+                            if bval is .Bool(b) { minify = b }
+                            else if bval is .Str(s) && s == "oxc" { minify = true }
+                            else { fail Fallback { why: "`build.minify`" } }
+                        }
+                        "cssMinify" => {
+                            if bval is .Bool(b) { css_minify = b }
+                            else if bval is .Str(s) && s == "lightningcss" { css_minify = true }
+                            else { fail Fallback { why: "`build.cssMinify`" } }
+                        }
+                        "sourcemap" => {
+                            if bval is .Bool(b) { sourcemap = if b { "true" } else { "false" } }
+                            else if bval is .Str(s) && (s == "inline" || s == "hidden") { sourcemap = s }
+                            else { fail Fallback { why: "`build.sourcemap`" } }
+                        }
+                        "rolldownOptions" | "rollupOptions" => {
+                            if bval == conf.Val.Null { continue }
+                            let .Object { keys: rk, values: rv } = bval else { fail Fallback { why: "`build.$bkey`" } }
+                            for r in 0..rk.len() {
+                                if rv[r] == conf.Val.Undefined { continue }
+                                if rk[r] == "input" { build_input = val_entries("build.$bkey.input", rv[r])? }
+                                else { fail Fallback { why: "`build.$bkey.${rk[r]}`" } }
+                            }
+                        }
+                        // Explicitly unsupported in native build -> clean quiet handover to Node
+                        "lib" | "ssr" | "watch" | "manifest" | "ssrManifest" | "cssCodeSplit" | "modulePreload" | "target" | "write" => {
+                            fail Fallback { why: "`build.$bkey`" }
+                        }
+                        _ => fail Fallback { why: "`build.$bkey`" }
+                    }
+                }
+            }
+            // Ignored for build:
+            "server" | "preview" | "cacheDir" | "optimizeDeps" | "test" => ()
+            _ => fail Fallback { why: "`$key`" }
+        }
+    }
+    if cli.out_dir is .Some(d) { out_dir = d.clone() }
+    if cli.assets_dir is .Some(d) { assets_dir = d.clone() }
+    if cli.assets_inline_limit is .Some(n) { inline_limit = n }
+    if cli.minify is .Some(m) { minify = m; if !m { css_minify = false } }
+    if cli.sourcemap is .Some(s) { sourcemap = s.clone() }
+    if cli.empty_out_dir is .Some(e) { empty_out_dir = .Some(e) }
+    if assets_dir.starts_with("/") { assets_dir = assets_dir[1..].clone() }
+    if assets_dir.ends_with("/") { assets_dir = assets_dir[0..assets_dir.len() - 1].clone() }
+    let (raw_base, full_base) = conf.read_base(cli.base ?? base) catch { conf.Decline { why, .. } => fail Fallback { why } }
+    let resolved_root = std.sys.Fs.resolve(root) catch { _ => fail Fallback { why: "root folder" } }
+    if !conf.is_dir(resolved_root) { fail Fallback { why: "root folder does not exist" } }
+    if resolved_root.contains("#") || resolved_root.contains("?") || resolved_root.contains("%") || resolved_root.contains("\\") {
+        fail Fallback { why: "special chars in root folder" }
+    }
+    let workspace = conf.workspace_root(resolved_root)
+    if conf.postcss_config(resolved_root, workspace) is .Some(file) { fail Fallback { why: "PostCSS ($file)" } }
+    if conf.is_file("$workspace/.pnp.cjs") || conf.is_file("$resolved_root/.pnp.cjs") { fail Fallback { why: "Yarn PnP" } }
+    if mode == "local" { fail Fallback { why: "mode `local`" } }
+    let inputs = move top_input ?? move build_input
+    if inputs.is_empty() {
+        let default_html = "$resolved_root/index.html"
+        if !conf.is_file(default_html) { fail Fallback { why: "missing index.html" } }
+        inputs.push(default_html)
+    } else {
+        for i in 0..inputs.len() {
+            let p = conf.resolve_path(resolved_root, inputs[i])
+            if !p.ends_with(".html") || !conf.is_file(p) { fail Fallback { why: "non-HTML or missing input `${inputs[i]}`" } }
+            inputs[i] = p
+        }
+    }
+    let public_dir: str = if public_opt is .Some(name) { conf.resolve_path(resolved_root, name) } else { "" }
+    let final_out_dir = conf.resolve_path(resolved_root, out_dir)
+    let user_env = load_env(conf.resolve_path(resolved_root, env_dir), mode, prefixes)?
+    let env = conf.Vars {}
+    for i in 0..user_env.names.len() { env.set(user_env.names[i], text.quote(user_env.values[i])) }
+    env.set("BASE_URL", text.quote(raw_base))
+    env.set("MODE", text.quote(mode))
+    env.set("DEV", "false")
+    env.set("PROD", "true")
+    env.set("SSR", "false")
+    let node_env = std.sys.Env.var("NODE_ENV") ?? ""
+    if node_env.is_empty() { node_env = "production" }
+    let (product, version) = find_product(resolved_root)
+    BuildConfig {
+        root: resolved_root
+        out_dir: final_out_dir
+        assets_dir: assets_dir.clone()
+        public_dir
+        base: full_base
+        raw_base
+        mode: mode.clone()
+        node_env
+        env
+        env_prefixes: prefixes
+        define
+        aliases
+        input: inputs
+        inline_limit
+        minify
+        css_minify
+        sourcemap: sourcemap.clone()
+        empty_out_dir
+        copy_public_dir
+        react: has_react
+        log_level
+        clear_screen
+        product
+        version
+    }
+}
