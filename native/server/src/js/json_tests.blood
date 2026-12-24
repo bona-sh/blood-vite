@@ -1,0 +1,129 @@
+namespace js
+
+test "object with valid, invalid, and reserved keys matches Vite" {
+    let input = "{ \"a\": 1, \"b-c\": [1, 2, { \"d\": null }], \"default\": 3, \"class\": 4, \"nested\": { \"x\": \"y\" } }"
+    let want = "export const a = 1;\nexport const nested = {\"x\":\"y\"};\nexport default {\n  a,\n  \"b-c\": [1,2,{\"d\":null}],\n  \"default\": 3,\n  \"class\": 4,\n  nested\n};"
+    assert json_to_esm("/a.json", input)? == want
+}
+
+test "reserved keywords and strict-mode forbidden bindings are rejected as named exports" {
+    for bad in [
+        "", "0a", "a-b", "a b", "foo.bar",
+        "default", "arguments", "eval", "let", "static", "yield", "await",
+        "implements", "interface", "package", "private", "protected", "public",
+        "class", "const", "var", "function", "return", "enum", "import", "export",
+        "null", "true", "false", "undefined", "NaN", "Infinity", "globalThis",
+        "\u{200c}", "😀", "a😀b"
+    ] {
+        assert !is_valid_export_name(bad)
+    }
+    for ok in [
+        "a", "A", "$$", "_", "$$a", "_b", "a1", "async", "of", "from", "as", "get", "set",
+        "__proto__", "ñ", "变量", "日本語", "café", "a\u{200c}b", "a\u{200d}b"
+    ] {
+        assert is_valid_export_name(ok)
+    }
+}
+
+test "proto key uses computed property at top level and nested without pollution" {
+    let top = json_to_esm("/p.json", "{ \"__proto__\": { \"polluted\": true }, \"a\": 1 }")?
+    assert top == "export const __proto__ = {\"polluted\":true};\nexport const a = 1;\nexport default {\n  [\"__proto__\"]: __proto__,\n  a\n};"
+
+    let nested = json_to_esm("/n.json", "{ \"nested\": { \"__proto__\": { \"polluted\": true }, \"x\": 1 }, \"arr\": [{ \"__proto__\": { \"p\": 2 } }] }")?
+    assert nested == "export const nested = {[\"__proto__\"]:{\"polluted\":true},\"x\":1};\nexport const arr = [{[\"__proto__\"]:{\"p\":2}}];\nexport default {\n  nested,\n  arr\n};"
+
+    // Strings containing `"__proto__":` must NOT be rewritten
+    let literal = json_to_esm("/s.json", "{ \"msg\": \"{\\\"__proto__\\\":1}\" }")?
+    assert literal == "export const msg = \"{\\\"__proto__\\\":1}\";\nexport default {\n  msg\n};"
+}
+
+test "JSON top-level key is aliased to avoid shadowing global JSON" {
+    let code = json_to_esm("/j.json", "{\"JSON\": null, \"JSON$$1\": 1, \"JSON$$2\": 2}")?
+    assert code == "const JSON$$3 = null;\nexport { JSON$$3 as JSON };\nexport const JSON$$1 = 1;\nexport const JSON$$2 = 2;\nexport default {\n  JSON: JSON$$3,\n  JSON$$1,\n  JSON$$2\n};"
+}
+
+test "unicode identifiers, escapes, and BOM" {
+    let u = json_to_esm("/u.json", "\u{feff}{ \"ñ\": 1, \"变量\": \"é\", \"emoji\": \"😀\", \"html\": \"</script><!--\", \"ls\": \"\\u2028\" }")?
+    assert u.contains("export const ñ = 1;\n")
+    assert u.contains("export const 变量 = \"é\";\n")
+    assert u.contains("export const emoji = \"😀\";\n")
+    assert u.contains("export const html = \"</script><!--\";\n")
+    assert u.contains("export const ls = \"\u{2028}\";\n")
+}
+
+test "duplicate keys keep last value in first-seen order" {
+    let code = json_to_esm("/d.json", "{ \"b\": 1, \"a\": 2, \"b\": 3, \"x-y\": 4, \"x-y\": 5 }")?
+    assert code == "export const b = 3;\nexport const a = 2;\nexport default {\n  b,\n  a,\n  \"x-y\": 5\n};"
+}
+
+test "arrays, primitives, and empty object" {
+    assert json_to_esm("/e.json", "{}")? == "export default {};\n"
+    assert json_to_esm("/a.json", "[1, \"two\", { \"three\": 3 }]")? == "export default [1,\"two\",{\"three\":3}];\n"
+    assert json_to_esm("/s.json", "\"just \\u2028 a string\"")? == "export default \"just \u{2028} a string\";\n"
+    assert json_to_esm("/n.json", "-12.5e3")? == "export default -12.5e3;\n"
+    assert json_to_esm("/b.json", "true")? == "export default true;\n"
+    assert json_to_esm("/z.json", "null")? == "export default null;\n"
+    assert json_to_esm("/big.json", "{ \"big\": 12345678901234567890, \"neg\": -0 }")? == "export const big = 12345678901234567890;\nexport const neg = -0;\nexport default {\n  big,\n  neg\n};"
+}
+
+test "large JSON uses JSON.parse threshold" {
+    let pad = std.text.repeat("a", 10005)
+    let big_str = json_to_esm("/bigs.json", "\"$pad\"")?
+    assert big_str.starts_with("export default /*#__PURE__*/ JSON.parse(\"")
+
+    let big_prop = json_to_esm("/bigo.json", "{\"big\":{\"s\":\"$pad\"}}")?
+    assert big_prop.starts_with("export const big = /*#__PURE__*/ JSON.parse(\"")
+    assert big_prop.ends_with("export default {\n  big\n};")
+}
+
+test "malformed JSON fails with vite:json Broken error" {
+    for bad in ["{ \"a\": 1, }", "", "{ unquoted: 1 }", "[1, 2", "{\"a\":1} trailing"] {
+        let got: str = ""
+        let plugin: str = ""
+        let ok = try { let _ = json_to_esm("/bad.json", bad)?; true } catch {
+            state.Broken { message, plugin: p, id, code, .. } => {
+                got = message
+                plugin = p
+                assert id == "/bad.json"
+                assert code == bad
+                false
+            }
+        }
+        assert !ok
+        assert plugin == "vite:json"
+        assert got.starts_with("Failed to parse JSON file:")
+    }
+}
+
+test "static and dynamic imports with json attributes are parsed by oxc" {
+    provide { tools.Native } {
+        let t = tools.Transformer.new("{\"tsconfig\":false,\"cwd\":\"/tmp\"}")?
+        defer t.free()
+        let static_src = "import data from './data.json' with { type: 'json' };\nexport default data;"
+        let m1 = t.module("/a.js", static_src, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js })?
+        assert m1.records.imports_len() == 1
+        let i1 = m1.records.import_at(0)
+        assert i1.kind == .Static
+        assert i1.attributes_start != tools.NONE
+        assert m1.records.text(i1.specifier) == "./data.json"
+        let links: Vec<graph.Link> = []
+        let stripped = apply(static_src, "", [
+            Edit { from: i1.start.to_u64() - 1, to: i1.end.to_u64() + 1, with: "\"/data.json?import\"" },
+            Edit { from: i1.end.to_u64() + 1, to: i1.statement_end.to_u64(), with: "" }
+        ], mut links)?
+        assert stripped == "import data from \"/data.json?import\";\nexport default data;"
+
+        let dyn_src = "const m = await import('./data.json', { with: { type: 'json' } });\nexport default m.default;"
+        let m2 = t.module("/b.js", dyn_src, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js })?
+        assert m2.records.imports_len() == 1
+        let i2 = m2.records.import_at(0)
+        assert i2.kind == .Dynamic
+        assert i2.attributes_start != tools.NONE
+        assert m2.records.text(i2.specifier) == "./data.json"
+        let links2: Vec<graph.Link> = []
+        let rewritten = apply(dyn_src, "", [
+            Edit { from: i2.start.to_u64(), to: i2.end.to_u64(), with: "\"/data.json?import\"" }
+        ], mut links2)?
+        assert rewritten == "const m = await import(\"/data.json?import\", { with: { type: 'json' } });\nexport default m.default;"
+    }
+}

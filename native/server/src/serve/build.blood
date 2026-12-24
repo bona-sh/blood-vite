@@ -280,8 +280,13 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
 
     let special = !is_code && (url.has_word(id, "raw") || url.has_word(id, "url"))
     if url.is_css(id) && !special { return style(site, id, source, files)? }
+    if is_code && !is_dep && file.ends_with(".json") {
+        let code = js.json_to_esm(id, source)?
+        let _ = state.State.link(id, [], [], [], false, js.now())
+        return Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: .Empty, is_css: false, files }, warm: [] }
+    }
     if is_code && !is_dep {
-        if file.ends_with(".json") || file.ends_with(".json5") { fail state.Unsupported { why: "a JSON file (${url.base_name(file)})" } }
+        if file.ends_with(".json5") { fail state.Unsupported { why: "a JSON file (${url.base_name(file)})" } }
         if file.ends_with(".cts") || file.ends_with(".cjs") { fail state.Unsupported { why: "a ${url.extension(file)} file" } }
         if source.contains("sourceMappingURL=") && !url.is_in(site.config.client(), file) { fail state.Unsupported { why: "a source map in ${url.base_name(file)}" } }
     }

@@ -1,0 +1,207 @@
+/// Native JSON modules: Vite's `vite:json` plugin (`rolldown_plugin_utils` `data_to_esm`).
+///
+/// Parses RFC 8259 JSON (stripping an optional UTF-8 BOM) and emits an ES module with:
+/// - `export const <key> = <val>;` for every top-level object key that is a valid non-reserved
+///   JavaScript identifier (aliasing `"JSON"` to `JSON$N` so global `JSON.parse` is never shadowed,
+///   and emitting `["__proto__"]` computed keys at every nesting level so own data properties never
+///   mutate `Object.prototype`),
+/// - `export default ...;` with `/*#__PURE__*/ JSON.parse(...)` for large (>10 kB) non-object roots
+///   and large (>10 kB) object property values,
+/// - `state.Broken` (`plugin: "vite:json"`) on malformed JSON so the dev server returns a 500 error
+///   overlay.
+namespace js
+
+/// 10 kB threshold for `stringify: 'auto'` (matching Vite / rolldown `THRESHOLD_SIZE`).
+priv const JSON_PARSE_THRESHOLD: u64 = 10000
+
+/// Reserved keywords, strict-mode future reserved words, global value properties, and strict-mode
+/// forbidden bindings (`eval`, `arguments`), matching `oxc_syntax::keyword` + `rolldown_utils`.
+priv fn is_reserved_export_name(name: str) -> bool {
+    match name {
+        "await" | "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" |
+        "default" | "delete" | "do" | "else" | "enum" | "export" | "extends" | "false" |
+        "finally" | "for" | "function" | "if" | "import" | "in" | "instanceof" | "new" |
+        "null" | "return" | "super" | "switch" | "this" | "throw" | "true" | "try" |
+        "typeof" | "var" | "void" | "while" | "with" | "yield" |
+        "implements" | "interface" | "let" | "package" | "private" | "protected" | "public" |
+        "static" |
+        "Infinity" | "NaN" | "globalThis" | "undefined" |
+        "arguments" | "eval" => true
+        _ => false
+    }
+}
+
+priv fn is_id_start(c: std.text.Char) -> bool {
+    if c < 128 {
+        return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || c == 36
+    }
+    std.text.is_alphabetic(c) || c == 0x2118 || c == 0x212E || c == 0x309B || c == 0x309C
+}
+
+priv fn is_id_continue(c: std.text.Char) -> bool {
+    if c < 128 {
+        return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 36
+    }
+    is_id_start(c) || c == 0x200C || c == 0x200D || c == 0x00B7 || c == 0x0387 ||
+        (c >= 0x0300 && c <= 0x036F) || c == 0x203F || c == 0x2040 || c == 0x2054 ||
+        c == 0xFE33 || c == 0xFE34 || (c >= 0xFE4D && c <= 0xFE4F) || c == 0xFF3F
+}
+
+/// Whether `name` can be emitted as `export const <name> = ...;`.
+pub fn is_valid_export_name(name: str) -> bool {
+    if name.is_empty() || is_reserved_export_name(name) { return false }
+    let i: u64 = 0
+    while i < name.len() {
+        let d = std.text.decode_char(name, i)
+        if i == 0 {
+            if !is_id_start(d.c) { return false }
+        } else if !is_id_continue(d.c) { return false }
+        i += d.len
+    }
+    true
+}
+
+/// Deduplicates object keys preserving first-seen key position and keeping the last-seen value,
+/// matching JavaScript `JSON.parse`.
+priv fn dedup_indices(keys: buf<str>) -> Vec<u64> {
+    let order: Vec<u64> = Vec.with_capacity(keys.len())
+    let pos: Map<str, u64> = Map.new()
+    for i in 0..keys.len() {
+        if pos.lookup(keys[i]) is .Some(at) {
+            order[at] = i
+        } else {
+            pos.insert(keys[i].clone(), order.len())
+            order.push(i)
+        }
+    }
+    order
+}
+
+/// Writes `v` as compact JSON (`as_js == false`) or a JS expression (`as_js == true`), where
+/// `"__proto__"` object keys are emitted as `["__proto__"]` to preserve own data properties.
+priv fn push_value(mut out: std.bytes.Bytes, v: std.json.Value, as_js: bool) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool { value } => out.push_str(if value { "true" } else { "false" })
+        .Number { value } => out.push_str(value.text)
+        .Str { value } => text.push_quoted(mut out, value)
+        .List { items } => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                push_value(mut out, items[i], as_js)
+            }
+            out.push_byte(']')
+        }
+        .Object { keys, values } => {
+            out.push_byte('{')
+            if keys.len() > 0 {
+                let order = dedup_indices(keys)
+                for k in 0..order.len() {
+                    let idx = order[k]
+                    if k > 0 { out.push_byte(',') }
+                    if as_js && keys[idx] == "__proto__" {
+                        out.push_str("[\"__proto__\"]")
+                    } else {
+                        text.push_quoted(mut out, keys[idx])
+                    }
+                    out.push_byte(':')
+                    push_value(mut out, values[idx], as_js)
+                }
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+priv fn serialize_value(v: std.json.Value, as_js: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    push_value(mut out, v, as_js)
+    text.of(move out)
+}
+
+/// Serializes one top-level object property value, wrapping large objects (>10 kB) in
+/// `/*#__PURE__*/ JSON.parse(...)` to match Vite 8.4.5 (`data_to_esm`).
+priv fn serialize_prop(v: std.json.Value) -> str {
+    if v.is_object() {
+        let raw = serialize_value(v, false)
+        if raw.len() > JSON_PARSE_THRESHOLD {
+            return "/*#__PURE__*/ JSON.parse(${text.quote(raw)})"
+        }
+        if !raw.contains("\"__proto__\":") { return raw }
+        return serialize_value(v, true)
+    }
+    serialize_value(v, true)
+}
+
+/// Compiles a `.json` file into an ES module string matching Vite 8.4.5's `vite:json` output.
+pub fn json_to_esm(id: str, source: str) -> str fails { state.Broken } {
+    let bom: u64 = if source.starts_with("\u{feff}") { 3 } else { 0 }
+    let clean: str = if bom > 0 { source[bom..].clone() } else { source.clone() }
+    let parsed = std.json.Value.parse(clean) catch {
+        std.json.Bad { at, field, expected, found } => {
+            let err = std.json.Bad { at, field, expected, found }
+            let detail = err.format_in(std.bytes.of_str(clean))
+            let pos = std.num.min(bom + at, source.len())
+            fail broken("vite:json", "Failed to parse JSON file: $detail", id, source, .Some(pos))
+        }
+    }
+    match move parsed {
+        .Object { keys, values } => {
+            if keys.len() == 0 { return "export default {};\n" }
+            let order: Vec<u64> = Vec.with_capacity(keys.len())
+            let present: Map<str, u64> = Map.new()
+            for i in 0..keys.len() {
+                if present.lookup(keys[i]) is .Some(at) {
+                    order[at] = i
+                } else {
+                    present.insert(keys[i].clone(), order.len())
+                    order.push(i)
+                }
+            }
+            let named = std.bytes.Bytes.new()
+            let defaults = std.bytes.Bytes.new()
+            for k in 0..order.len() {
+                let idx = order[k]
+                let key = keys[idx]
+                let val = serialize_prop(values[idx])
+                if k > 0 { defaults.push_str(",\n") }
+                if key == "JSON" {
+                    let suffix: u64 = 1
+                    let alias = "JSON$$$suffix"
+                    while present.contains(alias) {
+                        suffix += 1
+                        alias = "JSON$$$suffix"
+                    }
+                    named.push_str("const $alias = $val;\nexport { $alias as JSON };\n")
+                    defaults.push_str("  JSON: $alias")
+                } else if is_valid_export_name(key) {
+                    named.push_str("export const $key = $val;\n")
+                    if key == "__proto__" {
+                        defaults.push_str("  [\"__proto__\"]: __proto__")
+                    } else {
+                        defaults.push_str("  $key")
+                    }
+                } else {
+                    defaults.push_str("  ")
+                    text.push_quoted(mut defaults, key)
+                    defaults.push_str(": $val")
+                }
+            }
+            let out = std.bytes.Bytes.with_capacity(named.len() + defaults.len() + 24)
+            out.push_bytes(named.view_of())
+            out.push_str("export default {\n")
+            out.push_bytes(defaults.view_of())
+            out.push_str("\n};")
+            text.of(move out)
+        }
+        other => {
+            if clean.len() > JSON_PARSE_THRESHOLD {
+                let compact = serialize_value(other, false)
+                return "export default /*#__PURE__*/ JSON.parse(${text.quote(compact)})"
+            }
+            let expr = serialize_value(other, true)
+            "export default $expr;\n"
+        }
+    }
+}

@@ -131,16 +131,40 @@ test "what is not built here is refused, never served" {
         let got = answers([
             ("index.html", "<p>x</p>"), ("a.scss", "$$x: 1;"), ("b.module.css", ".a{}"), ("c.css", "@import './d.css';"), ("d.css", "")
             ("e.ts", "const m = import.meta.glob('./*.css')\n"), ("f.ts", "new Worker(new URL('./w.ts', import.meta.url))\n"), ("w.ts", ""), ("g.vue", "<template/>")
-            ("h.ts", "import './g.vue'\n"), ("i.ts", "import d from './j.json'\nconsole.log(d)\n"), ("j.json", "{}")
+            ("h.ts", "import './g.vue'\n"), ("i.ts", "import d from './j.json5'\nconsole.log(d)\n"), ("j.json5", "{}")
         ], [
             Ask { target: "/a.scss?import" }
             Ask { target: "/b.module.css?import" }
             Ask { target: "/c.css?import" }
             Ask { target: "/e.ts" }
             Ask { target: "/f.ts" }
-            Ask { target: "/j.json?import" }
+            Ask { target: "/j.json5?import" }
         ])?
         for g in got { assert g.starts_with("refused: ") }
+    }
+}
+
+test "json modules are served natively with raw, url, fetch, and 500 overlay on malformed JSON" {
+    provide { std.sys.Host, tools.Native } {
+        let got = answers([
+            ("index.html", "<p>x</p>")
+            ("src/data.json", "{ \"hello\": \"world\", \"default\": 1 }")
+            ("src/bad.json", "{ \"a\": 1, }")
+            ("src/main.ts", "import d, { hello } from './data.json' with { type: 'json' }\nexport default [d, hello]\n")
+        ], [
+            Ask { target: "/src/data.json?import" }
+            Ask { target: "/src/data.json?import&raw", dest: "script" }
+            Ask { target: "/src/data.json?import&url", dest: "script" }
+            Ask { target: "/src/data.json" }
+            Ask { target: "/src/bad.json?import" }
+            Ask { target: "/src/main.ts" }
+        ])?
+        assert got[0] == "200 export const hello = \"world\";\nexport default {\n  hello,\n  \"default\": 1\n};"
+        assert got[1] == "200 export default \"{ \\\"hello\\\": \\\"world\\\", \\\"default\\\": 1 }\""
+        assert got[2] == "200 export default \"/src/data.json\""
+        assert got[3] == "200 { \"hello\": \"world\", \"default\": 1 }"
+        assert got[4].starts_with("500 ") && got[4].contains("\"plugin\":\"vite:json\"")
+        assert got[5].starts_with("200 ") && got[5].contains("\"/src/data.json?import\"") && !got[5].contains("with {")
     }
 }
 
