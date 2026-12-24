@@ -1,0 +1,148 @@
+/// Errors of a page in the terminal, with the lines of the source: `formatError` of Vite's
+/// `plugins/forwardConsole.ts`. How a stack is read is a translation of `source-map.js` of @vitest/utils
+/// 4.1.12 (MIT, Copyright (c) 2021-Present VoidZero Inc. and Vitest contributors), see native/server/NOTICE.md.
+namespace serve
+
+@derive(Eq, Show)
+priv struct Frame { method: str, file: str, line: u64, column: u64 }
+
+priv fn digits(s: str) -> Option<u64> {
+    if s.is_empty() { return .None }
+    for i in 0..s.len() { if !text.is_digit(s.byte(i)) { return .None } }
+    (try std.num.parse_u64(s)).ok()
+}
+
+/// `extractLocation`: `/(.+?)(?::(\d+))?(?::(\d+))?$/`, and of a URL what comes after the host.
+priv fn location(given: str) -> Option<(str, u64, u64)> {
+    let s = given.clone()
+    if s.starts_with("(") { s = s[1..].clone() }
+    if s.ends_with(")") { s = s[0..s.len() - 1].clone() }
+    let .Some(b) = text.rfind(s, ":") else { return .None }
+    let .Some(column) = digits(s[b + 1..].clone()) else { return .None }
+    let .Some(a) = text.rfind(s[0..b], ":") else { return .None }
+    let .Some(line) = digits(s[a + 1..b].clone()) else { return .None }
+    if a == 0 { return .None }
+    let file: str = s[0..a].clone()
+    if file.starts_with("async ") { file = file[6..].clone() }
+    if file.starts_with("http:") || file.starts_with("https:") {
+        let from = (text.find(file, "://") ?? return .None) + 3
+        let path: str = if text.find(file, "/", from) is .Some(at) { file[at..].clone() } else { "/" }
+        file = url.clean(path).to_owned()
+        // `URLSearchParams` writes a word without a value as `word=`.
+        let query: str = ""
+        if text.find(path, "?") is .Some(at) {
+            for part in path[at + 1..].clone().split("&") {
+                let name = part[0..text.find(part, "=") ?? part.len()]
+                if name == "import" || name == "browserv" || part.is_empty() { continue }
+                query.push(if query.is_empty() { "?" } else { "&" })
+                query.push(part)
+                if !part.contains("=") { query.push("=") }
+            }
+        }
+        file.push(query)
+    }
+    if file.starts_with("/@fs/") { file = file[4..].clone() }
+    .Some((file, line, column))
+}
+
+/// `/^\s*at .*(?:\S:\d+|\(native\))/`
+priv fn is_chrome(line: str) -> bool {
+    let s = text.trim(line)
+    if !s.starts_with("at ") { return false }
+    if s.contains("(native)") { return true }
+    for i in 4..s.len() { if s.byte(i) == ':' && i + 1 < s.len() && text.is_digit(s.byte(i + 1)) && s.byte(i - 1) != ' ' { return true } }
+    false
+}
+
+/// `parseSingleV8Stack`
+priv fn chrome(line: str, cwd: str) -> Option<Frame> {
+    if !is_chrome(line) { return .None }
+    let s: str = text.trim(line)[3..].clone()
+    if s.contains("(eval ") {
+        s = s.replace("eval code", "eval")
+        while text.find(s, "(eval at ") is .Some(at) {
+            let end = at + 9
+            while end < s.len() && s.byte(end) != '(' && s.byte(end) != ')' { end += 1 }
+            s = "${s[0..at]}${s[end..]}"
+        }
+        if text.find(s, ",") is .Some(at) { s = s[0..at].clone() }
+    }
+    s = text.trim(s).to_owned()
+    let method: str = ""
+    let place = s.clone()
+    if s.ends_with(")") && text.find(s, " (") is .Some(at) {
+        method = s[0..at].clone()
+        place = s[at + 1..].clone()
+    }
+    let .Some((file, row, column)) = location(place) else { return .None }
+    if file == "eval" || file == "<anonymous>" { return .None }
+    if method.starts_with("async ") { method = method[6..].clone() }
+    if file.starts_with("file://") { file = file[7..].clone() }
+    if !file.starts_with("node:") && !file.starts_with("internal:") { file = conf.resolve_path(cwd, file) }
+    .Some(Frame { method, file, line: row, column })
+}
+
+/// `parseSingleFFOrSafariStack`
+priv fn firefox(line: str) -> Option<Frame> {
+    let s: str = text.trim(line).to_owned()
+    let from: u64 = 0
+    while text.find(s, "@", from) is .Some(at) {
+        from = at + 1
+        let rest: str = s[from..].clone()
+        if rest.len() < 3 || !rest.contains(":") { continue }
+        let .Some((file, row, column)) = location(rest) else { return .None }
+        return .Some(Frame { method: s[0..at].clone(), file, line: row, column })
+    }
+    .None
+}
+
+priv fn frames(stack: str, cwd: str) -> Vec<Frame> {
+    let all = stack.split("\n")
+    let v8 = false
+    for l in all { if is_chrome(l) { v8 = true } }
+    let out: Vec<Frame> = []
+    for l in all { if (if v8 { chrome(l, cwd) } else { firefox(l) }) is .Some(f) { out.push(f) } }
+    out
+}
+
+/// The id of the module that a page calls `file`: `getUrlId`
+priv fn module_named(site: state.Site, file: str) -> str needs { state.State } {
+    if state.State.url_of(file).is_some() { return file.clone() }
+    let full = conf.resolve_path(site.config.root, if file.starts_with("/") { file[1..].clone() } else { file.clone() })
+    if state.State.url_of(full).is_some() { return full }
+    // Safari leaves the query out.
+    state.State.id_in(full) ?? file.clone()
+}
+
+/// Where a place of what the page got is in the source.
+priv fn original(site: state.Site, f: Frame) -> Frame needs { state.State } {
+    let id = module_named(site, f.file)
+    let there = Frame { method: f.method.clone(), file: id.clone(), line: f.line, column: f.column }
+    let .Some(asked) = state.State.url_of(id) else { return there }
+    let .Some(built) = state.State.built(asked) else { return there }
+    let .Json(map) = built.map else { return there }
+    let .Some(o) = maps.trace(map, f.line, f.column) else { return there }
+    Frame { method: if o.name.is_empty() { f.method.clone() } else { o.name.clone() }, file: conf.resolve_path(url.dir(url.clean(id)).to_owned(), o.source), line: o.line, column: o.column }
+}
+
+/// The byte of a line and a column, which begin with 1 and 0
+priv fn byte_at(source: str, line: u64, column: u64) -> u64 {
+    let at: u64 = 0
+    for _ in 1..line { at = (text.find(source, "\n", at) ?? return source.len()) + 1 }
+    std.num.min(at + text.at16(source[at..].clone(), column), source.len())
+}
+
+/// `formatError`, without its colours: the title is the first line.
+priv fn error_lines(site: state.Site, stack: str) -> str needs { state.State, std.sys.Fs } {
+    let out: str = ""
+    let shown = false
+    for f in frames(stack, site.cwd) {
+        let o = original(site, f)
+        out.push(" > ${if o.method.is_empty() { "" } else { "${o.method} " }}${url.relative(site.config.root, o.file)}:${o.line}:${o.column}\n")
+        if shown || !state.State.is_built(o.file) { continue }
+        let source = (try std.sys.Fs.read_text(o.file)).ok() ?? { continue }
+        shown = true
+        for l in text.frame(source, byte_at(source, o.line, o.column)).split("\n") { out.push("    $l\n") }
+    }
+    out
+}

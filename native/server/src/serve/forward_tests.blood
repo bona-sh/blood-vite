@@ -1,0 +1,21 @@
+namespace serve
+
+test "the stack of a browser is read as vitest reads it" {
+    let a = "Error: x\n    at testError (http://localhost:5173/src/main.ts:15:8)\n    at async Foo.bar (http://localhost:5173/@fs/x/y.js?v=1&import:2:3)\n    at http://localhost:5173/a.js?t=1:27:60\n    at eval (eval at evaluate (:377:30), <anonymous>:1:39)\n    at new Promise (<anonymous>)\n"
+    assert frames(a, "/cwd") == [
+        Frame { method: "testError", file: "/src/main.ts", line: 15, column: 8 }
+        Frame { method: "Foo.bar", file: "/x/y.js?v=1", line: 2, column: 3 }
+        Frame { method: "", file: "/a.js?t=1", line: 27, column: 60 }
+    ]
+    let b = "testError@http://localhost:5173/src/main.ts:15:8\n@http://localhost:5173/index.html?html-proxy&index=0.js:1:2\n[native code]\n"
+    assert frames(b, "/cwd") == [
+        Frame { method: "testError", file: "/src/main.ts", line: 15, column: 8 }
+        Frame { method: "", file: "/index.html?html-proxy=&index=0.js", line: 1, column: 2 }
+    ]
+    assert frames("no stack at all", "/cwd").is_empty()
+}
+
+test "a line and a column are a byte" {
+    assert byte_at("ab\ncéd\n", 2, 2) == 6
+    assert byte_at("ab", 9, 1) == 2
+}

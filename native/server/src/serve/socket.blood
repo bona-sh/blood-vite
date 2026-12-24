@@ -87,7 +87,7 @@ priv fn harmless(s: str) -> str {
 }
 
 /// A message of a page. What is not known is nothing, as in Vite.
-priv fn page_says(site: state.Site, _conn: u64, message: str) needs { state.State, std.sys.Stdio, std.sys.Clock } {
+priv fn page_says(site: state.Site, _conn: u64, message: str) needs { state.State, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let .Ok(v) = try std.json.Value.parse(message) else { return }
     if text_at(v, "type") != "custom" { return }
     let .Some(said) = v.get_view("data") else { return }
@@ -98,20 +98,15 @@ priv fn page_says(site: state.Site, _conn: u64, message: str) needs { state.Stat
     let t = site.term
     if kind == "error" || kind == "unhandled-rejection" {
         let title = if kind == "error" { "[Unhandled error]" } else { "[Unhandled rejection]" }
-        let out = t.red("$title ${t.bold(text_at(data, "name"))}: ${text_at(data, "message")}\n")
-        // The lines as the browser has them: the ones of the source are not looked up.
-        for l in text.lines(text_at(data, "stack")) {
-            let line: str = text.trim(l).to_owned()
-            if line.starts_with("at ") { out.push(" > ${line[3..]}\n") }
-        }
-        t.error("${t.stamp(.Error)} ${harmless(out)}")
+        let out = "${t.red("$title ${t.bold(text_at(data, "name"))}: ${text_at(data, "message")}\n")}${error_lines(site, text_at(data, "stack"))}"
+        t.error("${t.stamp(.Error)} ${t.dim("(client)")} ${harmless(out)}")
         return
     }
     let level = text_at(data, "level")
     let out = harmless("${t.dim("[console.$level]")} ${text_at(data, "message")}")
-    if level == "error" { t.error("${t.stamp(.Error)} $out") }
-    else if level == "warn" { t.warn("${t.stamp(.Warn)} $out") }
-    else { t.info("${t.stamp(.Info)} $out") }
+    if level == "error" { t.error("${t.stamp(.Error)} ${t.dim("(client)")} $out") }
+    else if level == "warn" { t.warn("${t.stamp(.Warn)} ${t.dim("(client)")} $out") }
+    else { t.info("${t.stamp(.Info)} ${t.dim("(client)")} $out") }
 }
 
 priv fn text_at(v: std.json.Value, name: str) -> str {

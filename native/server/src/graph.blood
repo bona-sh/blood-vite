@@ -110,6 +110,16 @@ pub fn Graph.of_id(g: Graph, id: str) -> Option<u64> { g.by_id.lookup(id) }
 
 pub fn Graph.of_file(g: Graph, file: str) -> Vec<u64> { g.by_file.lookup(file) ?? [] }
 
+pub fn Graph.first_in(g: Graph, file: str) -> Option<str> {
+    for i in g.of_file(file) { return .Some(g.modules[i].id.clone()) }
+    .None
+}
+
+pub fn Graph.has_built(g: Graph, file: str) -> bool {
+    for i in g.of_file(file) { if g.modules[i].built.is_some() { return true } }
+    false
+}
+
 /// The module for `asked`, which is `id`. `self_accepting` when it is known that nothing will tell whether it is.
 pub fn Graph.enter(mut g: Graph, asked: str, id: str, known: bool) -> u64 {
     let raw = plain(asked)

@@ -92,6 +92,10 @@ pub shareable service State {
     fn forget(id: str)
     fn enter(asked: str, id: str, known: bool) -> Entered
     fn url_of(id: str) -> Option<str>
+    /// The first module that is made of a file
+    fn id_in(file: str) -> Option<str>
+    /// Is there something that was built of a file?
+    fn is_built(file: str) -> bool
     /// What a module imports and accepts, by URL. Gives back the URLs that nobody imports any more.
     fn link(id: str, imported: Vec<str>, direct: Vec<str>, accepted: Vec<str>, self_accepting: bool, now: u64) -> Vec<str>
     /// Something it imports is not there: it is built again when a file appears.
@@ -324,6 +328,8 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
             Entered { url: d.graph.modules[i].url.clone(), hmr: d.graph.modules[i].hmr }
         } }
     }
+    fn id_in(file: str) -> Option<str> { std.sync.Shared.with_mutex(data) { mut d => d.graph.first_in(file) } }
+    fn is_built(file: str) -> bool { std.sync.Shared.with_mutex(data) { mut d => d.graph.has_built(file) } }
     fn url_of(id: str) -> Option<str> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_id(id) is .Some(i) { Option.Some(d.graph.modules[i].url.clone()) } else { Option.None } } }
     fn link(id: str, imported: Vec<str>, direct: Vec<str>, accepted: Vec<str>, self_accepting: bool, now: u64) -> Vec<str> {
         std.sync.Shared.with_mutex(data) { mut d => {

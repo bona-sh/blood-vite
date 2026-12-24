@@ -27,8 +27,10 @@ function configOf(root) {
 
 export async function createServer(inline = {}) {
   const vite = await load();
-  // The suite's own start has this logger and no file. Anything else is a spec that is a Node program.
-  if (!inline.customLogger || inline.configFile !== false || !inline.root || inline.server?.middlewareMode) {
+  // The suite's own start has this logger and no file. Anything else is a spec that is a Node program,
+  // and so is one that calls the server object, which only a program has.
+  const spec = globalThis.__vitest_worker__?.filepath;
+  if (!spec || /\bviteServer\.(?!config\b|resolvedUrls\b|close\b)/.test(fs.readFileSync(spec, "utf8")) || !inline.customLogger || inline.configFile !== false || !inline.root || inline.server?.middlewareMode) {
     note({ event: "side", side: "program" });
     return vite.createServer(inline);
   }

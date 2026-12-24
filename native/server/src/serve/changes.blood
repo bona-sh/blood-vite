@@ -5,6 +5,9 @@ namespace serve
 /// How long the end of the server may have to wait for this.
 priv const LOOK: u64 = 100
 
+/// `getShortName`
+priv fn short_name(dir: str, file: str) -> str { if url.is_in(dir, file) { url.relative(dir, file) } else { file.clone() } }
+
 /// Says what changes in the project, until the server is over.
 pub fn follow(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     let c = site.config
@@ -89,7 +92,7 @@ priv fn changed(site: state.Site, kind: watch.Kind, file: str) needs { state.Sta
         state.State.say("{\"type\":\"full-reload\",\"path\":\"*\"}", true)
     }
     if kind != .Update && !c.public_dir.is_empty() && file.starts_with("${c.public_dir}/") { state.State.put_public(file[c.public_dir.len()..].clone(), kind == .Create) }
-    let short = url.relative(c.root, file)
+    let short = short_name(c.root, file)
     tell(site, state.State.change(kind, file, short, js.now()), file, short, "")
 }
 
@@ -101,7 +104,7 @@ priv fn tell(site: state.Site, effect: graph.Effect, file: str, short: str, firs
         .Nothing => ()
         .Unknown => if file.ends_with(".html") {
             say_once(t, "$client ${t.green("page reload ")}${t.dim(short)}")
-            state.State.say("{\"type\":\"full-reload\",\"path\":${text.quote("/$short")}}", true)
+            state.State.say("{\"type\":\"full-reload\",\"path\":${text.quote("/${url.relative(site.config.root, file)}")}}", true)
         }
         .Reload { reason, path } => {
             say_once(t, "$client ${t.green("page reload ")}${t.dim(short)}${if reason.is_empty() { "" } else { t.dim(" ($reason)") }}")
@@ -130,6 +133,6 @@ priv fn refused(site: state.Site, path: str, why: str, first: str) needs { state
     let asked = url.unwrap_id(path)
     let .Some(m) = state.State.refuse(asked) else { return }
     t.info("${t.stamp(.Info)} ${t.dim("(client)")} ${t.yellow("hmr invalidate ")}${t.dim(asked)}${if why.is_empty() { "" } else { " $why" }}")
-    let short = url.relative(site.config.root, m.file)
+    let short = short_name(site.config.root, m.file)
     tell(site, state.State.update_importers(m.module, short, if first.is_empty() { asked } else { first }), m.file, short, asked)
 }

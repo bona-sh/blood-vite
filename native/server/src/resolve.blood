@@ -4,7 +4,7 @@ namespace resolve
 /// Options for `tools.Resolver`: those of Vite's client environment.
 pub fn options(c: conf.Config) -> str {
     let root = text.quote(c.root)
-    "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+    "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
 }
 
 /// What an alias makes of `spec`, or nothing when none is for it.

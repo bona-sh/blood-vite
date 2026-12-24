@@ -48,6 +48,10 @@ const TARGETS = {
   native: { checkout: () => checkoutWithOurs(checkout, true), package: PACKAGE, server: path.join(here, "native-server.mjs"), bin: path.join(here, "native-bin.mjs") },
 };
 
+// What fails because the suite tests a config that the project does not have. The suite sets fs.strict
+// to "extended"; with the project's own config `vite` of Vite 8.4.5 answers `//.env` with 200 as well.
+const OF_THE_SUITE = new Set(["assets-sanitize/__tests__/assets-sanitize.spec.ts > denied .env"]);
+
 // Rolldown does the bundling and the HMR of full-bundle mode, no module that is in Blood runs.
 // The deny spec only asks for files that are refused: it uses Blood when other specs share its
 // process, and none when it runs alone.
@@ -198,7 +202,7 @@ async function native({ passed, failures, starts, usedBlood, events }) {
     const all = rows.map(([, r]) => r);
     if (!rows.length) return;
     console.log(`\n${title}: ${sum(all, "counted") - sum(all, "failed")} of ${sum(all, "counted")} counted tests pass, in ${rows.length} specs`);
-    for (const [spec, r] of rows) if (side !== "fallback" || r.failed.length) console.log(`  ${`${r.counted - r.failed.length}/${r.counted}`.padEnd(7)} ${spec}${r.reason ? `   ${r.reason}` : ""}${r.failed.map((f) => `\n            fails${nodePasses.has(`${spec} > ${f}`) ? ", and passes on the Node engine" : ""}: ${f}`).join("")}`);
+    for (const [spec, r] of rows) if (side !== "fallback" || r.failed.length) console.log(`  ${`${r.counted - r.failed.length}/${r.counted}`.padEnd(7)} ${spec}${r.reason ? `   ${r.reason}` : ""}${r.failed.map((f) => `\n            fails${OF_THE_SUITE.has(`${spec} > ${f}`) ? ", as with the command of Vite: the suite sets fs.strict" : nodePasses.has(`${spec} > ${f}`) ? ", and passes on the Node engine" : ""}: ${f}`).join("")}`);
     if (side === "fallback") {
       const reasons = {};
       for (const r of all) reasons[(r.reason ?? "").replace(/ in \S+$/, "")] = (reasons[(r.reason ?? "").replace(/ in \S+$/, "")] || 0) + 1;

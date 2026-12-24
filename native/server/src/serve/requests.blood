@@ -15,6 +15,11 @@ priv fn id_of(site: state.Site, asked: str, page: str) -> str needs { state.Stat
     state.State.id_of(asked) ?? (resolve.find(site, asked, page)? ?? asked.clone())
 }
 
+/// `ensureWatchedFile`: the watcher only looks into the project, and a linked package is somewhere else.
+priv fn watch_outside(site: state.Site, file: str) needs { state.State } {
+    if file.starts_with("/") && !file.contains("\0") && !url.is_in(site.config.root, file) { state.State.watch(file) }
+}
+
 /// `transformRequest`: the module of a URL, built when it is not or when its files are different.
 priv fn module(site: state.Site, asked: str, from: Option<From>, waited: bool) -> Got needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
     let page = "${site.config.root}/index.html"
@@ -43,12 +48,15 @@ priv fn module(site: state.Site, asked: str, from: Option<From>, waited: bool) -
                     } else { state.Job.Waited(asked.clone()) }
                     if !old && state.State.park(file, move again) { state.State.done(id, turn, .None); return .Parked }
                 }
+                // Also when it cannot be built: then somebody is about to change it.
+                watch_outside(site, file)
                 let made = try { make(site, asked, id, from.is_some(), waited)? } catch {
                     Missing { message, status } => { state.State.done(id, turn, .None); state.State.forget(id); fail Missing { message, status } }
                     Denied { path } => { state.State.done(id, turn, .None); state.State.forget(id); fail Denied { path } }
                     state.Unsupported { why } => { state.State.done(id, turn, .None); fail state.Unsupported { why } }
                     state.Broken { message, id: file, frame, plugin, code, loc } => { state.State.done(id, turn, .None); fail state.Broken { message, id: file, frame, plugin, code, loc } }
                 }
+                for s in made.built.files { watch_outside(site, s.path) }
                 state.State.done(id, turn, .Some(made.built.clone()))
                 for u in made.warm { state.State.later(.Warm(u.clone())) }
                 return .Ready(made.built)
