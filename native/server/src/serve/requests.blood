@@ -47,7 +47,7 @@ priv fn warm(site: state.Site, asked: str) needs { state.State, tools.Native, st
     let t = site.term
     try { let _ = module(site, asked, .None)? } catch {
         // The page asks for it, or it is not needed.
-        state.Unsupported { .. } => ()
+        state.Unsupported { .. } => return
         // Only what a page asks for is checked.
         Denied { path } => t.error("$path may not be loaded")
         Missing { message } => t.error("${t.stamp(.Error)} ${t.dim("(client)")} Pre-transform error: $message")

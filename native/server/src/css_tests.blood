@@ -1,0 +1,14 @@
+namespace css
+
+test "a plain stylesheet stays as it is, the others are refused" {
+    assert compile("/a.css", "a { b: c }")? == "a { b: c }"
+    for (id, source) in [("/a.scss", ""), ("/a.less", ""), ("/a.module.css", ""), ("/a.css", "@import 'b';"), ("/a.css", "a { background: url(b.png) }")] {
+        assert (try compile(id, source)).is_err()
+    }
+}
+
+test "the module of a stylesheet has it as a text" {
+    let m = module_of("/a.css", "a::before { content: \"\\201C\" }\n")
+    assert m.contains("const __vite__css = \"a::before { content: \\\"\\\\201C\\\" }\\n\"\n")
+    assert m.contains("import.meta.hot.accept()\n")
+}

@@ -1,0 +1,87 @@
+namespace http
+
+/// Answers with what was asked, a page for `/page`, and ends for `/end`.
+priv layer Echo(): Desk {
+    let data: std.sync.Shared<std.sync.Mutex<Vec<Reply>>> = std.sync.Shared.new_mutex<Vec<Reply>>([])
+    fn ask(move a: Ask) {
+        let .Request { conn, request } = move a else { return }
+        let target = request.target.clone()
+        let mine: Reply = if target == "/end" { Reply { conn, what: .Stop("the end") } } else {
+            Reply { conn, what: .Answer(Answer { status: 200, body: std.bytes.of_str("${request.method} $target"), is_page: target == "/page" }) }
+        }
+        std.sync.Shared.with_mutex(data) { mut d => d.push(move mine) }
+    }
+    fn replies() -> Vec<Reply> { std.sync.Shared.with_mutex(data) { mut d => std.mem.take(mut d) } }
+    fn sockets(n: u64) { let _ = n }
+}
+
+priv fn dial(port: u16, said: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.parse_ip("127.0.0.1", port)?, .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(said))?
+    fd
+}
+
+/// Everything until the other side ends. A connection that is cut counts as its end.
+priv fn read_all(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    while ((try std.sys.Net.recv(fd, mut got)).ok() ?? 0) > 0 {}
+    text.of(move got)
+}
+
+/// What the loop gives to these connections, which are there before it starts.
+priv fn serve_all(said: Vec<str>) -> (End, Vec<str>) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.parse_ip("127.0.0.1", 0)?, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 16 })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let port = std.sys.Net.local_port(listener)?
+    let raws: Vec<i32> = []
+    for s in said { raws.push(std.os.into_raw(dial(port, s)?)) }
+    let signals = std.sys.Signals.open([.Hup])?
+    let raw = std.os.into_raw(move listener)
+    listener = std.os.from_raw(raw)
+    let end = try {
+        let poller = std.sys.Poll.open()?
+        let l = Loop.new()
+        provide { Echo() } { l.run(mut poller, [raw], signals)? }
+    }
+    let _ = try std.sys.Signals.close(move signals)
+    let out: Vec<str> = []
+    for r in raws {
+        let fd = std.os.from_raw(r)
+        out.push(read_all(fd))
+        std.sys.Net.close_quiet(move fd)
+    }
+    (end?, out)
+}
+
+test "connections are kept, requests are answered in their order, and a stop ends it" {
+    provide { std.sys.Host } {
+        let (end, got) = serve_all([
+            "GET /a HTTP/1.1\r\nHost: x\r\n\r\nPOST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabcGET /c HTTP/1.1\r\nHost: x\r\n\r\n"
+            "GET /a HTTP/1.1\r\n\r\n"
+            "GET /a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\nGET /late HTTP/1.1\r\nHost: x\r\n\r\n"
+            "GET /end HTTP/1.1\r\nHost: x\r\n\r\n"
+        ])?
+        assert end == .Stopped("the end")
+        let a = text.find(got[0], "GET /a") ?? 0
+        let b = text.find(got[0], "POST /b") ?? 0
+        let c = text.find(got[0], "GET /c") ?? 0
+        assert a > 0 && b > a && c > b
+        assert !got[0].contains("Connection: close")
+        assert got[1].starts_with("HTTP/1.1 400 ")
+        assert got[2].contains("Connection: close")
+        assert !got[2].contains("/late")
+        assert got[3] == ""
+    }
+}
+
+test "a page that was just sent has time to open its socket before the end" {
+    provide { std.sys.Host } {
+        let begun = std.sys.Clock.now()
+        let (end, got) = serve_all(["GET /page HTTP/1.1\r\nHost: x\r\n\r\nGET /end HTTP/1.1\r\nHost: x\r\n\r\n"])?
+        assert end == .Stopped("the end")
+        assert got[0].contains("GET /page")
+        assert std.sys.Clock.now() - begun > PAGE_TIME - SECOND
+    }
+}

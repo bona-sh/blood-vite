@@ -1,0 +1,30 @@
+namespace html
+
+test "where the client goes" {
+    let tag = "<script type=\"module\" src=\"/@vite/client\"></script>\n"
+    assert put_client("<html>\n  <head>\n  </head></html>") == "<html>\n  <head>\n    $tag\n  </head></html>"
+    assert put_client("<HTML><p></HTML>") == "<HTML>\n$tag<p></HTML>"
+    assert put_client("<!DOCTYPE html><p>") == "<!DOCTYPE html>\n$tag<p>"
+    assert put_client("<p>") == "$tag<p>"
+}
+
+test "a tag and its attributes" {
+    let attrs: Vec<Attr> = []
+    let s = "<img src=/a.png alt='x > y' hidden data-Q=\"1\">z"
+    assert read_tag(s, 4, mut attrs)? == s.len() - 1
+    assert attrs.len() == 4
+    assert attrs[0].value == "/a.png"
+    assert attrs[1].value == "x > y"
+    assert attr_of(attrs, "hidden") == .Some(2)
+}
+
+test "a URL in a page is a request to this server or nothing" {
+    assert request_url("/a.js", "/p/index.html") == .Some("/a.js")
+    assert request_url("a.js?x#h", "/p/index.html") == .Some("/p/a.js?x")
+    assert request_url("../a.js", "/p/index.html") == .Some("/a.js")
+    assert request_url("https://a.example/a.js", "/").is_none()
+    assert request_url("//a.example/a.js", "/").is_none()
+    assert request_url("data:text/javascript,1", "/").is_none()
+    assert has_import("a; import ('x')")
+    assert !has_import("important(x)")
+}

@@ -1,0 +1,32 @@
+namespace js
+
+priv fn deps(source: str) -> str {
+    let list: Vec<Dep> = []
+    let itself = accepted_deps(source, "/a.ts", 0, mut list) catch { state.Broken { message, .. } => return message }
+    let out: str = if itself { "itself" } else { "" }
+    for d in list { out.push("${d.url}@${d.from}-${d.to} ") }
+    out
+}
+
+test "what a module accepts" {
+    assert deps(")") == "itself"
+    assert deps("(m) => m)") == "itself"
+    assert deps("'./a', cb)") == "./a@0-5 "
+    assert deps(" ['./a', \"./b\"], cb)") == "./a@2-7 ./b@9-14 "
+    assert deps("[])") == ""
+    assert deps("[x])").starts_with("import.meta.hot.accept() can only accept")
+    assert deps("`./$${x}`)").starts_with("import.meta.hot.accept() can only accept")
+}
+
+test "edits go in by their place, whatever order they came in" {
+    assert apply("abcdef", "", [Edit { from: 4, to: 5, with: "E" }, Edit { from: 0, to: 2, with: "" }]) == "cdEf"
+    assert apply("abc", "x;", []) == "x;abc"
+    assert apply("abc", "", []) == "abc"
+}
+
+test "what gets ?import" {
+    assert needs_import_query("/a.svg")
+    assert !needs_import_query("/a.ts")
+    assert !needs_import_query("/a.css")
+    assert !needs_import_query("/a.tsx?x")
+}

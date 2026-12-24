@@ -101,7 +101,7 @@ priv const HEAD_TIME: u64 = 60000000000
 priv const PIECE: u64 = 262144
 /// A connection that has more than this waiting is not read from.
 priv const INPUT: u64 = 262144
-/// How long the end waits for a page to open its WebSocket, and how long after it did.
+/// How long the end waits for a page to open its WebSocket, and how long for answers on their way.
 priv const PAGE_TIME: u64 = 3000000000
 priv const CALM: u64 = 50000000
 /// macOS lets a program have 256 files open, and the workers need some.
@@ -149,7 +149,7 @@ pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signa
             let Reply { conn, what } = move r
             match move what {
                 .Stop(said) => {
-                    if why.is_none() { stop_at = l.page_at + PAGE_TIME; why = .Some(said) }
+                    if why.is_none() { stop_at = std.num.max(l.page_at + PAGE_TIME, std.sys.Clock.now() + CALM); why = .Some(said) }
                 }
                 .Text(message) => l.send_text(mut poller, conn, message)
                 .Answer(a) => l.answer(mut poller, conn, a)

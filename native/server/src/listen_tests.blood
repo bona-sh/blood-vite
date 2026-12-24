@@ -1,0 +1,6 @@
+namespace server
+
+test "names of this machine" {
+    assert is_wildcard("0.0.0.0") && is_wildcard("::") && !is_wildcard("127.0.0.1")
+    assert is_loopback("localhost") && is_loopback("::1") && !is_loopback("0.0.0.0")
+}
