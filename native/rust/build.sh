@@ -11,7 +11,7 @@ profile=${PROFILE:-release}
 case $host/$target in
   *-apple-*/*-linux-gnu)
     name=$(echo "$target" | tr - _)
-    export "CC_$name=$PWD/zig/cc.sh" "AR_$name=$PWD/zig/ar.sh"
+    export "CC_$name=$PWD/zig/cc.sh" "CXX_$name=$PWD/zig/cc.sh" "AR_$name=$PWD/zig/ar.sh"
     export "CMAKE_TOOLCHAIN_FILE_$name=$PWD/zig/linux.cmake"
     # A static library is not linked. oxc_sourcemap also makes a .so, which nothing here uses.
     export "CARGO_TARGET_$(echo "$name" | tr a-z A-Z)_LINKER=$PWD/zig/no-linker.sh"
