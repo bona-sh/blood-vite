@@ -16,7 +16,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify, stripVTControlCharacters } from "node:util";
 import { setup, VITE_TAG } from "./conformance/setup.mjs";
-import { assertOurs, bloodEvidence, pack, PACKAGE, packageDir, realVites, VERSION } from "./package.mjs";
+import { assertOurs, bloodEvidence, pack, PACKAGE, packageDir, realVites, repoRoot, VERSION } from "./package.mjs";
 
 const exec = promisify(execFile);
 const VITE_VERSION = VITE_TAG.slice(1);
@@ -102,16 +102,88 @@ await check('npm takes "vite": "npm:blood-vite@..." as Vite, peer dependencies i
 });
 if (failures) process.exit(1); // nothing below can work
 
+const { packageManager } = JSON.parse(fs.readFileSync(path.join(checkout, "package.json"), "utf8"));
+const npx = (dir, ...args) => exec("npx", ["--yes", ...args], { cwd: dir, env: { ...env, npm_config_cache: process.env.npm_config_cache } });
+const pnpm = (dir, ...args) => npx(dir, packageManager.split("+")[0], "install", "--no-frozen-lockfile", `--registry=${registryUrl}`, `--store-dir=${path.join(tmp, "pnpm-store")}`, ...args);
+const pnpmApp = project("pnpm", DEPENDENCIES);
 await check("so does pnpm", async () => {
-  const dir = project("pnpm", DEPENDENCIES);
-  const { packageManager } = JSON.parse(fs.readFileSync(path.join(checkout, "package.json"), "utf8"));
-  fs.writeFileSync(path.join(dir, ".npmrc"), `registry=${registryUrl}\n`);
-  await exec("npx", ["--yes", packageManager, "install", "--config.strict-peer-dependencies=true", `--store-dir=${path.join(tmp, "pnpm-store")}`], { cwd: dir, env: { ...env, npm_config_cache: process.env.npm_config_cache } });
-  assertOurs(path.join(dir, "node_modules/vite"));
-  assert.ok(!fs.readdirSync(path.join(dir, "node_modules/.pnpm")).some((d) => d.startsWith("vite@") && !d.includes(PACKAGE)), "pnpm installed real Vite too");
-  const { output, code } = await run(path.join(dir, "node_modules/.bin/vite"), ["build"], { cwd: dir });
+  await pnpm(pnpmApp, "--config.strict-peer-dependencies=true");
+  assertOurs(path.join(pnpmApp, "node_modules/vite"));
+  assert.deepEqual(realVites(path.join(pnpmApp, "node_modules")), [], "pnpm installed real Vite too");
+  const { output, code } = await run(path.join(pnpmApp, "node_modules/.bin/vite"), ["build"], { cwd: pnpmApp });
   assert.equal(code, 0, output);
 });
+
+await check("the trace of a deprecation shows no frames of its own, under the folder name of pnpm too", async () => {
+  fs.writeFileSync(path.join(pnpmApp, "future.mjs"), `import { createServer } from "vite";
+const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false }, future: { removePluginHookSsrArgument: "warn" },
+  plugins: [{ name: "x", transform(code, id, options) { options.ssr; } }] });
+await server.transformRequest("/a.ts");
+await server.close();`);
+  const { output } = await run(process.execPath, ["future.mjs"], { cwd: pnpmApp });
+  assert.match(output, /\[vite future\][^]*future\.mjs/);
+  assert.doesNotMatch(output, /dist\/node/);
+});
+
+// vite-node depends on Vite itself, as Astro and Nuxt do. What README.md says about that:
+const spec = DEPENDENCIES.vite;
+const WITH_VITE_NODE = { vite: spec, "vite-node": "^6.0.0" };
+const editManifest = (dir, more) => {
+  const file = path.join(dir, "package.json");
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), ...more }));
+};
+async function viteNode(dir) {
+  const evidence = bloodEvidence(path.join(tmp, `${path.basename(dir)}.blood`));
+  fs.writeFileSync(path.join(dir, "main.ts"), 'import { version } from "vite";\nimport { a } from "./a";\nawait new Promise((ok) => setTimeout(ok, 2500));\nconsole.log("vite", version, a);\n');
+  fs.rmSync(path.join(dir, "vite.config.ts"));
+  const { output } = await run(path.join(dir, "node_modules/.bin/vite-node"), ["main.ts"], { cwd: dir, more: { BLOOD_EVIDENCE: evidence.file } });
+  assert.match(output, /^vite 8\.4\.5 /m);
+  return { output, usedBlood: [...evidence.read().values()].flat().includes("scan") };
+}
+
+await check("a package that gets the real Vite is named in a warning", async () => {
+  const dir = project("pnpm-two", WITH_VITE_NODE);
+  await pnpm(dir);
+  assert.equal(realVites(path.join(dir, "node_modules")).length, 1);
+  const { output, usedBlood } = await viteNode(dir);
+  assert.match(output, /these get the real Vite: vite-node \(8\.\d+\.\d+\)/);
+  assert.equal(usedBlood, false);
+});
+
+const OVERRIDES = {
+  npm: (dir) => {
+    editManifest(dir, { overrides: { vite: spec } });
+    return exec("npm", ["install", "--no-audit", "--no-fund"], { cwd: dir, env });
+  },
+  pnpm: (dir) => {
+    fs.writeFileSync(path.join(dir, "pnpm-workspace.yaml"), `overrides:\n  vite: ${spec}\n`);
+    return pnpm(dir);
+  },
+  "yarn 1": (dir) => {
+    editManifest(dir, { resolutions: { vite: spec } });
+    return npx(dir, "yarn@1.22.22", "install", "--registry", registryUrl, "--cache-folder", path.join(tmp, "yarn-cache"));
+  },
+  "yarn 4": (dir) => {
+    editManifest(dir, { resolutions: { vite: spec } });
+    fs.writeFileSync(path.join(dir, ".yarnrc.yml"), `nodeLinker: node-modules\nenableGlobalCache: false\nenableTelemetry: false\nenableImmutableInstalls: false\nnpmRegistryServer: ${registryUrl.slice(0, -1)}\nunsafeHttpWhitelist: ["127.0.0.1"]\nnpmMinimalAgeGate: 0\n`);
+    return npx(dir, "@yarnpkg/cli-dist@4.19.0", "install");
+  },
+  bun: (dir) => {
+    editManifest(dir, { overrides: { vite: spec } });
+    return npx(dir, "bun@1.5.0", "install", `--registry=${registryUrl}`, `--cache-dir=${path.join(tmp, "bun-cache")}`);
+  },
+};
+for (const [manager, install] of Object.entries(OVERRIDES)) {
+  await check(`${manager}: with the override every package gets blood-vite`, async () => {
+    const dir = project(manager.replace(" ", "-") + "-override", WITH_VITE_NODE);
+    await install(dir);
+    assertOurs(path.join(dir, "node_modules/vite"));
+    assert.deepEqual(realVites(path.join(dir, "node_modules")), []);
+    const { output, usedBlood } = await viteNode(dir);
+    assert.doesNotMatch(output, /real Vite/);
+    assert.ok(usedBlood, "vite-node ran without Blood");
+  });
+}
 
 const bin = (name) => path.join(app, "node_modules/.bin", name);
 const banner = `${VERSION} (Vite ${VITE_VERSION})`;
@@ -179,6 +251,22 @@ await check("every export of Vite is there, with the same names in it", async ()
   assert.equal(fs.readFileSync(path.join(ours, "LICENSE-vite.md"), "utf8"), fs.readFileSync(path.join(theirs, "LICENSE.md"), "utf8"));
 });
 
+await check("the licenses and notices are there, in the repository and in what is packed", async () => {
+  assert.equal(fs.readFileSync(path.join(repoRoot, "engine/LICENSE-vite"), "utf8"), fs.readFileSync(path.join(checkout, "LICENSE"), "utf8"));
+  for (const [name, files] of Object.entries({ "blood-vite": ["LICENSE", "LICENSE-vite.md", "NOTICE.md"], "blood-vite-worker": ["LICENSE", "NOTICE.md"] })) {
+    const { stdout } = await exec("npm", ["pack", "--dry-run", "--json", path.join(repoRoot, "packages", name)], { cwd: tmp, env });
+    const packed = JSON.parse(stdout)[0].files.map((f) => f.path);
+    for (const file of files) assert.ok(packed.includes(file), `${name} has no ${file}`);
+  }
+});
+
+await check("no file names a home folder", async () => {
+  // The npm broker takes that for a leak and refuses the package.
+  const found = fs.readdirSync(ours, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name))
+    .filter((file) => /(?<![A-Za-z0-9._-])\/(?:Users|home)\/[A-Za-z0-9._-]+\//.test(fs.readFileSync(file, "latin1")));
+  assert.deepEqual(found, []);
+});
+
 await check("its types compile", async () => {
   fs.writeFileSync(path.join(app, "types.ts"), `/// <reference types="vite/client" />
 import { createServer, defineConfig, type Plugin, type ViteDevServer } from "vite";
@@ -223,6 +311,59 @@ if (!code.includes("'\ud800 \udc00 \udfff\ud83d é😀'")) throw new Error("the 
 console.log(JSON.stringify(code));
 await server.close();`);
   assert.equal(got, want);
+});
+
+await check("errors come where they come in Vite, with the warnings before them", async () => {
+  const [want, got] = await both(String.raw`
+const sources = {
+  accept: "import('./'+x);\nimport.meta.hot.accept([y]);\nimport('./'+z);",
+  acceptTwice: "import '/a.ts';\nimport.meta.hot.accept(['/a.ts', b]);\nimport.meta.hot.accept([y])",
+  nested: "import '/a.ts'; import(import('./b.ts'))",
+  nestedWarns: "import('./'+x);\nimport(import('./b.ts'))",
+  nestedThenAccept: "import(import('./b.ts'));\nimport.meta.hot.accept([y])",
+  acceptThenNested: "import.meta.hot.accept([y]);\nimport(import(foo + 'x'))",
+  nestedAndMissing: "import(import('./b.ts')); import '/not-there.js'",
+  lines: "const s = '\u2028\u2029';\r\n\rimport(import('./b.ts'))",
+};
+let log = [];
+const customLogger = Object.fromEntries(["info", "warn", "warnOnce", "error", "clearScreen"].map((k) => [k, (m) => log.push(k + ": " + m)]));
+const server = await vite.createServer({ configFile: false, customLogger: { ...customLogger, hasErrorLogged: () => false }, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false, preTransformRequests: false },
+  plugins: [{ name: "v", resolveId: (id) => (id.slice(1) in sources ? id : id.endsWith("/b.ts") ? "/b.ts" : null), load: (id) => (id === "/b.ts" ? "" : sources[id.slice(1)]) }] });
+const { moduleGraph } = server.environments.client;
+for (const name in sources) {
+  log = [];
+  const result = await server.transformRequest("/" + name).then((r) => r.code, (e) => [e.message, e.pos, e.loc, e.frame]);
+  const imports = [...moduleGraph.getModuleById("/" + name).importedModules].map((m) => m.url);
+  console.log(JSON.stringify([name, result, log, imports], null, 1).replaceAll(process.argv[2].replace(/dist.*/, ""), ""));
+}
+await server.close();`);
+  assert.equal(got, want);
+  assert.match(got, /cannot split a chunk that has already been edited \(4:14 /);
+  assert.match(got, /cannot be analyzed by Vite/);
+});
+
+await check("a module that was broken for a while is updated without a reload", async () => {
+  const [want, got] = await both(`
+import fs from "node:fs";
+const good = "import './a.js'; import.meta.hot.accept()";
+const broken = ["import './a.js'; import(import('./a.js'))", "import './a.js'; import.meta.hot.accept([a])"];
+fs.writeFileSync("a.js", "");
+fs.writeFileSync("x.js", good);
+const server = await vite.createServer({ configFile: false, logLevel: "silent", optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false, watch: null, preTransformRequests: false } });
+const client = server.environments.client;
+client.hot.send = (payload) => console.log("  sends", payload.type);
+const load = () => server.transformRequest("/x.js").then(() => console.log("  works"), (e) => console.log("  " + e.message));
+await load();
+for (const text of [broken[0], good, broken[1], good]) {
+  console.log(text);
+  fs.writeFileSync("x.js", text);
+  server.watcher.emit("change", vite.normalizePath(process.cwd() + "/x.js"));
+  await new Promise((ok) => setTimeout(ok, 200));
+  await load();
+}
+await server.close();`);
+  assert.equal(got, want);
+  assert.equal(got.match(/sends update/g).length, 4, got);
 });
 
 await check("DEBUG=vite:hmr says what it says in Vite", async () => {

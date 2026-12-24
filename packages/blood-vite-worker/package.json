@@ -22,7 +22,8 @@
   "files": [
     "src",
     "types",
-    "dist"
+    "dist",
+    "NOTICE.md"
   ],
   "type": "module",
   "exports": {

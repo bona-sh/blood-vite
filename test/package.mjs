@@ -70,6 +70,9 @@ export function assertOurs(dir) {
   const { name, version } = readJson(path.join(dir, "package.json"));
   if (name !== PACKAGE || version !== VERSION) throw new Error(`${dir} is ${name}@${version}, expected ${PACKAGE}@${VERSION}`);
   if (!fs.existsSync(path.join(dir, "blood/engine.wasm"))) throw new Error(`${dir} has no Blood engine`);
+  // Started as a command, which also needs the permission to run it.
+  const says = execFileSync(path.join(dir, "bin/vite.js"), ["--version"], { encoding: "utf8" });
+  if (!says.startsWith(`${PACKAGE}/${VERSION} `)) throw new Error(`${dir} is not ${PACKAGE}@${VERSION}, it says ${says}`);
 }
 
 /** Every folder under node_modules that is a package called vite, links not followed. */
@@ -79,9 +82,9 @@ export function realVites(nodeModules) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const sub = path.join(dir, entry.name);
-      if (entry.name.startsWith("@")) visit(sub);
+      if (entry.name.startsWith("@") || [".pnpm", ".bun"].includes(entry.name)) visit(sub);
       else {
-        if (entry.name === "vite" && readJson(path.join(sub, "package.json")).name === "vite") found.push(sub);
+        if (entry.name === "vite" && fs.existsSync(path.join(sub, "package.json")) && readJson(path.join(sub, "package.json")).name === "vite") found.push(sub);
         if (fs.existsSync(path.join(sub, "node_modules"))) visit(path.join(sub, "node_modules"));
       }
     }
