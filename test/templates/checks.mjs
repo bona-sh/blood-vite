@@ -24,7 +24,7 @@ export const TEMPLATES = {
   "vue-ts": { engine: /@vitejs\/plugin-vue/, component: "src/components/HelloWorld.vue", css: "src/style.css", hmr: true, keepsState: true },
   "svelte-ts": { engine: /svelte/, component: "src/App.svelte", css: "src/app.css", hmr: true },
   "preact-ts": { engine: "native", component: "src/app.tsx", css: "src/index.css", hmr: true, keepsState: true },
-  "solid-ts": { engine: /solid/, component: "src/App.tsx", css: "src/index.css", hmr: true },
+  "solid-ts": { engine: "native-worker", component: "src/App.tsx", css: "src/index.css", hmr: true },
   "lit-ts": { engine: "native", component: "src/my-element.ts", css: "src/index.css", hmr: false },
 };
 

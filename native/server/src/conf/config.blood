@@ -101,6 +101,10 @@ pub struct Config {
     tsconfig_paths_plugin: str = ""
     /// The resolved folder of `@tanstack/react-start`, when the project has the plugin.
     tanstack_start: str = ""
+    /// The resolved folder of `@solidjs/vite-plugin` or `vite-plugin-solid`, when the project has Solid.
+    solid: str = ""
+    /// `"v3"` for `@solidjs/vite-plugin`, `"v2"` for `vite-plugin-solid`, `""` when disabled.
+    solid_kind: str = ""
     /// Bundle the dependencies again
     force: bool
     /// `input` or `build.rolldownOptions.input`: full paths. Empty for all pages.
@@ -119,7 +123,7 @@ pub fn Config.to_json(c: Config) -> str {
     let out: str = "{"
     for (name, value) in [
         ("root", c.root.clone()), ("base", c.base.clone()), ("mode", c.mode.clone()), ("nodeEnv", c.node_env.clone()), ("configFile", c.config_file.clone())
-        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("preact", c.preact.clone()), ("tailwind", c.tailwind.clone()), ("tsconfigPathsPlugin", c.tsconfig_paths_plugin.clone()), ("tanstackStart", c.tanstack_start.clone())
+        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("preact", c.preact.clone()), ("tailwind", c.tailwind.clone()), ("tsconfigPathsPlugin", c.tsconfig_paths_plugin.clone()), ("tanstackStart", c.tanstack_start.clone()), ("solid", c.solid.clone())
     ] { out.push("${text.quote(name)}:${text.quote(value)},") }
     for (name, value) in [
         ("strictPort", c.strict_port), ("cors", c.cors), ("allHosts", c.all_hosts), ("overlay", c.overlay), ("tsconfigPaths", c.tsconfig_paths), ("fsStrict", c.fs_strict)
@@ -630,6 +634,9 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     if !c.tanstack_start.is_empty() {
         apply_tanstack_defaults(mut c)
     }
+    if !c.solid.is_empty() {
+        apply_solid_defaults(mut c)?
+    }
     if !is_dir(c.root) { fail Decline { why: "the folder `$root` is not there" } }
     // Vite says something about a path with these.
     if c.root.contains("#") || c.root.contains("?") || c.root.contains("%") || c.root.contains("\\") { fail Decline { why: "the folder of the project has `#`, `?`, `%` or `\\` in its name" } }
@@ -839,6 +846,61 @@ priv fn tanstack_start_dir(config: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+/// `@solidjs/vite-plugin` or `vite-plugin-solid` as the config file gets it, when installed with SolidJS.
+priv fn solid_dir(config: str, pkg: str) -> Option<str> needs { std.sys.Fs } {
+    let dir: str = url.dir(config).to_owned()
+    loop {
+        let here = "$dir/node_modules/$pkg"
+        if is_dir(here) {
+            let real = (try std.sys.Fs.resolve(here)).ok() ?? { return .None }
+            let manifest = read_json("$real/package.json") ?? { return .None }
+            if manifest.get_view("name") is .Some(n) && n.as_str() != .Some(pkg.clone()) { return .None }
+            if !has_node_package(dir, "solid-js") && !has_node_package(real, "solid-js") { return .None }
+            if pkg == "@solidjs/vite-plugin" {
+                if !has_node_package(real, "@solidjs/compiler") && !has_node_package(dir, "@solidjs/compiler") { return .None }
+                if !has_node_package(dir, "@solidjs/web") && !has_node_package(real, "@solidjs/web") { return .None }
+            } else {
+                if !has_node_package(real, "@babel/core") && !has_node_package(dir, "@babel/core") { return .None }
+                if !has_node_package(real, "babel-preset-solid") && !has_node_package(dir, "babel-preset-solid") { return .None }
+            }
+            return .Some(real)
+        }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+/// Whether the nearest ancestor `package.json` declares `pkg` as a dependency.
+priv fn has_declared_dep(root: str, pkg: str) -> bool needs { std.sys.Fs } {
+    let .Some(dir) = package_dir(root) else { return false }
+    let .Some(manifest) = read_json("$dir/package.json") else { return false }
+    for section in ["dependencies", "devDependencies", "optionalDependencies"] {
+        if manifest.get_view(section) is .Some(obj) && obj.get_view(pkg) is .Some(v) && !v.is_null() {
+            return true
+        }
+    }
+    false
+}
+
+priv fn apply_solid_defaults(mut c: Config) needs { std.sys.Fs } fails { Decline } {
+    if c.solid_kind == "v3" {
+        if has_declared_dep(c.root, "@solidjs/diagnostics") {
+            fail Decline { why: "`@solidjs/diagnostics`" }
+        }
+        set_define_if_missing(mut c.define, "__SOLID_SERVER_COMPONENTS__", "false")
+        for inc in ["solid-js", "@solidjs/web", "solid-js/refresh", "solid-js/attribution", "@solidjs/web/performance-tracks"] {
+            push_unique(mut c.optimize_include, inc)
+        }
+        if has_node_package(c.root, "@solidjs/signals") {
+            push_unique(mut c.optimize_include, "@solidjs/signals")
+        }
+    } else {
+        for inc in ["solid-js", "solid-js/web"] {
+            push_unique(mut c.optimize_include, inc)
+        }
+    }
+}
+
 priv fn push_unique(mut list: Vec<str>, item: str) {
     if !list.contains(item) { list.push(item.clone()) }
 }
@@ -923,6 +985,14 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
                     fail f.no("the plugin `$package` with options")
                 }
                 c.tanstack_start = tanstack_start_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
+            } else if package == "@solidjs/vite-plugin" || package == "vite-plugin-solid" {
+                if !c.solid.is_empty() { fail f.no("the plugin `$package` twice") }
+                for o in options {
+                    if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
+                    fail f.no("the plugin `$package` with options")
+                }
+                c.solid = solid_dir(f.path, package) ?? { fail f.no("the plugin `$package` is not installed") }
+                c.solid_kind = if package == "@solidjs/vite-plugin" { "v3" } else { "v2" }
             } else {
                 fail f.no("the plugin `$package`")
             }

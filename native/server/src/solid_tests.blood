@@ -1,0 +1,89 @@
+namespace solid
+
+priv fn test_config(root: str, kind: str) -> conf.Config {
+    let pkg = if kind == "v2" { "vite-plugin-solid" } else { "@solidjs/vite-plugin" }
+    conf.Config {
+        root: root.clone(), base: "/", raw_base: "/", mode: "development", node_env: "development", config_file: ""
+        public_dir: "", cache_dir: "$root/node_modules/.vite", workspace: root.clone()
+        env: conf.Vars {}, env_prefixes: [], define: conf.Vars {}, host: conf.Host.Default, port: 5173, strict_port: false, cors: true, cors_any: false
+        all_hosts: false, allowed_hosts: [], headers: conf.Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
+        package: "", token: "", forward_console: false, log_level: term.Level.Silent, clear_screen: false
+        lock: false, cli_mode: .None, sources: [], seen: "", out_dir: "$root/dist"
+        react: "", tailwind: "", solid: "$root/node_modules/$pkg", solid_kind: kind.clone()
+        force: false, input: [], optimize_include: [], optimize_exclude: [], proxy: [], product: "VITE", version: conf.VERSION
+    }
+}
+
+test "is_for matches jsx and tsx modules only when solid is enabled" {
+    let c = test_config("/app", "v3")
+    assert is_for(c, "/app/src/App.tsx")
+    assert is_for(c, "/app/src/App.tsx?t=123")
+    assert is_for(c, "/app/src/App.jsx")
+    assert !is_for(c, "/app/src/main.ts")
+    assert !is_for(c, "/app/src/index.css")
+    assert !is_for(c, "\0virtual:solid.tsx")
+
+    let off = c.clone()
+    off.solid = ""
+    assert !is_for(off, "/app/src/App.tsx")
+}
+
+test "solid disk cache hits when unchanged and invalidates on edits and toolchain updates" {
+    provide { std.sys.Host } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("bv-solid-cache-") else { assert false; return }
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path()) catch { std.sys.IoError { .. } => dir.path() }
+        let _ = try std.sys.Fs.make_dir_all("$root/src")
+        let _ = try std.sys.Fs.make_dir_all("$root/node_modules/@solidjs/vite-plugin")
+        let _ = try std.sys.Fs.make_dir_all("$root/node_modules/solid-js")
+        let _ = try std.sys.Fs.write("$root/package.json", std.bytes.of_str("{\"name\":\"solid-app\"}\n"))
+        let _ = try std.sys.Fs.write("$root/node_modules/@solidjs/vite-plugin/package.json", std.bytes.of_str("{\"name\":\"@solidjs/vite-plugin\",\"version\":\"3.0.1\"}\n"))
+        let _ = try std.sys.Fs.write("$root/node_modules/solid-js/package.json", std.bytes.of_str("{\"name\":\"solid-js\",\"version\":\"2.0.6\"}\n"))
+        let app = "$root/src/App.tsx"
+        let src1 = "export default function App() { return <h1>hi</h1> }\n"
+        let _ = try std.sys.Fs.write(app, std.bytes.of_str(src1))
+
+        let c = test_config(root, "v3")
+        let future_ns: i64 = std.sys.Clock.wall().ns + 60000000000
+        let map_json = "{\"version\":3,\"sources\":[\"App.tsx\"],\"mappings\":\"AAAA\"}"
+        assert save_cache(c, app, src1, "export default function App() { return _$$template('<h1>hi</h1>')() }", map_json, false, future_ns)
+
+        // Warm cache hit without spawning any worker.
+        let hit = load_cache(c, app, src1)
+        assert hit is .Some(Compiled { code, map, stripped_ts }) && code.contains("_$$template") && map == .Some(map_json) && !stripped_ts
+
+        // Rewriting identical content still hits via SHA-256 fallback.
+        let _ = try std.sys.Fs.write(app, std.bytes.of_str(src1))
+        assert load_cache(c, app, src1).is_some()
+
+        // Editing content invalidates the cache immediately.
+        let src2 = "export default function App() { return <h1>updated</h1> }\n"
+        let _ = try std.sys.Fs.write(app, std.bytes.of_str(src2))
+        assert load_cache(c, app, src2).is_none()
+
+        // Re-save updated content.
+        assert save_cache(c, app, src2, "export default function App() { return _$$template('<h1>updated</h1>')() }", "", false, future_ns + 60000000000)
+        assert load_cache(c, app, src2) is .Some(Compiled { code, map, .. }) && code.contains("updated") && map.is_none()
+
+        // Upgrading solid-js package.json invalidates the cache.
+        let _ = try std.sys.Fs.write("$root/node_modules/solid-js/package.json", std.bytes.of_str("{\"name\":\"solid-js\",\"version\":\"2.0.7\"}\n"))
+        assert load_cache(c, app, src2).is_none()
+    }
+}
+
+test "solid disk cache refuses to write when input mtime >= compile start (OJ trap #12)" {
+    provide { std.sys.Host } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("bv-solid-race-") else { assert false; return }
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path()) catch { std.sys.IoError { .. } => dir.path() }
+        let _ = try std.sys.Fs.make_dir_all("$root/src")
+        let app = "$root/src/App.tsx"
+        let src = "export default () => <div />\n"
+        let _ = try std.sys.Fs.write(app, std.bytes.of_str(src))
+        let c = test_config(root, "v3")
+
+        // compile_start_ns = 0 is <= real file mtime -> must refuse to write!
+        assert !save_cache(c, app, src, "export default () => null", "", false, 0)
+        assert load_cache(c, app, src).is_none()
+    }
+}

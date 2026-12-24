@@ -37,6 +37,10 @@ test "read_static takes what a config file has for certain" {
             == "{plugins:[plugin(@vitejs/plugin-react 0),],server:{port:3000,},}"
         assert proven("import { defineConfig } from 'vite'\nimport react from '@vitejs/plugin-react'\nimport tailwindcss from '@tailwindcss/vite'\nexport default defineConfig({ plugins: [react(), tailwindcss()] })\n")
             == "{plugins:[plugin(@vitejs/plugin-react 0),plugin(@tailwindcss/vite 0),],}"
+        assert proven("import solid from '@solidjs/vite-plugin'\nimport { defineConfig } from 'vite'\nexport default defineConfig({ plugins: [solid()] })\n")
+            == "{plugins:[plugin(@solidjs/vite-plugin 0),],}"
+        assert proven("import solid from 'vite-plugin-solid'\nimport { defineConfig } from 'vite'\nexport default defineConfig({ plugins: [solid()] })\n")
+            == "{plugins:[plugin(vite-plugin-solid 0),],}"
         assert proven("import path from 'node:path'\nexport default { resolve: { alias: { '@': path.resolve(__dirname, './src') } } }")
             == "{resolve:{alias:{@:\"/work/app/src\",},},}"
         assert proven("import { fileURLToPath, URL } from 'node:url'\nexport default { resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } } }")

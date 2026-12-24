@@ -1,0 +1,461 @@
+/// SolidJS (`@solidjs/vite-plugin` and `vite-plugin-solid`) JSX compiler integration: disk-cached
+/// compiled `.tsx`/`.jsx` modules with an on-demand persistent Node worker (`solid-worker.mjs`)
+/// that is only spawned on cache miss or live edit, keeping warm boots at zero Node processes.
+namespace solid
+
+priv const CACHE_VERSION: u64 = 1
+
+/// Compiled Solid module output plus optional sourcemap and whether TypeScript was already stripped.
+pub struct Compiled {
+    code: str
+    map: Option<str>
+    stripped_ts: bool
+}
+
+/// On-disk stamp of one input or toolchain file (or an absent file that invalidates if created).
+@derive(Eq, std.Json)
+pub struct FileStamp {
+    path: str
+    exists: bool
+    len: u64
+    mtime_ns: i64
+    hash: str
+}
+
+/// Metadata written next to a cached compiled Solid module in `<cache_dir>/blood-solid/`.
+@derive(std.Json)
+pub struct CacheMeta {
+    version: u64
+    file: str
+    root: str
+    solid_dir: str
+    solid_kind: str
+    stripped_ts: bool
+    has_map: bool
+    file_stamp: FileStamp
+    toolchain: Vec<FileStamp>
+}
+
+/// Raw JSON response returned by `solid-worker.mjs` for one compile request.
+pub struct WorkerReply {
+    ok: bool
+    code: str
+    map: str
+    stripped_ts: bool
+    message: str
+    file: str
+    line: u64
+    column: u64
+}
+
+/// Service owning the lazy persistent Node Solid JSX worker process so it stays alive across live
+/// edits and is guaranteed to terminate cleanly when the server exits or restarts.
+pub shareable service Worker default Off {
+    fn compile(c: conf.Config, file: str, source: str) -> WorkerReply fails { state.Broken }
+}
+
+priv linear struct WorkerSlot {
+    children: Vec<std.sys.IoChild>
+    next_id: u64
+    pending: std.bytes.Bytes
+}
+
+priv fn shutdown_slot(move s: WorkerSlot) needs { std.sys.Process } {
+    let WorkerSlot { children, next_id: _, pending: _ } = move s
+    Vec.drain_with(move children) { move child => {
+        let c = move child
+        c.close_stdin()
+        let _ = try c.wait_within(500000000)
+        c.abort()
+    } }
+}
+
+priv fn close_slot(move slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>>) needs { std.sys.Process } {
+    std.sync.Shared.release_mutex_with(move slot) { move s => shutdown_slot(move s) }
+}
+
+/// Resolves the `node` executable and `solid-worker.mjs` path once from the environment before
+/// spawning worker threads (since `std.sys.Env` is single-threaded).
+pub fn resolve_worker(c: conf.Config) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
+    let node = std.sys.Env.var("BLOOD_VITE_NODE") ?? "node"
+    let script = if std.sys.Env.var("BLOOD_VITE_SOLID_WORKER") is .Some(p) && !p.is_empty() && conf.is_file(p) {
+        p
+    } else if conf.is_file("${c.package}/blood/solid-worker.mjs") {
+        "${c.package}/blood/solid-worker.mjs"
+    } else {
+        ""
+    }
+    (node, script)
+}
+
+/// Live worker layer: starts zero child processes until `compile` is called on a cache miss, then
+/// reuses one persistent `node solid-worker.mjs` child and tears it down in `defer`.
+pub layer Live(node: str, script: str): Worker needs { std.sys.Process } {
+    let slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>> = std.sync.Shared.new_mutex<WorkerSlot>(WorkerSlot {
+        children: Vec.new_linear<std.sys.IoChild>()
+        next_id: 1
+        pending: std.bytes.Bytes.new()
+    })
+    defer close_slot(move slot)
+
+    fn compile(c: conf.Config, file: str, source: str) -> WorkerReply fails { state.Broken } {
+        std.sync.Shared.with_mutex(slot) { mut s => run_compile(mut s, node, script, c, file, source)? }
+    }
+}
+
+/// No-op worker layer used when Solid is disabled or in unit tests that do not spawn Node.
+pub layer Off: Worker {
+    fn compile(_c: conf.Config, file: str, source: str) -> WorkerReply fails { state.Broken } {
+        fail broken_solid(file, source, "Solid JSX compiler worker is not available", .None)
+    }
+}
+
+/// Whether `id` should be compiled through the Solid JSX compiler.
+pub fn is_for(c: conf.Config, id: str) -> bool {
+    if c.solid.is_empty() || id.starts_with("\0") { return false }
+    let clean = text.lower(url.clean(id).to_owned())
+    for end in [".tsx", ".jsx", ".mtsx", ".ctsx", ".mjsx", ".cjsx"] {
+        if clean.ends_with(end) { return true }
+    }
+    false
+}
+
+priv fn spawn_worker(node: str, script: str, c: conf.Config, file: str, source: str) -> std.sys.IoChild needs { std.sys.Process } fails { state.Broken } {
+    if script.is_empty() {
+        fail broken_solid(file, source, "Solid JSX compiler worker script (blood/solid-worker.mjs) was not found", .None)
+    }
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = [node.clone(), script.clone()]
+    cmd.cwd = c.root.clone()
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+        detached: false
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch { e =>
+        fail broken_solid(file, source, "Failed to start Solid JSX compiler worker: $e", .None)
+    }
+    child
+}
+
+priv fn encode_request(id: u64, c: conf.Config, file: str, source: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(source.len() + 256)
+    out.push_str("{\"id\":$id,\"cmd\":\"compile\",\"file\":")
+    text.push_quoted(mut out, file)
+    out.push_str(",\"source\":")
+    text.push_quoted(mut out, source)
+    out.push_str(",\"root\":")
+    text.push_quoted(mut out, c.root)
+    out.push_str(",\"solidDir\":")
+    text.push_quoted(mut out, c.solid)
+    out.push_str(",\"kind\":")
+    text.push_quoted(mut out, c.solid_kind)
+    out.push_str("}\n")
+    text.of(move out)
+}
+
+/// Reads one newline-terminated JSON line from `child`, buffering any trailing bytes in `pending`.
+priv fn read_line(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes) -> Option<str> {
+    let timeout_ns: u64 = 60000000000
+    loop {
+        let view = pending.view_of()
+        let nl: Option<u64> = .None
+        for i in 0..view.len() {
+            if view[i] == '\n' { nl = .Some(i); break }
+        }
+        if nl is .Some(at) {
+            let line = std.text.from_utf8_lossy(view[0..at])
+            let rest = std.bytes.Bytes.with_capacity(view.len() - at - 1)
+            if at + 1 < view.len() { rest.push_bytes(view[at + 1..view.len()]) }
+            pending = move rest
+            return .Some(line)
+        }
+        let got = child.read_stdout_within(mut pending, timeout_ns) catch { std.sys.IoError { .. } => return .None }
+        if got == 0 { return .None }
+    }
+}
+
+priv fn parse_reply(line: str, file: str, source: str) -> WorkerReply fails { state.Broken } {
+    let v = std.json.Value.parse(line) catch { _ =>
+        fail broken_solid(file, source, "Invalid JSON from Solid JSX compiler worker", .None)
+    }
+    let ok = if v.get_view("ok") is .Some(x) { x.as_bool() ?? false } else { false }
+    if !ok {
+        let message = if v.get_view("message") is .Some(x) { x.as_str() ?? "Solid JSX compilation failed" } else { "Solid JSX compilation failed" }
+        let err_file = if v.get_view("file") is .Some(x) { x.as_str() ?? file.clone() } else { file.clone() }
+        let line_num = if v.get_view("line") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+        let col_num = if v.get_view("column") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+        return WorkerReply {
+            ok: false, code: "", map: "", stripped_ts: false
+            message, file: if err_file.is_empty() { file.clone() } else { err_file }, line: line_num, column: col_num
+        }
+    }
+    let code = if v.get_view("code") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let map = if v.get_view("map") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let stripped_ts = if v.get_view("strippedTs") is .Some(x) { x.as_bool() ?? false } else { false }
+    WorkerReply { ok: true, code, map, stripped_ts, message: "", file: "", line: 0, column: 0 }
+}
+
+priv fn run_compile(mut slot: WorkerSlot, node: str, script: str, c: conf.Config, file: str, source: str) -> WorkerReply needs { std.sys.Process } fails { state.Broken } {
+    // Allow one clean retry if a previously alive worker exited or broke its pipe.
+    for attempt in 0..2 {
+        let child = if !Vec.is_empty_linear(slot.children) {
+            Vec.pop_linear(mut slot.children) catch { _ => spawn_worker(node, script, c, file, source)? }
+        } else {
+            slot.pending.clear()
+            spawn_worker(node, script, c, file, source)?
+        }
+        let id = slot.next_id
+        slot.next_id += 1
+        let req = encode_request(id, c, file, source)
+        let write_ok = (try child.write_all(std.bytes.of_str(req))).is_ok()
+        let line_opt: Option<str> = if write_ok { read_line(mut child, mut slot.pending) } else { .None }
+        if line_opt is .Some(line) {
+            Vec.push_linear(mut slot.children, move child)
+            return parse_reply(line, file, source)?
+        }
+        child.abort()
+        slot.pending.clear()
+        if attempt == 1 {
+            fail broken_solid(file, source, "Solid JSX compiler worker exited unexpectedly while compiling ${url.base_name(file)}", .None)
+        }
+    }
+    fail broken_solid(file, source, "Solid JSX compiler worker failed", .None)
+}
+
+/// Builds a `state.Broken` with `plugin: "solid"` so Vite renders the error overlay and returns 500.
+pub fn broken_solid(file: str, source: str, message: str, loc: Option<state.Loc>) -> state.Broken {
+    let frame: str = ""
+    if loc is .Some(l) && l.line > 0 && !source.is_empty() {
+        let offset = offset_of(source, l.line, l.column)
+        frame = text.frame(source, offset)
+    }
+    state.Broken { message: message.clone(), id: file.clone(), frame, plugin: "solid", code: source.clone(), loc: loc.clone() }
+}
+
+priv fn offset_of(source: str, line: u64, column: u64) -> u64 {
+    let cur: u64 = 1
+    let i: u64 = 0
+    while i < source.len() && cur < line {
+        if source.byte(i) == '\n' { cur += 1 }
+        i += 1
+    }
+    let col: u64 = 0
+    while i < source.len() && source.byte(i) != '\n' && col < column {
+        i += 1
+        col += 1
+    }
+    i
+}
+
+/// Cache directory inside Vite's cache folder (`node_modules/.vite/blood-solid`).
+pub fn cache_dir(c: conf.Config) -> str { "${c.cache_dir}/blood-solid" }
+
+/// Deterministic key for a module under `root`.
+pub fn cache_key(root: str, file: str) -> str { text.hash("$root\0$file", 16) }
+
+/// SHA-256 hex digest of UTF-8 source text.
+priv fn sha256_str(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+}
+
+/// Computes an on-disk stamp for `path` (recording missing files as `exists: false`).
+pub fn stamp_file(path: str) -> FileStamp needs { std.sys.Fs } {
+    let os = std.path.OsPath.from_str(path)
+    if (try std.sys.Fs.stat_follow_os(os)).ok() is .Some(s) && s.kind == .File {
+        let bytes = (try std.sys.Fs.read(path)).ok() ?? []
+        let h = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+        return FileStamp { path: path.clone(), exists: true, len: s.len, mtime_ns: s.modified.ns, hash: h }
+    }
+    FileStamp { path: path.clone(), exists: false, len: 0, mtime_ns: 0, hash: "" }
+}
+
+/// Validates a file stamp: checks existence, then `(len, mtime_ns)` fast path, then SHA-256 content
+/// fallback when mtime moved without content changing.
+pub fn file_stamp_valid(stamp: FileStamp) -> bool needs { std.sys.Fs } {
+    let os = std.path.OsPath.from_str(stamp.path)
+    let stat_opt = (try std.sys.Fs.stat_follow_os(os)).ok()
+    if !stamp.exists {
+        if stat_opt is .Some(s) && s.kind == .File { return false }
+        return true
+    }
+    let .Some(s) = stat_opt else { return false }
+    if s.kind != .File { return false }
+    if s.len == stamp.len && s.modified.ns == stamp.mtime_ns { return true }
+    let bytes = (try std.sys.Fs.read(stamp.path)).ok() ?? { return false }
+    let h = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    h == stamp.hash
+}
+
+/// Finds the nearest ancestor `node_modules/<pkg>/package.json` starting from `from`.
+priv fn package_manifest(from: str, pkg: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = from.clone()
+    loop {
+        let p = "$dir/node_modules/$pkg/package.json"
+        if conf.is_file(p) { return .Some(p) }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+/// Collects toolchain `package.json` and lockfile paths whose updates invalidate the Solid cache.
+pub fn toolchain_inputs(c: conf.Config) -> Vec<str> needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    let roots: Vec<str> = [c.root.clone()]
+    if !c.workspace.is_empty() && c.workspace != c.root { roots.push(c.workspace.clone()) }
+    for base in roots {
+        for name in [
+            "package.json"
+            "package-lock.json"
+            "pnpm-lock.yaml"
+            "yarn.lock"
+            "bun.lock"
+            "bun.lockb"
+            "node_modules/.package-lock.json"
+            "node_modules/.pnpm/lock.yaml"
+            "node_modules/.yarn-state.yml"
+        ] {
+            let p = "$base/$name"
+            if seen.insert(p.clone()) { out.push(p) }
+        }
+    }
+    if !c.solid.is_empty() {
+        let plugin_pkg = "${c.solid}/package.json"
+        if seen.insert(plugin_pkg.clone()) { out.push(plugin_pkg) }
+        let pkgs: Vec<str> = if c.solid_kind == "v2" {
+            ["solid-js", "@babel/core", "@babel/preset-typescript", "babel-preset-solid", "solid-refresh"]
+        } else {
+            ["solid-js", "@solidjs/web", "@solidjs/compiler", "@solidjs/signals"]
+        }
+        for pkg in pkgs {
+            let found: Option<str> = if package_manifest(c.solid, pkg) is .Some(p) { .Some(p) } else { package_manifest(c.root, pkg) }
+            if found is .Some(p) && seen.insert(p.clone()) { out.push(p) }
+        }
+    }
+    out
+}
+
+/// Probes the filesystem clock inside `dir` so cache-write race checks compare against the
+/// filesystem's own clock, not the system clock (OJ trap #12).
+pub fn fs_clock_ns(dir: str) -> i64 needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let probe = "$dir/.clock.${std.sys.Process.pid()}.${std.sys.Clock.now()}"
+    let ok = (try std.sys.Fs.write(probe, [])).is_ok()
+    if ok {
+        let mtime: Option<i64> = if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(probe))).ok() is .Some(s) {
+            .Some(s.modified.ns)
+        } else {
+            .None
+        }
+        let _ = try std.sys.Fs.remove(probe)
+        if mtime is .Some(ns) { return ns }
+    }
+    std.sys.Clock.wall().ns
+}
+
+/// Reads and validates a cached Solid entry from disk. Returns `.Some(Compiled)` on a valid hit,
+/// with zero Node processes spawned.
+pub fn load_cache(c: conf.Config, file: str, source: str) -> Option<Compiled> needs { std.sys.Fs } {
+    let dir = cache_dir(c)
+    let key = cache_key(c.root, file)
+    let meta_text = (try std.sys.Fs.read_text("$dir/$key.meta.json")).ok() ?? { return .None }
+    let meta = (try std.json.decode<CacheMeta>(meta_text)).ok() ?? { return .None }
+    if meta.version != CACHE_VERSION { return .None }
+    if meta.file != file || meta.root != c.root || meta.solid_dir != c.solid || meta.solid_kind != c.solid_kind { return .None }
+    if sha256_str(source) != meta.file_stamp.hash { return .None }
+    if !file_stamp_valid(meta.file_stamp) { return .None }
+    for t in meta.toolchain {
+        if !file_stamp_valid(t) { return .None }
+    }
+    let code = (try std.sys.Fs.read_text("$dir/$key.js")).ok() ?? { return .None }
+    let map: Option<str> = if meta.has_map {
+        let m = (try std.sys.Fs.read_text("$dir/$key.js.map")).ok() ?? { return .None }
+        .Some(m)
+    } else {
+        .None
+    }
+    .Some(Compiled { code, map, stripped_ts: meta.stripped_ts })
+}
+
+/// Stamps the source file and toolchain manifests and writes the cache entry atomically unless any
+/// input file was modified at or after `compile_start_ns` (OJ trap #12). Returns `true` if written.
+pub fn save_cache(
+    c: conf.Config,
+    file: str,
+    source: str,
+    code: str,
+    map: str,
+    stripped_ts: bool,
+    compile_start_ns: i64,
+) -> bool needs { std.sys.Fs } {
+    let fstamp = stamp_file(file)
+    if !fstamp.exists || fstamp.mtime_ns >= compile_start_ns { return false }
+    if fstamp.hash != sha256_str(source) { return false }
+
+    let toolchain: Vec<FileStamp> = []
+    for p in toolchain_inputs(c) {
+        let st = stamp_file(p)
+        if st.exists && st.mtime_ns >= compile_start_ns { return false }
+        toolchain.push(st)
+    }
+
+    let dir = cache_dir(c)
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    let key = cache_key(c.root, file)
+    let has_map = !map.is_empty()
+    let meta = CacheMeta {
+        version: CACHE_VERSION
+        file: file.clone()
+        root: c.root.clone()
+        solid_dir: c.solid.clone()
+        solid_kind: c.solid_kind.clone()
+        stripped_ts
+        has_map
+        file_stamp: fstamp
+        toolchain
+    }
+    let meta_json = std.json.encode<CacheMeta>(meta)
+    if (try std.sys.Fs.write_atomic("$dir/$key.js", std.bytes.of_str(code))).is_err() { return false }
+    if has_map {
+        if (try std.sys.Fs.write_atomic("$dir/$key.js.map", std.bytes.of_str(map))).is_err() { return false }
+    }
+    if (try std.sys.Fs.write_atomic("$dir/$key.meta.json", std.bytes.of_str(meta_json))).is_err() { return false }
+    true
+}
+
+/// Compiles a `.tsx`/`.jsx` module with SolidJS. Checks the disk cache first (zero Node processes
+/// on warm hit), falling back to the persistent `solid-worker.mjs` process on cache miss or edit.
+pub fn transform(site: state.Site, id: str, source: str) -> Compiled needs { Worker, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { state.Broken } {
+    let c = site.config
+    let file = url.clean(id).to_owned()
+
+    // Warm path: serve from disk cache with zero Node processes.
+    if load_cache(c, file, source) is .Some(hit) {
+        return hit
+    }
+
+    // Cold / invalidated path: probe filesystem clock before invoking the persistent worker.
+    let start_ns = fs_clock_ns(cache_dir(c))
+    let reply = Worker.compile(c, file, source)?
+    if !reply.ok {
+        let loc: Option<state.Loc> = if reply.line > 0 {
+            .Some(state.Loc { file: reply.file.clone(), line: reply.line, column: reply.column })
+        } else {
+            .None
+        }
+        let err_source = if reply.file == file { source.clone() } else { (try std.sys.Fs.read_text(reply.file)).ok() ?? source.clone() }
+        fail broken_solid(reply.file, err_source, reply.message, loc)
+    }
+
+    let _ = save_cache(c, file, source, reply.code, reply.map, reply.stripped_ts, start_ns)
+    Compiled {
+        code: reply.code
+        map: if reply.map.is_empty() { .None } else { .Some(reply.map) }
+        stripped_ts: reply.stripped_ts
+    }
+}

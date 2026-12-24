@@ -258,7 +258,7 @@ priv fn dependency(id: str, file: str, waited: bool) -> Dependency needs { state
 
 /// `asked` is the URL, `id` what it was resolved to. `for_page` when a page asks, and not Vite itself.
 /// `waited` when it waited for a bundle: then it gets what is in there, whatever version it asked for.
-priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { tailwind.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { tailwind.Worker, solid.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
     if for_page && !id.starts_with("\0") { check_id(site, id)? }
     let file = url.clean(id).to_owned()
     let files: Vec<graph.Stamp> = []
@@ -378,9 +378,33 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         if js.transform_wasm_source_phase(source) is .Some(next) { source = next }
     }
     let is_worker = js.is_worker(id)
+    let solid_done = false
+    let solid_stripped_ts = false
+    if is_code && !is_dep && !is_wasm_mod && !is_worker && solid.is_for(site.config, id) {
+        let compiled = solid.transform(site, id, source)?
+        source = compiled.code
+        solid_done = true
+        solid_stripped_ts = compiled.stripped_ts
+        if compiled.map is .Some(sm) && !(mapped is .Empty) {
+            mapped = match mapped {
+                .Json(before) => .Json(maps.combine(sm, before) catch { std.json.Bad { .. } => sm.clone() })
+                _ => .Json(sm)
+            }
+        }
+    }
     // Its name is enough: oxc also gets what `?raw` made of a `.ts` file.
     // Skip oxc for `?worker` / `?sharedworker` wrapper modules and virtual oxc runtime helpers.
-    let lang: Option<tools.Lang> = if js.is_worker_wrapper(id) || js.is_oxc_helper(id) || id == js.WASM_HELPER_ID || is_wasm_mod { .None } else { language(site.config, id) }
+    let lang: Option<tools.Lang> = if js.is_worker_wrapper(id) || js.is_oxc_helper(id) || id == js.WASM_HELPER_ID || is_wasm_mod {
+        .None
+    } else if solid_done {
+        if !solid_stripped_ts && (file.ends_with(".tsx") || file.ends_with(".mtsx") || file.ends_with(".ctsx")) {
+            .Some(.Ts)
+        } else {
+            .None
+        }
+    } else {
+        language(site.config, id)
+    }
     let got: Option<tools.Module> = .None
     let react_wrap: Option<bool> = .None
     let preact_wrap: Option<preact.Wrap> = .None
