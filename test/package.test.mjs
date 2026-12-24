@@ -380,7 +380,10 @@ for (const file of ["loop-a.js", "loop-b.js", "unseen.js"]) {
 }
 await server.close();`, { DEBUG: "vite:hmr" });
   const clean = (log) => log.replace(/\+\d+ms/g, "").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "").replace(/\d+:\d\d:\d\d [AP]M/g, "").replace(/ +$/gm, "");
-  assert.equal(clean(got), clean(want));
+  // The client and the ssr environment look at a change at the same time, so real Vite too prints
+  // their lines in either order. Within each of them the order is compared.
+  const perEnvironment = (log) => [/^(?!.*\(ssr\))/, /\(ssr\)/].map((lines) => clean(log).split("\n").filter((line) => lines.test(line)));
+  assert.deepEqual(perEnvironment(got), perEnvironment(want));
   assert.match(got, /circular imports detected: .*loop-a\.js -> .*loop-b\.js|circular imports detected: .*loop-b\.js -> .*loop-a\.js/);
   assert.match(got, /stop propagation because not analyzed: .*unseen\.js/);
 });
