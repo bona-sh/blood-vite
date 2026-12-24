@@ -17,10 +17,12 @@ pub struct Compiled {
     deps: Vec<str>
 }
 
+priv fn is_sass_lang(lang: str) -> bool { lang == "scss" || lang == "sass" }
+
 /// Lightweight check used by `deps.survey` (without `state.State`): does this stylesheet need Node?
 pub fn check_supported(id: str, source: str) fails { state.Unsupported } {
     let language = url.css_language(id) ?? "css"
-    if language != "css" { fail state.Unsupported { why: "a .$language file" } }
+    if language != "css" && !is_sass_lang(language) { fail state.Unsupported { why: "a .$language file" } }
     if contains_ci(source, "data-uri(") { fail state.Unsupported { why: "`data-uri(` in ${url.base_name(url.clean(id))}" } }
     if url.is_css_module(id) && has_value_from(source) { fail state.Unsupported { why: "`@value ... from` in ${url.base_name(url.clean(id))}" } }
 }
@@ -29,10 +31,12 @@ pub fn check_supported(id: str, source: str) fails { state.Unsupported } {
 /// (even if broken, per contract §2.6).
 pub fn compile(site: state.Site, id: str, source: str, mut files: Vec<graph.Stamp>) -> Compiled needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
     check_supported(id, source)?
+    let language = url.css_language(id) ?? "css"
+    let is_sass = is_sass_lang(language)
     let is_module = url.is_css_module(id)
     let needs_import = contains_ci(source, "@import")
     let needs_url = contains_ci(source, "url(") || contains_ci(source, "image-set(")
-    if !is_module && !needs_import && !needs_url {
+    if !is_sass && !is_module && !needs_import && !needs_url {
         return Compiled { code: source.clone(), exports: [], deps: [] }
     }
     let file = url.clean(id).to_owned()
@@ -53,10 +57,15 @@ pub fn compile(site: state.Site, id: str, source: str, mut files: Vec<graph.Stam
         composed_exports: Map.new()
     }
     for s in files { let _ = ctx.seen_files.insert(s.path.clone()) }
-    let compiled = if is_module {
-        compile_module(mut ctx, file, clean_source)?
+    let effective_source = if is_sass {
+        compile_sass(mut ctx, file, clean_source, language)?
     } else {
-        let body = compile_plain(mut ctx, file, clean_source)?
+        clean_source
+    }
+    let compiled = if is_module {
+        compile_module(mut ctx, file, effective_source)?
+    } else {
+        let body = compile_plain(mut ctx, file, effective_source)?
         Compiled { code: assemble(ctx.charset, ctx.external_imports, ctx.layer_decls, body), exports: [], deps: [] }
     }
     files = ctx.files
@@ -149,6 +158,42 @@ priv fn assemble(charset: str, external_imports: Vec<str>, layer_decls: Vec<str>
     for lay in layer_decls { out.push_str(lay); out.push_byte('\n') }
     out.push_str(body)
     text.of(move out)
+}
+
+/// Compiles `.scss` or `.sass` natively via `tools.sass`, recording every resolved partial
+/// dependency in `ctx.files` and `ctx.deps` for HMR.
+priv fn compile_sass(mut ctx: Ctx, file: str, source: str, lang: str) -> str needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+    let opts = std.bytes.Bytes.with_capacity(256)
+    opts.push_str("{\"syntax\":")
+    opts.push_str(text.quote(lang))
+    opts.push_str(",\"loadPaths\":[")
+    opts.push_str(text.quote("${ctx.site.config.root}/node_modules"))
+    opts.push_byte(',')
+    opts.push_str(text.quote(ctx.site.config.root))
+    opts.push_byte(']')
+    if !ctx.site.config.aliases.is_empty() {
+        opts.push_str(",\"aliases\":[")
+        for i in 0..ctx.site.config.aliases.len() {
+            let a = ctx.site.config.aliases[i].clone()
+            if i > 0 { opts.push_byte(',') }
+            opts.push_str("{\"find\":")
+            opts.push_str(text.quote(a.find))
+            opts.push_str(",\"to\":")
+            opts.push_str(text.quote(a.to))
+            opts.push_byte('}')
+        }
+        opts.push_byte(']')
+    }
+    opts.push_byte('}')
+    let res = tools.sass(file, source, text.of(move opts)) catch {
+        tools.Failed { why: .Refused, problems } => fail sass_error(file, source, problems)
+        tools.Failed { .. } => fail state.Unsupported { why: "sass failed on ${url.base_name(file)}" }
+    }
+    for dep in res.deps {
+        state.State.allow(dep)
+        ctx.record_file(dep)
+    }
+    res.css
 }
 
 /// Processes a non-module stylesheet: resolves and inlines `@import`s, validates syntax with
@@ -430,7 +475,7 @@ priv fn resolve_composed_module(mut ctx: Ctx, importer: str, spec: str, importer
     if ctx.composed_exports.lookup(target) is .Some(cached) { return cached }
     if ctx.stack.contains(target) { return [] }
     let lang = url.css_language(target) ?? "css"
-    if lang != "css" { fail state.Unsupported { why: "a .$lang file" } }
+    if lang != "css" && !is_sass_lang(lang) { fail state.Unsupported { why: "a .$lang file" } }
     let dep_source = std.sys.Fs.read_text(target) catch { _ => {
         let at = text.find(importer_source, spec) ?? 0
         fail css_broken(importer, importer_source, "Failed to load '$spec' from '$importer'", at)
@@ -453,7 +498,12 @@ priv fn resolve_composed_module(mut ctx: Ctx, importer: str, spec: str, importer
         composed_css: []
         composed_exports: ctx.composed_exports.clone()
     }
-    let compiled = compile_module(mut sub, target, strip_bom(dep_source))?
+    let sub_source = if is_sass_lang(lang) {
+        compile_sass(mut sub, target, strip_bom(dep_source), lang)?
+    } else {
+        strip_bom(dep_source)
+    }
+    let compiled = compile_module(mut sub, target, sub_source)?
     let _ = try ctx.stack.pop()
     ctx.files = sub.files
     ctx.seen_files = sub.seen_files
@@ -660,7 +710,7 @@ priv fn inline_import(mut ctx: Ctx, importer: str, importer_source: str, at: u64
         fail css_broken(importer, importer_source, "Failed to find '${imp.spec}' from '$importer'", at)
     }
     let lang = url.css_language(target) ?? "css"
-    if lang != "css" { fail state.Unsupported { why: "a .$lang file" } }
+    if lang != "css" && !is_sass_lang(lang) { fail state.Unsupported { why: "a .$lang file" } }
     if ctx.stack.contains(target) { return "" }
     let layer_key = match imp.layer {
         .None => ""
@@ -674,7 +724,12 @@ priv fn inline_import(mut ctx: Ctx, importer: str, importer_source: str, at: u64
     state.State.allow(target)
     ctx.record_file(target)
     ctx.stack.push(target.clone())
-    let inlined = compile_plain(mut ctx, target, strip_bom(content))?
+    let target_source = if is_sass_lang(lang) {
+        compile_sass(mut ctx, target, strip_bom(content), lang)?
+    } else {
+        strip_bom(content)
+    }
+    let inlined = compile_plain(mut ctx, target, target_source)?
     let _ = try ctx.stack.pop()
     let wrapped = inlined
     if !imp.media.is_empty() { wrapped = "@media ${imp.media} {\n$wrapped\n}" }
@@ -1154,6 +1209,39 @@ priv fn css_broken(file: str, source: str, message: str, byte_offset: u64) -> st
         plugin: "vite:css"
         code: source.clone()
         loc: .Some(state.Loc { file: file.clone(), line: pos.line, column: pos.column })
+    }
+}
+
+priv fn sass_error(file: str, source: str, problems: str) -> state.Broken needs { std.sys.Fs } {
+    let list: Vec<tools.Problem> = tools.problems(problems) catch { std.json.Bad { .. } => [] }
+    let msg: str = "Sass compilation error"
+    let err_file: str = file.clone()
+    let line: u64 = 1
+    let col0: u64 = 0
+    for p in list {
+        if p.severity == "warning" || p.severity == "Warning" { continue }
+        msg = p.message.clone()
+        if p.loc is .Some(l) {
+            if l.file is .Some(f) && !f.is_empty() { err_file = f.clone() }
+            line = if l.line > 0 { l.line } else { 1 }
+            col0 = if l.column > 0 { l.column - 1 } else { 0 }
+        }
+        break
+    }
+    let err_source = if err_file == file {
+        source.clone()
+    } else {
+        (try std.sys.Fs.read_text(err_file)).ok() ?? source.clone()
+    }
+    let at = offset_of_line_col(err_source, line, col0)
+    let frame = text.frame(err_source, at)
+    state.Broken {
+        message: "[sass] $err_file:$line:${col0 + 1}: $msg"
+        id: err_file.clone()
+        frame
+        plugin: "vite:css"
+        code: err_source
+        loc: .Some(state.Loc { file: err_file, line, column: col0 })
     }
 }
 

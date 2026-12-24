@@ -19,6 +19,7 @@ mod module;
 mod options;
 mod reply;
 mod resolve;
+mod sass;
 mod transform;
 
 use std::{any::Any, cell::RefCell, panic, sync::Once};

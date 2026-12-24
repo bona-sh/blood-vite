@@ -248,3 +248,51 @@ test "a stylesheet with lightningcss" {
         assert refused == "Why.BadCall"
     }
 }
+
+test "native Sass compilation: .scss, .sass indented, partials, loadPaths, errors, and recursion safety" {
+    provide { Native, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bv-sass")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$root/styles/theme")?
+        std.sys.Fs.make_dir_all("$root/extra")?
+        std.sys.write_text("$root/styles/_vars.scss", "$$primary: #e11d48;\n")?
+        std.sys.write_text("$root/styles/theme/_index.scss", "@forward '../vars';\n")?
+        std.sys.write_text("$root/extra/_tokens.scss", "$$pad: 12px;\n")?
+
+        // 1. SCSS with @use partial + index + loadPaths
+        let opts = "{\"loadPaths\":[\"$root/extra\"]}"
+        let res = sass("$root/styles/app.scss", "@use 'theme';\n@use 'tokens';\n.btn { color: theme.$$primary; padding: tokens.$$pad; &:hover { opacity: 0.8; } }\n", opts)?
+        assert res.css.contains(".btn {") && res.css.contains("color: #e11d48;") && res.css.contains("padding: 12px;")
+        assert res.css.contains(".btn:hover {")
+        assert res.deps.len() == 3
+
+        // 2. Indented .sass syntax
+        let ind = sass("$root/styles/indented.sass", "$$c: #10b981\n.card\n  color: $$c\n  &:hover\n    color: blue\n")?
+        assert ind.css.contains(".card {") && ind.css.contains("color: #10b981;") && ind.css.contains(".card:hover {")
+
+        // 3. Syntax error returns Why.Refused with structured file/line/column
+        let (why, err_json) = try { let _ = sass("$root/styles/bad.scss", ".a {\n  color: $$missing;\n}\n")?; (Why.Panic, "") } catch { Failed { why, problems } => (why, problems.clone()) }
+        assert why == Why.Refused
+        let list = problems(err_json)?
+        assert list.len() == 1 && list[0].code == "SASS"
+        let .Some(loc) = list[0].loc.clone() else { assert false; return }
+        assert loc.line == 2 && loc.file == .Some("$root/styles/bad.scss")
+
+        // 4. Infinite recursive mixin returns Why.Refused instead of crashing (OJ trap #53)
+        let rec = try { let _ = sass("$root/styles/rec.scss", "@mixin loop { @include loop; }\n.a { @include loop; }\n")?; "" } catch { Failed { why, problems } => "$why $problems" }
+        assert rec.starts_with("Why.Refused") && rec.contains("Maximum call stack size exceeded")
+
+        // 5. Indented .sass infinite recursive mixin also returns Why.Refused safely
+        let rec_sass = try { let _ = sass("$root/styles/rec.sass", "=loop\n  +loop\n.a\n  +loop\n")?; "" } catch { Failed { why, problems } => "$why $problems" }
+        assert rec_sass.starts_with("Why.Refused") && rec_sass.contains("Maximum call stack size exceeded")
+
+        // 6. Deep syntactic nesting returns Why.Refused safely
+        let deep = std.bytes.Bytes.new()
+        for _ in 0..1000 { deep.push_byte('(') }
+        for _ in 0..1000 { deep.push_byte(')') }
+        let deep_src = ".a { width: ${std.bytes.Bytes.into_str(move deep)?}; }\n"
+        let deep_res = try { let _ = sass("$root/styles/deep.scss", deep_src)?; "" } catch { Failed { why, problems } => "$why $problems" }
+        assert deep_res.starts_with("Why.Refused") && deep_res.contains("Maximum nesting depth exceeded")
+    }
+}

@@ -1574,6 +1574,37 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License, for:
+  codemap 0.1.3  https://github.com/kevinmehall/codemap
+
+Copyright (c) 2017 Kevin Mehall
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+================================================================================
+MIT License, for:
   bytecount 0.6.9  https://github.com/llogiq/bytecount
 
 Copyright (c) 2017 The bytecount Developers
@@ -1812,6 +1843,37 @@ THE SOFTWARE.
 
 ================================================================================
 MIT License, for:
+  ppv-lite86 0.2.21  https://github.com/cryptocorrosion/cryptocorrosion
+
+Copyright (c) 2019 The CryptoCorrosion Contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+================================================================================
+MIT License, for:
   tracing-attributes 0.1.31  https://github.com/tokio-rs/tracing
   tracing-core 0.1.36  https://github.com/tokio-rs/tracing
   tracing-serde 0.2.0  https://github.com/tokio-rs/tracing
@@ -2025,6 +2087,40 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License, for:
+  rand 0.8.8  https://github.com/rust-random/rand
+  rand_chacha 0.3.1  https://github.com/rust-random/rand
+  rand_core 0.6.4  https://github.com/rust-random/rand
+
+Copyright 2018 Developers of the Rand project
+Copyright (c) 2014 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+================================================================================
+MIT License, for:
   mimalloc-safe 0.2.1  https://github.com/napi-rs/mimalloc-safe
 
 Copyright 2019 Octavian Oncescu
@@ -2052,6 +2148,24 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+================================================================================
+MIT License, for:
+  lasso 0.7.3  https://github.com/Kixiron/lasso
+
+Copyright 2020 Chase Wilson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License, for:
@@ -2708,6 +2822,7 @@ MIT License, for:
   base64-simd 0.7.0  https://github.com/Nugine/simd
   base64-simd 0.8.0  https://github.com/Nugine/simd
   fast-glob 1.1.2  https://github.com/oxc-project/fast-glob.git
+  grass_compiler 0.13.4  https://github.com/connorskees/grass
   lazy-regex-proc_macros 3.6.1  https://github.com/Canop/lazy-regex/tree/main/src/proc_macros
   nodejs-built-in-modules 1.0.0  https://github.com/oxc-project/nodejs-built-in-modules
   oxc-browserslist 5.0.1  https://github.com/oxc-project/oxc-browserslist
@@ -3124,8 +3239,10 @@ MIT License, for:
   phf 0.11.3  https://github.com/rust-phf/rust-phf
   phf 0.13.1  https://github.com/rust-phf/rust-phf
   phf 0.14.0  https://github.com/rust-phf/rust-phf
+  phf_generator 0.11.3  https://github.com/rust-phf/rust-phf
   phf_generator 0.13.1  https://github.com/rust-phf/rust-phf
   phf_generator 0.14.0  https://github.com/rust-phf/rust-phf
+  phf_macros 0.11.3  https://github.com/rust-phf/rust-phf
   phf_macros 0.13.1  https://github.com/rust-phf/rust-phf
   phf_macros 0.14.0  https://github.com/rust-phf/rust-phf
   phf_shared 0.11.3  https://github.com/rust-phf/rust-phf
