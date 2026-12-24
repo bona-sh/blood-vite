@@ -1,0 +1,3 @@
+# The oldest macOS Blood links for, so that the C in here (mimalloc) does not ask for a newer one.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "15.0"

@@ -1,0 +1,303 @@
+/// Transforming TypeScript and JSX, and reading the imports and exports of a module.
+namespace tools
+
+/// What the source is written in. `ByName` goes by the extension of the name.
+@derive(Copy, Eq, Show)
+pub enum Lang { ByName, Js, Jsx, Ts, Tsx }
+
+priv fn lang_number(lang: Lang) -> u32 {
+    match lang {
+        .ByName => 0
+        .Js => 1
+        .Jsx => 2
+        .Ts => 3
+        .Tsx => 4
+    }
+}
+
+/// What to do with a module.
+@derive(Copy, Show)
+pub struct How {
+    /// Off for plain JavaScript, which Vite does not transform.
+    transform: bool = true
+    /// Report the imports and exports of the result.
+    read: bool = true
+    sourcemap: bool = true
+    /// Off leaves React Refresh out, whatever the options say.
+    refresh: bool = true
+    lang: Lang = .ByName
+}
+
+priv fn how_flags(how: How) -> u32 {
+    let flags = lang_number(how.lang) << 8
+    if how.transform { flags = flags | 1 }
+    if how.read { flags = flags | 2 }
+    if how.sourcemap { flags = flags | 4 }
+    if !how.refresh { flags = flags | 8 }
+    flags
+}
+
+/// For a position or a name that is not there.
+pub const NONE: u32 = 4294967295
+
+@derive(Copy, Eq, Show)
+pub enum ImportKind { Static, Dynamic, Meta, Star }
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Evaluation, Source, Defer }
+
+/// A part of `Records.strings`. `at` is `NONE` for a text that is not there.
+@derive(Copy, Show)
+pub struct Text {
+    at: u32
+    len: u32
+}
+
+/// An import. Positions are bytes in the source that was read: the result, for a transform.
+@derive(Copy, Show)
+pub struct Import {
+    kind: ImportKind
+    phase: Phase
+    /// The specifier without its quotes; the whole argument of `import()`; or `import.meta`.
+    start: u32
+    end: u32
+    /// The statement without its semicolon, or the expression.
+    statement_start: u32
+    statement_end: u32
+    /// `with { .. }`, or the second argument of `import()`.
+    attributes_start: u32
+    /// The specifier, unescaped. Not there for `import(expression)`.
+    specifier: Text
+    type_only: bool
+    /// The specifier is a template, with `*` for each expression.
+    glob: bool
+    /// `export .. from`
+    reexport: bool
+    /// Its names are `names_len` from `names_at` on: see `Records.name`.
+    names_at: u32
+    names_len: u32
+    /// `env` in `import.meta.env`.
+    property_start: u32
+    property_end: u32
+}
+
+@derive(Copy, Eq, Show)
+pub enum NameKind { Named, Default, Namespace }
+
+/// `there as here`, in an import or in `export .. from`.
+@derive(Copy, Show)
+pub struct Name {
+    kind: NameKind
+    there: Text
+    here: Text
+    type_only: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum ExportKind {
+    /// Of this module
+    Own
+    /// Of another module
+    Reexport
+    /// `export * from`
+    Star
+}
+
+@derive(Copy, Show)
+pub struct Export {
+    kind: ExportKind
+    name: Text
+    start: u32
+    end: u32
+    /// The name in this module, or in the other module for a re-export.
+    local: Text
+    local_start: u32
+    local_end: u32
+    statement_start: u32
+    /// The index of the import it comes from, or `NONE`.
+    from: u32
+    type_only: bool
+}
+
+/// The imports and exports of a module, in the order of the source.
+pub struct Records {
+    priv imports: Vec<u32>
+    priv names: Vec<u32>
+    priv exports: Vec<u32>
+    priv strings: str
+    /// It has an `import`, an `export` or an `import.meta`.
+    is_module: bool
+}
+
+priv const IMPORT: u64 = 16
+priv const NAME: u64 = 6
+priv const EXPORT: u64 = 12
+
+pub fn Records.imports_len(r: Records) -> u64 { r.imports.len() / IMPORT }
+
+pub fn Records.exports_len(r: Records) -> u64 { r.exports.len() / EXPORT }
+
+pub fn Records.import_at(r: Records, i: u64) -> Import {
+    let at = i * IMPORT
+    let w = r.imports.view_of()
+    let flags = w[at + 10]
+    Import {
+        kind: if w[at] == 1 { .Static } else if w[at] == 2 { .Dynamic } else if w[at] == 3 { .Meta } else { .Star }
+        phase: if w[at + 1] == 0 { .Evaluation } else if w[at + 1] == 1 { .Source } else { .Defer }
+        start: w[at + 2]
+        end: w[at + 3]
+        statement_start: w[at + 4]
+        statement_end: w[at + 5]
+        attributes_start: w[at + 6]
+        specifier: Text { at: w[at + 8], len: w[at + 9] }
+        type_only: (flags & 1) != 0
+        glob: (flags & 2) != 0
+        reexport: (flags & 4) != 0
+        names_at: w[at + 11]
+        names_len: w[at + 12]
+        property_start: w[at + 13]
+        property_end: w[at + 14]
+    }
+}
+
+/// The `i`-th name of an import.
+pub fn Records.name(r: Records, import: Import, i: u32) -> Name {
+    let at = (import.names_at + i).to_u64() * NAME
+    let w = r.names.view_of()
+    Name {
+        kind: if w[at] == 1 { .Named } else if w[at] == 2 { .Default } else { .Namespace }
+        there: Text { at: w[at + 1], len: w[at + 2] }
+        here: Text { at: w[at + 3], len: w[at + 4] }
+        type_only: w[at + 5] != 0
+    }
+}
+
+pub fn Records.export_at(r: Records, i: u64) -> Export {
+    let at = i * EXPORT
+    let w = r.exports.view_of()
+    Export {
+        kind: if w[at] == 1 { .Own } else if w[at] == 2 { .Reexport } else { .Star }
+        name: Text { at: w[at + 1], len: w[at + 2] }
+        start: w[at + 3]
+        end: w[at + 4]
+        local: Text { at: w[at + 5], len: w[at + 6] }
+        local_start: w[at + 7]
+        local_end: w[at + 8]
+        statement_start: w[at + 9]
+        from: w[at + 10]
+        type_only: w[at + 11] != 0
+    }
+}
+
+/// The text of a specifier or a name, empty when it is not there: ask `Text.is_there`.
+pub fn Records.text(r: Records, t: Text) -> view str {
+    let from = if t.at == NONE { 0 } else { t.at.to_u64() }
+    r.strings[from..from + t.len.to_u64()]
+}
+
+pub fn Text.is_there(t: Text) -> bool { t.at != NONE }
+
+/// A module that was transformed, or read, or both.
+pub struct Module {
+    /// Empty when it was only read.
+    code: str
+    /// JSON, or empty without `How.sourcemap`.
+    map: str
+    records: Records
+    /// The tsconfig files that had a say, to be watched.
+    tsconfig_files: Vec<str>
+    /// Warnings, and errors of a source that could still be read. JSON: see `tools.problems`.
+    problems: str
+}
+
+priv fn take_records(reply: u64) -> Records needs { Native } {
+    let facts = words_of(reply, FACTS)
+    Records {
+        imports: words_of(reply, IMPORTS)
+        names: words_of(reply, NAMES)
+        exports: words_of(reply, EXPORTS)
+        strings: text_of(reply, STRINGS)
+        is_module: facts.len() > 0 && facts[0] == 1
+    }
+}
+
+priv fn take_module(reply: u64) -> Module needs { Native } fails { Failed } {
+    defer Native.free(reply)
+    check(reply)?
+    let files: Vec<str> = []
+    let listed = text_of(reply, FILES)
+    for file in listed.split("\0") {
+        if !file.is_empty() { files.push(file.clone()) }
+    }
+    Module {
+        code: text_of(reply, CODE)
+        map: text_of(reply, MAP)
+        records: take_records(reply)
+        tsconfig_files: files
+        problems: text_of(reply, DIAGNOSTICS)
+    }
+}
+
+/// Options to transform with, and the tsconfig files read so far. It can be used from every
+/// thread at once, and has to be freed.
+@derive(Copy)
+pub struct Transformer { priv id: u64 }
+
+/// `options` is JSON with the names of Vite's `oxc` option: see `native/rust/src/options.rs`.
+pub fn Transformer.new(options: str) -> Transformer needs { Native } fails { Failed } {
+    let id: u64 = 0
+    let reply = Native.transformer_new(options, mut id)
+    defer Native.free(reply)
+    check(reply)?
+    Transformer { id }
+}
+
+pub fn Transformer.free(t: Transformer) needs { Native } { Native.transformer_free(t.id) }
+
+/// Forgets the tsconfig files. To be called when one of them changed.
+pub fn Transformer.clear(t: Transformer) needs { Native } { Native.transformer_clear(t.id) }
+
+/// `name` is the path of the file, which ends up in the source map and in the JSX of
+/// development. `input_map` is the map that made `source`, or empty.
+pub fn Transformer.module(t: Transformer, name: str, source: str, how: How = How {}, input_map: str = "") -> Module needs { Native } fails { Failed } {
+    take_module(Native.module(t.id, name, source, input_map, how_flags(how)))?
+}
+
+/// Many modules in one call, which spreads them over all cores.
+pub struct Batch {
+    priv data: std.bytes.Bytes
+    priv spans: Vec<u64>
+}
+
+pub fn Batch.new() -> Batch { Batch { data: std.bytes.Bytes.new(), spans: [] } }
+
+pub fn Batch.len(b: Batch) -> u64 { b.spans.len() / 5 }
+
+pub fn Batch.add(mut b: Batch, name: str, source: str, how: How = How {}) {
+    b.spans.push(b.data.len())
+    b.spans.push(name.len())
+    b.data.push_str(name)
+    b.spans.push(b.data.len())
+    b.spans.push(source.len())
+    b.data.push_str(source)
+    b.spans.push(how_flags(how).to_u64())
+}
+
+/// One result per module, in the order they were added.
+pub fn Transformer.modules(t: Transformer, b: Batch) -> Vec<Result<Module, Failed>> needs { Native } {
+    let replies: Vec<u64> = Vec.filled(b.len(), 0)
+    let done = Native.modules(t.id, b.data.view_of(), b.spans.view_of(), mut replies.view_of_mut())
+    assert done == b.len()
+    let out: Vec<Result<Module, Failed>> = []
+    for reply in replies { out.push(try { take_module(reply)? }) }
+    out
+}
+
+/// The syntax tree of a source as ESTree JSON, for reading a config file without running it. Any
+/// syntax error refuses it. Positions are bytes.
+pub fn syntax_tree(name: str, source: str, lang: Lang = .ByName) -> str needs { Native } fails { Failed } {
+    let reply = Native.syntax_tree(name, source, lang_number(lang))
+    defer Native.free(reply)
+    check(reply)?
+    text_of(reply, JSON)
+}

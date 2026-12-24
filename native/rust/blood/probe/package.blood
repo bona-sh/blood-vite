@@ -1,0 +1,10 @@
+Package {
+    name: "probe"
+    entry: "probe.main"
+    ffi: Ffi {
+        symbols: ["bv_*", "probe_*"]
+    }
+    deps: [
+        Dep { name: "tools", allow_ffi: true }
+    ]
+}

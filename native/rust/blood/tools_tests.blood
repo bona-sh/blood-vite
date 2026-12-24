@@ -1,0 +1,250 @@
+/// Every call, from Blood. What the tools answer is compared with Vite's own answers in
+/// `native/rust/test/compare.mjs`; these tests are about the boundary.
+namespace tools
+
+priv const DEV: str = "{\"jsx\":{\"development\":true,\"runtime\":\"automatic\",\"refresh\":true},\"tsconfig\":false,\"cwd\":\"/app\"}"
+
+priv const RESOLVE_REST: str = "\"mainFields\":[\"browser\",\"module\",\"main\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".js\",\".ts\"],\"tryIndex\":true},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+
+test "the library is the one these bindings are for" {
+    provide { Native } { assert Native.abi_version() == ABI_VERSION }
+}
+
+test "a panic in Rust becomes a failure that says where" {
+    provide { Native } {
+        let reply = Native.test_panic()
+        defer Native.free(reply)
+        let said = try { check(reply)?; "nothing" } catch { Failed { why, problems } => "$why $problems" }
+        assert said.starts_with("Why.Panic")
+        assert said.contains("asked for by bv_test_panic") && said.contains("src/lib.rs")
+    }
+}
+
+test "TSX to JavaScript with React Refresh, and the imports of the result" {
+    provide { Native } {
+        let t = Transformer.new(DEV)?
+        defer t.free()
+        let m = t.module("/app/A.tsx", "import { useState as s } from 'react'\nexport function A(): any { const [n] = s<number>(0); return <b>{n}</b> }\n")?
+        assert m.code.contains("jsxDEV") && m.code.contains("$$RefreshReg$$(_c, \"A\")") && !m.code.contains("<number>")
+        assert m.map.contains("\"sources\":[\"/app/A.tsx\"]")
+        assert m.problems.is_empty() && m.tsconfig_files.len() == 0
+        let r = m.records
+        assert r.is_module && r.imports_len() == 2 && r.exports_len() == 1
+        let first = r.import_at(0)
+        assert first.kind == ImportKind.Static && r.text(first.specifier) == "react"
+        assert m.code[first.start.to_u64()..first.end.to_u64()] == "react"
+        assert first.names_len == 1
+        let name = r.name(first, 0)
+        assert name.kind == NameKind.Named && r.text(name.there) == "useState" && r.text(name.here) == "s"
+        assert r.text(r.export_at(0).name) == "A"
+
+        let plain = t.module("/app/A.tsx", "export const a = <b/>", How { refresh: false, sourcemap: false, read: false })?
+        assert !plain.code.contains("RefreshReg") && plain.map.is_empty() && plain.records.imports_len() == 0
+    }
+}
+
+test "reading a module without transforming it" {
+    provide { Native } {
+        let t = Transformer.new("")?
+        defer t.free()
+        let source = "import('./a.js'); if (import.meta.hot) import.meta.hot.accept(); export * from './é.js'"
+        let m = t.module("/app/a.js", source, How { transform: false, lang: .Js })?
+        assert m.code.is_empty()
+        let r = m.records
+        assert r.imports_len() == 4
+        assert r.import_at(0).kind == ImportKind.Dynamic && r.text(r.import_at(0).specifier) == "./a.js"
+        let meta = r.import_at(1)
+        assert meta.kind == ImportKind.Meta && !meta.specifier.is_there()
+        assert source[meta.start.to_u64()..meta.end.to_u64()] == "import.meta"
+        assert source[meta.property_start.to_u64()..meta.property_end.to_u64()] == "hot"
+        let star = r.import_at(3)
+        assert star.kind == ImportKind.Star && star.reexport && source[star.start.to_u64()..star.end.to_u64()] == "./é.js"
+        assert r.export_at(0).kind == ExportKind.Star && r.export_at(0).from == 3
+    }
+}
+
+test "a syntax error has its place and its frame" {
+    provide { Native } {
+        let t = Transformer.new(DEV)?
+        defer t.free()
+        let (why, json) = try { let _ = t.module("/app/a.ts", "const a = 1\nlet b = ;\n")?; (Why.Panic, "") } catch { Failed { why, problems } => (why, problems.clone()) }
+        assert why == Why.Refused
+        let all = problems(json)?
+        assert all.len() == 1 && all[0].severity == "error" && all[0].code == "PARSE_ERROR"
+        let .Some(loc) = all[0].loc.clone() else { assert false; return }
+        assert loc.line == 2 && loc.column == 8 && loc.file == .Some("/app/a.ts")
+        let .Some(frame) = all[0].frame.clone() else { assert false; return }
+        assert frame.contains("let b = ;")
+    }
+}
+
+test "wrong calls are refused, not run" {
+    provide { Native } {
+        let said = try { let _ = Transformer.new("{\"jsxs\":1}")?; "" } catch { Failed { why, problems } => "$why $problems" }
+        assert said.starts_with("Why.BadCall") && said.contains("jsxs")
+
+        let t = Transformer.new("")?
+        t.free()
+        t.free()
+        let freed = try { let _ = t.module("/a.js", "")?; "" } catch { Failed { why, problems } => "$why $problems" }
+        assert freed.starts_with("Why.BadCall") && freed.contains("no transformer has the id")
+
+        let bytes: Vec<u8> = [255, 254]
+        let reply = Native.syntax_tree("/a.js", bytes, 1)
+        defer Native.free(reply)
+        let utf8 = try { check(reply)?; "" } catch { Failed { problems, .. } => problems.clone() }
+        assert utf8.contains("not UTF-8")
+    }
+}
+
+test "a batch gives each module its own result, in order" {
+    provide { Native } {
+        let t = Transformer.new(DEV)?
+        defer t.free()
+        let batch = Batch.new()
+        for i in 0..200 {
+            batch.add("/app/m$i.ts", if i == 77 { "let = ;" } else { "export const v$i: number = $i" })
+        }
+        let results = t.modules(batch)
+        assert results.len() == 200
+        for i in 0..200 {
+            match results[i] {
+                .Ok(m) => { assert m.code == "export const v$i = $i;\n" }
+                .Err(e) => { assert i == 77 && e.why == Why.Refused }
+            }
+        }
+        assert t.modules(Batch.new()).len() == 0
+    }
+}
+
+priv fn transform_many(t: Transformer, thread: u64) -> u64 needs { Native } {
+    let right: u64 = 0
+    for i in 0..100 {
+        let m = t.module("/app/t${thread}_$i.ts", "export const v${thread}_$i: number = 1") catch { Failed { .. } => continue }
+        if m.code == "export const v${thread}_$i = 1;\n" { right += 1 }
+        t.clear()
+    }
+    right
+}
+
+test "one transformer from many threads, while it is cleared" {
+    provide { Native, std.tasks.PoolTasks } {
+        let t = Transformer.new("{\"cwd\":\"/app\"}")?
+        defer t.free()
+        let threads = Vec.from_fn(16) { i => i }
+        let right = std.tasks.par_map(threads, { n => transform_many(t, n) })
+        for n in right { assert n == 100 }
+    }
+}
+
+test "the syntax tree of a config" {
+    provide { Native } {
+        let tree = syntax_tree("/app/vite.config.ts", "import r from '@vitejs/plugin-react'\nexport default { plugins: [r()], server: { port: 3000 as number } }")?
+        let body = std.json.Cursor.new(tree).field("body")?
+        assert tree.starts_with("{\"type\":\"Program\"") && tree.contains("\"TSAsExpression\"") && tree.contains("\"value\":3000")
+        let _ = body
+        let refused = try { let _ = syntax_tree("/a.ts", "export default {")?; false } catch { Failed { why, .. } => why == Why.Refused }
+        assert refused
+    }
+}
+
+/// Answers `#a` with `./a.js`, and nothing else.
+@c_fn("bv_test_imports_hook")
+pub fn test_imports_hook(user: u64, asked: u32, a: [u8], b: [u8], flags: u32, answer: u64) -> u32 needs { Native } {
+    if user != 42 || asked != ASK_SUBPATH || b.len() == 0 || flags > 3 { return ANSWERED_ERROR }
+    if a.len() != 2 || a[1] != 'a' { return NO_ANSWER }
+    Answer.of(answer).set(.Main, "./a.js")
+    ANSWERED
+}
+
+/// Loads modules that exist nowhere, and leaves `left-pad` as it is.
+@c_fn("bv_test_bundle_hook")
+pub fn test_bundle_hook(user: u64, asked: u32, a: [u8], b: [u8], flags: u32, answer: u64) -> u32 needs { Native } {
+    let to = Answer.of(answer)
+    let id = std.text.from_utf8_slice(a) catch { Malformed { .. } => return ANSWERED_ERROR }
+    if asked == ASK_RESOLVE {
+        if id == "left-pad" {
+            to.set(.Main, "/node_modules/left-pad.js?v=1")
+            to.set(.External, "absolute")
+        } else if id == "no" {
+            to.set(.Main, "refused by the hook")
+            return ANSWERED_ERROR
+        } else {
+            to.set(.Main, id)
+        }
+        return ANSWERED
+    }
+    if asked == ASK_LOAD {
+        to.set(.Main, if user == 1 { "import 'no'" } else if id == "one" { "import pad from 'left-pad'; import { two } from 'two'; console.log(pad(two))" } else { "export const two: number = NUMBER, unused = 3" })
+        to.set(.ModuleType, "ts")
+        return ANSWERED
+    }
+    if asked == ASK_TRANSFORM && id == "two" {
+        let code = std.text.from_utf8_slice(b) catch { Malformed { .. } => return ANSWERED_ERROR }
+        to.set(.Main, code.replace("NUMBER", "2"))
+        return ANSWERED
+    }
+    let _ = flags
+    NO_ANSWER
+}
+
+priv shareable extern service TestHooks {
+    @c_symbol("bv_test_imports_hook")
+    fn imports() -> std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>
+    @c_symbol("bv_test_bundle_hook")
+    fn bundle() -> std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>
+}
+
+test "resolving files, packages and built-ins, with a hook for imports" {
+    provide { Native, TestHooks, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bv-resolve")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        std.sys.Fs.make_dir_all("$root/node_modules/p")?
+        std.sys.write_text("$root/node_modules/p/package.json", "{\"name\":\"p\",\"exports\":\"./x.js\",\"sideEffects\":false}")?
+        std.sys.write_text("$root/node_modules/p/x.js", "")?
+        std.sys.write_text("$root/a.js", "")?
+        let r = Resolver.new("{\"resolveOptions\":{\"asSrc\":true,\"root\":\"$root\",$RESOLVE_REST", .Some(TestHooks.imports()), 42)?
+        defer r.free()
+        let from = "$root/a.js"
+        let .Some(p) = r.resolve("p", from)? else { assert false; return }
+        // The folder for temporary files is behind a symlink, which the resolver follows.
+        assert p.id.ends_with("$root/node_modules/p/x.js") && p.side_effects == SideEffects.No && p.external == External.No
+        assert p.package_json.ends_with("$root/node_modules/p/package.json")
+        assert (r.resolve("#a", from)?).is_some()
+        assert (r.resolve("#b", from)?).is_none()
+        assert (r.resolve("./b.js", from)?).is_none()
+        std.sys.write_text("$root/b.js", "")?
+        assert (r.resolve("./b.js", from)?).is_none()
+        r.clear()
+        assert (r.resolve("./b.js", from)?).is_some()
+        let .Some(fs) = r.resolve("fs", from)? else { assert false; return }
+        assert fs.id == "__vite-browser-external:fs"
+        let .Some(code) = r.load(fs.id)? else { assert false; return }
+        assert code.contains("has been externalized for browser compatibility")
+        assert (r.load(from)?).is_none()
+    }
+}
+
+test "bundling with a hook that resolves, loads and transforms" {
+    provide { Native, TestHooks } {
+        let options = "{\"cwd\":\"/\",\"input\":[{\"name\":\"main\",\"import\":\"one\"}],\"format\":\"esm\",\"entryFilenames\":\"[name].js\",\"logLevel\":\"silent\"}"
+        let b = bundle(options, false, .Some(TestHooks.bundle()), 0)?
+        let files = std.json.decode<Vec<BundleFile>>(b.files)?
+        assert files.len() == 1 && files[0].fileName == "main.js" && files[0].r#type == "chunk" && files[0].isEntry == .Some(true)
+        let .Some(code) = files[0].code.clone() else { assert false; return }
+        assert code.contains("from \"/node_modules/left-pad.js?v=1\"") && code.contains("pad(2)") && !code.contains("unused")
+
+        let said = try { let _ = bundle(options, false, .Some(TestHooks.bundle()), 1)?; "" } catch { Failed { why, problems } => "$why $problems" }
+        assert said.starts_with("Why.Refused") && said.contains("refused by the hook")
+    }
+}
+
+test "a stylesheet with lightningcss" {
+    provide { Native } {
+        let css = lightningcss("a.module.css", ".a { color: red; background: url(x.png) }", "{\"cssModules\":true,\"minify\":true,\"analyzeDependencies\":true,\"projectRoot\":\"/app\"}")?
+        assert css.code.contains("_a{color:red;") && css.found.contains("\"exports\":{\"a\"") && css.found.contains("\"url\":\"x.png\"")
+        let refused = try { let _ = lightningcss("a.css", "@media { .a {", "{\"targts\":1}")?; "" } catch { Failed { why, .. } => std.text.show(why) }
+        assert refused == "Why.BadCall"
+    }
+}

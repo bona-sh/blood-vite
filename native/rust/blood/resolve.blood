@@ -1,0 +1,97 @@
+/// Resolving imports by the plugin Vite resolves with.
+namespace tools
+
+@derive(Copy, Eq, Show)
+pub enum Asked { Import, DynamicImport, Require, CssImport, CssUrl, NewUrl, HotAccept }
+
+priv fn asked_number(asked: Asked) -> u32 {
+    match asked {
+        .Import => 0
+        .DynamicImport => 1
+        .Require => 2
+        .CssImport => 3
+        .CssUrl => 4
+        .NewUrl => 5
+        .HotAccept => 6
+    }
+}
+
+/// How a module is asked for.
+@derive(Copy, Eq, Show)
+pub struct Ask {
+    kind: Asked = .Import
+    /// It is an entry, not an import.
+    entry: bool = false
+    /// While looking for dependencies.
+    scan: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum External { No, Yes, Absolute, Relative }
+
+@derive(Copy, Eq, Show)
+pub enum SideEffects { NotSaid, Yes, No, DoNotTreeshake }
+
+pub struct Resolved {
+    id: str
+    external: External
+    side_effects: SideEffects
+    /// The package.json of its package, or empty.
+    package_json: str
+    /// Warnings as JSON: see `tools.problems`.
+    problems: str
+}
+
+/// Options to resolve with, and what was read from disk so far. It can be used from every thread
+/// at once, and has to be freed.
+@derive(Copy)
+pub struct Resolver { priv id: u64 }
+
+/// `options` is JSON with the names of rolldown's `viteResolvePlugin`: see
+/// `native/rust/src/resolve.rs`. `imports` answers for ids that start with `#`: see `tools.Hook`.
+pub fn Resolver.new(options: str, imports: Option<std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>> = .None, user: u64 = 0) -> Resolver needs { Native } fails { Failed } {
+    let id: u64 = 0
+    let reply = Native.resolver_new(options, imports, user, mut id)
+    defer Native.free(reply)
+    check(reply)?
+    Resolver { id }
+}
+
+/// To hand it to a hook as its `user`, and back.
+pub fn Resolver.number(r: Resolver) -> u64 { r.id }
+
+pub fn Resolver.of_number(id: u64) -> Resolver { Resolver { id } }
+
+pub fn Resolver.free(r: Resolver) needs { Native } { Native.resolver_free(r.id) }
+
+/// Forgets what was read from disk. To be called when a file was added or removed, or a
+/// package.json or tsconfig changed.
+pub fn Resolver.clear(r: Resolver) needs { Native } { Native.resolver_clear(r.id) }
+
+/// `None` when nothing was found. `importer` is the path of the file it is imported from, or
+/// empty.
+pub fn Resolver.resolve(r: Resolver, id: str, importer: str, ask: Ask = Ask {}) -> Option<Resolved> needs { Native } fails { Failed } {
+    let flags = asked_number(ask.kind) | (if ask.entry { 16 } else { 0 }) | (if ask.scan { 32 } else { 0 })
+    let reply = Native.resolve(r.id, id, importer, flags)
+    defer Native.free(reply)
+    if Native.status(reply) == NOT_FOUND { return .None }
+    check(reply)?
+    let facts = words_of(reply, FACTS)
+    .Some(Resolved {
+        id: text_of(reply, CODE)
+        external: if facts[0] == 0 { .No } else if facts[0] == 1 { .Yes } else if facts[0] == 2 { .Absolute } else { .Relative }
+        side_effects: if facts[1] == 0 { .NotSaid } else if facts[1] == 1 { .Yes } else if facts[1] == 2 { .No } else { .DoNotTreeshake }
+        package_json: text_of(reply, FILES)
+        problems: text_of(reply, DIAGNOSTICS)
+    })
+}
+
+/// The code of a module the resolver made up: a Node built-in in the browser, or an optional peer
+/// dependency that is not installed. `None` for any other id.
+pub fn Resolver.load(r: Resolver, id: str) -> Option<str> needs { Native } fails { Failed } {
+    let reply = Native.resolver_load(r.id, id)
+    defer Native.free(reply)
+    if Native.status(reply) == NOT_FOUND { return .None }
+    check(reply)?
+    .Some(text_of(reply, CODE))
+}

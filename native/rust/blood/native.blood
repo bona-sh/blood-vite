@@ -1,0 +1,36 @@
+/// The C ABI of `native/rust`, whose sources say what each number means. Use the functions in the
+/// files beside this one instead: they own and free what a call returns.
+namespace tools
+
+/// The ABI these bindings are written for.
+pub const ABI_VERSION: u32 = 1
+
+pub shareable extern service Native {
+    fn abi_version() -> u32 = "bv_abi_version"
+    fn test_panic() -> u64 = "bv_test_panic"
+
+    fn status(reply: u64) -> u32 = "bv_reply_status"
+    fn text_len(reply: u64, part: u32) -> u64 = "bv_reply_text_len"
+    fn text(reply: u64, part: u32, mut out: [u8]) -> u64 = "bv_reply_text"
+    fn words_len(reply: u64, part: u32) -> u64 = "bv_reply_words_len"
+    fn words(reply: u64, part: u32, mut out: [u32]) -> u64 = "bv_reply_words"
+    fn free(reply: u64) = "bv_reply_free"
+
+    fn transformer_new(options: [u8], mut id: u64) -> u64 = "bv_transformer_new"
+    fn transformer_clear(id: u64) = "bv_transformer_clear"
+    fn transformer_free(id: u64) = "bv_transformer_free"
+    fn module(id: u64, name: [u8], source: [u8], input_map: [u8], flags: u32) -> u64 = "bv_module"
+    fn modules(id: u64, data: [u8], spans: [u64], mut replies: [u64]) -> u64 = "bv_modules"
+    fn syntax_tree(name: [u8], source: [u8], lang: u32) -> u64 = "bv_syntax_tree"
+
+    fn resolver_new(options: [u8], imports: Option<std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>>, user: u64, mut id: u64) -> u64 = "bv_resolver_new"
+    fn resolve(resolver: u64, id: [u8], importer: [u8], flags: u32) -> u64 = "bv_resolve"
+    fn resolver_load(resolver: u64, id: [u8]) -> u64 = "bv_resolver_load"
+    fn resolver_clear(id: u64) = "bv_resolver_clear"
+    fn resolver_free(id: u64) = "bv_resolver_free"
+
+    fn bundle(options: [u8], hook: Option<std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>>, user: u64, write: u32) -> u64 = "bv_bundle"
+    fn answer(answer: u64, text: u32, value: [u8]) -> bool = "bv_answer"
+
+    fn css(name: [u8], source: [u8], options: [u8]) -> u64 = "bv_css"
+}

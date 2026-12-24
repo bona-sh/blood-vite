@@ -1,0 +1,10 @@
+Package {
+    name: "tools"
+    ffi: Ffi {
+        symbols: ["bv_*"]
+        macos: Link {
+            libs: ["bv_native"]
+            lib_dirs: ["lib/macos"]
+        }
+    }
+}

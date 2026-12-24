@@ -1,0 +1,96 @@
+/// Taking a reply apart. Nothing outside this folder sees one.
+namespace tools
+
+/// The parts of a reply: see `native/rust/src/reply.rs`.
+priv const CODE: u32 = 0
+priv const MAP: u32 = 1
+priv const DIAGNOSTICS: u32 = 2
+priv const FILES: u32 = 3
+priv const STRINGS: u32 = 4
+priv const JSON: u32 = 5
+
+priv const IMPORTS: u32 = 0
+priv const NAMES: u32 = 1
+priv const EXPORTS: u32 = 2
+priv const FACTS: u32 = 3
+
+priv const OK: u32 = 0
+priv const NOT_FOUND: u32 = 4
+
+@derive(Copy, Eq, Show)
+pub enum Why {
+    /// The tool refused the input: a syntax error, a missing file.
+    Refused
+    /// The call was wrong: bad options, a freed transformer. A mistake in Blood, not in the project.
+    BadCall
+    /// The tool itself broke. The message says where.
+    Panic
+}
+
+/// What a call failed with. `problems` is JSON, to be read with `tools.problems`.
+pub struct Failed {
+    why: Why
+    problems: str
+}
+
+@derive(std.Json, Show)
+pub struct Place {
+    file: Option<str>
+    line: u64
+    column: u64
+}
+
+/// An error or a warning, with the fields rolldown's npm package gives them.
+@derive(std.Json, Show)
+pub struct Problem {
+    severity: str
+    code: str
+    /// As Vite shows it: with the code frame, and with colors when stderr is a terminal.
+    message: str
+    id: Option<str>
+    plugin: Option<str>
+    exporter: Option<str>
+    loc: Option<Place>
+    pos: Option<u64>
+    frame: Option<str>
+}
+
+/// Reads the `problems` of a failure or a result. No text is no problems.
+pub fn problems(json: str) -> Vec<Problem> fails { std.json.Bad } {
+    if json.is_empty() { return [] }
+    std.json.decode<Vec<Problem>>(json)?
+}
+
+priv fn why_of(status: u32) -> Why {
+    if status == 1 { .Refused } else if status == 3 { .Panic } else { .BadCall }
+}
+
+priv fn bytes_of(reply: u64, part: u32) -> Vec<u8> needs { Native } {
+    let len = Native.text_len(reply, part)
+    if len == 0 { return [] }
+    let out = Vec.zeroed_u8(len)
+    let copied = Native.text(reply, part, mut out.view_of_mut())
+    assert copied == len
+    out
+}
+
+/// The texts are made by Rust, which only holds valid UTF-8 in them.
+priv fn text_of(reply: u64, part: u32) -> str needs { Native } {
+    Vec.into_str(bytes_of(reply, part)) catch { Malformed { .. } => { assert false; "" } }
+}
+
+priv fn words_of(reply: u64, part: u32) -> Vec<u32> needs { Native } {
+    let len = Native.words_len(reply, part)
+    if len == 0 { return [] }
+    let out: Vec<u32> = Vec.filled(len, 0)
+    let copied = Native.words(reply, part, mut out.view_of_mut())
+    assert copied == len
+    out
+}
+
+/// Fails unless the call worked. The reply is still to be freed.
+priv fn check(reply: u64) needs { Native } fails { Failed } {
+    let status = Native.status(reply)
+    if status == OK { return }
+    fail Failed { why: why_of(status), problems: text_of(reply, DIAGNOSTICS) }
+}

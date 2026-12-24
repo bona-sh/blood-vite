@@ -1,0 +1,127 @@
+/// Bundling with rolldown, and lightningcss.
+///
+/// A bundle asks Blood what Vite's plugins answer, through a hook: a `@c_fn` with the parameters
+/// `(user: u64, asked: u32, a: [u8], b: [u8], flags: u32, answer: u64) -> u32`. It is called from
+/// threads of rolldown, from several at once, so `user` can only lead to things that allow that,
+/// such as a `Resolver`. It returns `NO_ANSWER`, `ANSWERED` or `ANSWERED_ERROR`, and sets the
+/// texts of its answer with `Answer.set`. A trap in a hook ends the process.
+namespace tools
+
+/// `package.json` `imports`: `a` is the id, `b` the importer. Flags: 1 `require`, 2 scanning.
+pub const ASK_SUBPATH: u32 = 0
+/// `a` is the id, `b` the importer. Flags: `asked_of`, and 16 for an entry.
+pub const ASK_RESOLVE: u32 = 1
+/// `a` is the id.
+pub const ASK_LOAD: u32 = 2
+/// `a` is the id, `b` the code.
+pub const ASK_TRANSFORM: u32 = 3
+
+pub const NO_ANSWER: u32 = 0
+pub const ANSWERED: u32 = 1
+pub const ANSWERED_ERROR: u32 = 2
+
+/// The texts of an answer.
+@derive(Copy, Eq, Show)
+pub enum Slot {
+    /// The id or the code, or the message of an error.
+    Main
+    /// A source map as JSON, of a load or a transform.
+    Map
+    /// `js`, `ts`, `json`.. of a load or a transform.
+    ModuleType
+    /// The path of a package.json, of a resolve.
+    PackageJson
+    /// `external`, `absolute` or `relative`, of a resolve that leaves the import as it is.
+    External
+}
+
+@derive(Copy)
+pub struct Answer { priv id: u64 }
+
+/// From the last parameter of a hook. It is valid until the hook returns.
+pub fn Answer.of(id: u64) -> Answer { Answer { id } }
+
+pub fn Answer.set(a: Answer, slot: Slot, value: str) needs { Native } {
+    let number: u32 = match slot {
+        .Main => 0
+        .Map => 1
+        .ModuleType => 2
+        .PackageJson => 3
+        .External => 4
+    }
+    let set = Native.answer(a.id, number, value)
+    assert set
+}
+
+/// How a hook is asked to resolve, from its flags.
+pub fn asked_of(flags: u32) -> Asked {
+    let kind = flags & 15
+    if kind == 0 { .Import }
+    else if kind == 1 { .DynamicImport }
+    else if kind == 2 { .Require }
+    else if kind == 3 { .CssImport }
+    else if kind == 4 { .CssUrl }
+    else if kind == 5 { .NewUrl }
+    else { .HotAccept }
+}
+
+/// A file of a bundle: a `chunk` or an `asset`.
+@derive(std.Json, Show)
+pub struct BundleFile {
+    r#type: str
+    fileName: str
+    name: Option<str>
+    isEntry: Option<bool>
+    isDynamicEntry: Option<bool>
+    facadeModuleId: Option<str>
+    moduleIds: Option<Vec<str>>
+    exports: Option<Vec<str>>
+    imports: Option<Vec<str>>
+    dynamicImports: Option<Vec<str>>
+    names: Option<Vec<str>>
+    originalFileNames: Option<Vec<str>>
+    /// Only when the bundle was not written.
+    code: Option<str>
+    map: Option<str>
+    source: Option<str>
+}
+
+pub struct Bundle {
+    /// JSON, to be decoded as `Vec<BundleFile>`.
+    files: str
+    /// Warnings as JSON: see `tools.problems`.
+    problems: str
+}
+
+/// Returns when the bundle is done, which can take seconds. `options` is JSON with the names of
+/// rolldown's Rust API: see `native/rust/src/bundle.rs`. `write` writes the files to `dir`.
+pub fn bundle(options: str, write: bool, hook: Option<std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>> = .None, user: u64 = 0) -> Bundle needs { Native } fails { Failed } {
+    let reply = Native.bundle(options, hook, user, if write { 1 } else { 0 })
+    defer Native.free(reply)
+    check(reply)?
+    Bundle { files: text_of(reply, JSON), problems: text_of(reply, DIAGNOSTICS) }
+}
+
+pub struct Css {
+    code: str
+    /// JSON, or empty.
+    map: str
+    /// JSON with the `exports` of a CSS module and the `dependencies`, or empty.
+    found: str
+    /// Warnings as JSON: see `tools.problems`.
+    problems: str
+}
+
+/// lightningcss, for a project with `css.transformer: 'lightningcss'`. `options` is JSON with the
+/// names of its npm package: see `native/rust/src/css.rs`.
+pub fn lightningcss(name: str, source: str, options: str) -> Css needs { Native } fails { Failed } {
+    let reply = Native.css(name, source, options)
+    defer Native.free(reply)
+    check(reply)?
+    Css {
+        code: text_of(reply, CODE)
+        map: text_of(reply, MAP)
+        found: text_of(reply, JSON)
+        problems: text_of(reply, DIAGNOSTICS)
+    }
+}

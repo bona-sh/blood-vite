@@ -23,7 +23,7 @@ oxc = { version = "=0.163.0", features = ["ast_visit", "transformer", "semantic"
 oxc_resolver = { version = "=11.25.0", features = ["yarn_pnp"] }
 oxc_sourcemap = "=11.0.0"
 # The crate that npm's lightningcss 1.33.0 is published from.
-lightningcss = { version = "=1.0.0-alpha.72", features = ["browserslist"] }
+lightningcss = "=1.0.0-alpha.72"
 parcel_sourcemap = "2.1.1"
 anyhow = "1"
 arcstr = "1"
@@ -43,3 +43,10 @@ codegen-units = 1
 lto = "fat"
 opt-level = 3
 strip = "debuginfo"
+
+# For working on this code: builds in seconds after the first time, and is somewhat slower.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

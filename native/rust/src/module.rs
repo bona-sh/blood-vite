@@ -9,16 +9,14 @@ use arcstr::ArcStr;
 use oxc::{
   allocator::Allocator,
   ast::ast::{
-    Expression, ImportDeclarationSpecifier, ImportExpression, ImportMeta, ImportPhase,
+    ExportDefaultDeclarationKind, Expression, ImportDeclarationSpecifier, ImportExpression, ImportMeta, ImportPhase,
     Program, Statement, StaticMemberExpression,
   },
   ast_visit::{Visit, walk},
   parser::{ParseOptions, Parser, ParserReturn},
-  span::{GetSpan, SourceType},
+  span::{GetSpan, SourceType, Span},
   str::JSStr,
-  syntax::module_record::{
-    ExportExportName, ExportImportName, ExportLocalName, ImportEntry, ModuleRecord,
-  },
+  syntax::module_record::{ExportExportName, ImportImportName, ModuleRecord},
 };
 use rolldown_error::{BuildDiagnostic, EventKind, Severity};
 
@@ -58,7 +56,8 @@ const NAME: usize = 6;
 /// An export, 12 numbers: kind (1 of this module, 2 of another, 3 `export *`), offset and length
 /// in STRINGS of its name, its position, offset and length in STRINGS of the local name (or of
 /// the name in the other module), its position, where the statement starts, its import (an index),
-/// and 1 when it is a type.
+/// and 1 when it is a type. `export *` has no name, and the position of its star.
+#[expect(dead_code, reason = "says what `Records::export` writes")]
 const EXPORT: usize = 12;
 
 /// A name in STRINGS.
@@ -68,7 +67,7 @@ type Str = [u32; 2];
 struct Records {
   imports: Vec<[u32; IMPORT]>,
   names: Vec<u32>,
-  exports: Vec<[u32; EXPORT]>,
+  exports: Vec<u32>,
   strings: Vec<u8>,
 }
 
@@ -176,76 +175,130 @@ impl Records {
     ]);
   }
 
-  fn exports(&mut self, record: &ModuleRecord) {
-    let entries = (record.local_export_entries.iter())
-      .chain(&record.indirect_export_entries)
-      .chain(&record.star_export_entries);
-    for entry in entries {
-      let name = match &entry.export_name {
-        ExportExportName::Name(name) => Some((name.name.as_str(), name.span)),
-        ExportExportName::Default(span) => Some(("default", *span)),
-        ExportExportName::Null => None,
-      };
-      let from = entry.module_request.as_ref();
-      let kind = match (&entry.import_name, from) {
-        (ExportImportName::AllButDefault, _) => 3,
-        (_, Some(_)) => 2,
-        (_, None) => 1,
-      };
-      let local = match (&entry.import_name, &entry.local_name) {
-        (ExportImportName::Name(n), _)
-        | (_, ExportLocalName::Name(n) | ExportLocalName::Default(n)) => {
-          Some((n.name.as_str(), n.span))
+  /// Exports, in the order of the source.
+  fn exports(&mut self, program: &Program, record: &ModuleRecord) {
+    let source = program.source_text;
+    for statement in &program.body {
+      match statement {
+        // `export const { a, b: [c] } = x`: oxc has listed the names.
+        Statement::ExportDeclaration(export) => {
+          let start = export.span.start;
+          let entries = &record.local_export_entries;
+          let first = entries.partition_point(|e| e.statement_span.start < start);
+          for entry in entries[first..].iter().take_while(|e| e.statement_span.start == start) {
+            if let ExportExportName::Name(name) = &entry.export_name {
+              let name = self.placed(&name.name, name.span);
+              self.export(1, name, Some(name), start, NONE, entry.is_type);
+            }
+          }
         }
-        _ => None,
-      };
-      let mut import = NONE;
-      if let Some(from) = from {
-        let start = from.span.start + 1;
-        import = self.imports.iter().position(|i| i[2] == start && i[0] != 2).map_or(NONE, len32);
+        Statement::ExportDefaultDeclaration(export) => {
+          let start = after_trivia(source, export.span.start + len32("export".len()));
+          let span = Span::new(start, start + len32("default".len()));
+          let name = self.placed("default", span);
+          let id = match &export.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(f) => f.id.as_ref(),
+            ExportDefaultDeclarationKind::ClassDeclaration(c) => c.id.as_ref(),
+            _ => None,
+          };
+          let local = id.map(|id| self.placed(&id.name, id.span));
+          self.export(1, name, local, export.span.start, NONE, false);
+        }
+        // `export { a, b as c }`: of this module, or of the one that `a` was imported from.
+        Statement::ExportNamedDeclaration(export) => {
+          for s in &export.specifiers {
+            let local = s.local.name();
+            let is_type = export.export_kind.is_type() || s.export_kind.is_type();
+            let name = self.placed(&s.exported.name(), s.exported.span());
+            let entry = record.import_entries.iter().find(|e| e.local_name.name == local);
+            let (kind, there, from) = match entry {
+              None => (1, Some(self.placed(&local, s.local.span())), NONE),
+              Some(entry) => {
+                let there = match &entry.import_name {
+                  ImportImportName::Name(n) => Some(self.placed(&n.name, n.span)),
+                  ImportImportName::Default(_) => {
+                    let [at, len] = self.string("default");
+                    Some([at, len, NONE, NONE])
+                  }
+                  _ => None,
+                };
+                (2, there, self.import_of(entry.module_request.span))
+              }
+            };
+            self.export(kind, name, there, export.span.start, from, is_type);
+          }
+        }
+        Statement::ExportFromDeclaration(export) => {
+          let from = self.import_of(export.source.span);
+          for s in &export.specifiers {
+            let is_type = export.export_kind.is_type() || s.export_kind.is_type();
+            let name = self.placed(&s.exported.name(), s.exported.span());
+            let there = self.placed(&s.local.name(), s.local.span());
+            self.export(2, name, Some(there), export.span.start, from, is_type);
+          }
+        }
+        Statement::ExportAllDeclaration(export) => {
+          let from = self.import_of(export.source.span);
+          let is_type = export.export_kind.is_type();
+          let (kind, name) = if let Some(name) = &export.exported {
+            (2, self.placed(&name.name(), name.span()))
+          } else {
+            let mut star = after_trivia(source, export.span.start + len32("export".len()));
+            if is_type {
+              star = after_trivia(source, star + len32("type".len()));
+            }
+            (3, [NONE, 0, star, star + 1])
+          };
+          self.export(kind, name, None, export.span.start, from, is_type);
+        }
+        _ => {}
       }
-      let string = |records: &mut Self, name: Option<(&str, oxc::span::Span)>| {
-        name.map_or([NONE, 0, NONE, NONE], |(name, span)| {
-          let [at, len] = records.string(name);
-          [at, len, span.start, span.end]
-        })
-      };
-      let name = string(self, name);
-      let local = string(self, local);
-      self.exports.push([
-        kind,
-        name[0],
-        name[1],
-        if name[0] == NONE { entry.span.start } else { name[2] },
-        if name[0] == NONE { entry.span.end } else { name[3] },
-        local[0],
-        local[1],
-        local[2],
-        local[3],
-        entry.statement_span.start,
-        import,
-        u32::from(entry.is_type),
-      ]);
     }
-    self.exports.sort_by_key(|e| (e[9], e[3]));
   }
 
-  /// `export { x }` of an `import { x } from`: another module's export, as es-module-lexer has it.
-  fn exports_of_imports(&mut self, entries: &[ImportEntry]) {
-    for i in 0..self.exports.len() {
-      let export = self.exports[i];
-      if export[0] != 1 || export[5] == NONE {
-        continue;
-      }
-      let local = &self.strings[export[5] as usize..][..export[6] as usize];
-      let Some(entry) = entries.iter().find(|e| e.local_name.name.as_bytes() == local) else {
-        continue;
-      };
-      let start = entry.module_request.span.start + 1;
-      let import = self.imports.iter().position(|i| i[2] == start && i[0] != 2);
-      self.exports[i][0] = 2;
-      self.exports[i][10] = import.map_or(NONE, len32);
-    }
+  /// A name and its position.
+  fn placed(&mut self, name: &str, span: Span) -> [u32; 4] {
+    let [at, len] = self.string(name);
+    [at, len, span.start, span.end]
+  }
+
+  fn export(
+    &mut self,
+    kind: u32,
+    name: [u32; 4],
+    local: Option<[u32; 4]>,
+    statement: u32,
+    from: u32,
+    is_type: bool,
+  ) {
+    let [at, len, start, end] = name;
+    let [local_at, local_len, local_start, local_end] = local.unwrap_or([NONE, 0, NONE, NONE]);
+    self.exports.extend([
+      kind, at, len, start, end, local_at, local_len, local_start, local_end, statement, from,
+      u32::from(is_type),
+    ]);
+  }
+
+  /// The index of the static import with this specifier.
+  fn import_of(&self, specifier: Span) -> u32 {
+    let start = specifier.start + 1;
+    self.imports.iter().position(|i| i[2] == start && i[0] != 2 && i[0] != 3).map_or(NONE, len32)
+  }
+}
+
+/// The first byte from `at` on that is not white space or a comment.
+fn after_trivia(source: &str, at: u32) -> u32 {
+  let mut rest = &source[at as usize..];
+  loop {
+    rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let end = if rest.starts_with("//") {
+      rest.find(['\n', '\r', '\u{2028}', '\u{2029}'])
+    } else if rest.starts_with("/*") {
+      rest.find("*/").map(|end| end + 2)
+    } else {
+      return len32(source.len() - rest.len());
+    };
+    rest = &rest[end.unwrap_or(rest.len())..];
   }
 }
 
@@ -353,14 +406,13 @@ pub fn read(name: &str, source: &str, source_type: SourceType, cwd: &Path) -> Re
     records.visit_program(&parsed.program);
     records.imports.sort_by_key(|i| i[4]);
   }
-  records.exports(record);
-  records.exports_of_imports(&record.import_entries);
+  records.exports(&parsed.program, record);
 
   let mut reply = Reply::new(Status::Ok);
   reply.words[words::FACTS] = vec![u32::from(record.has_module_syntax)];
   reply.words[words::IMPORTS] = records.imports.into_iter().flatten().collect();
   reply.words[words::NAMES] = records.names;
-  reply.words[words::EXPORTS] = records.exports.into_iter().flatten().collect();
+  reply.words[words::EXPORTS] = records.exports;
   reply.texts[part::STRINGS] = records.strings;
   reply.texts[part::DIAGNOSTICS] = problems(name, source, &mut parsed, cwd);
   reply

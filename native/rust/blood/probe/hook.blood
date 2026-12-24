@@ -1,0 +1,71 @@
+/// The part of Vite's `rolldownDepPlugin` that a React project needs, as a hook: what the
+/// optimizer of the dev server will do.
+namespace probe
+
+/// Gives the address of the hook.
+priv shareable extern service Hooks {
+    @c_symbol("probe_deps_hook")
+    fn deps_hook() -> std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>
+}
+
+/// The two resolvers of the hook in one number: the first for `import`, the second for `require`.
+priv const SECOND: u64 = 4294967296
+
+priv fn str_of(bytes: [u8]) -> str {
+    std.text.from_utf8_slice(bytes) catch { Malformed { .. } => { assert false; "" } }
+}
+
+fn answer_resolved(found: tools.Resolved, a: tools.Answer, id: str) needs { tools.Native } {
+    if found.id == "__vite-browser-external" {
+        a.set(.Main, found.id)
+    } else if found.id.starts_with("__vite-browser-external") {
+        a.set(.Main, "browser-external:$id")
+    } else if found.id.starts_with("__vite-optional-peer-dep") {
+        a.set(.Main, "optional-peer-dep:${found.id}")
+    } else {
+        // Vite gives rolldown only the path, so rolldown looks for the package.json itself.
+        a.set(.Main, found.id)
+    }
+}
+
+@c_fn("probe_deps_hook")
+pub fn deps_hook(user: u64, asked: u32, a: [u8], b: [u8], flags: u32, answer: u64) -> u32 needs { tools.Native } {
+    let to = tools.Answer.of(answer)
+    let id = str_of(a)
+    if asked == tools.ASK_RESOLVE {
+        // Vite's filter for this hook: /^[#\w@][^:]/
+        let first = if id.len() < 2 { ' ' } else { id.byte(0) }
+        let bare = first == '#' || first == '@' || first == '_' || (first >= '0' && first <= '9')
+            || (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')
+        if !bare || id.byte(1) == ':' { return tools.NO_ANSWER }
+        // An entry is given as its path, so it does not get here.
+        let how = tools.asked_of(flags)
+        let resolver = tools.Resolver.of_number(if how == tools.Asked.Require { user / SECOND } else { user % SECOND })
+        let found = resolver.resolve(id, str_of(b), tools.Ask { kind: how, scan: true }) catch {
+            tools.Failed { problems, .. } => {
+                to.set(.Main, problems)
+                return tools.ANSWERED_ERROR
+            }
+        }
+        let .Some(found) = found else { return tools.NO_ANSWER }
+        answer_resolved(found, to, id)
+        return tools.ANSWERED
+    }
+    if asked == tools.ASK_LOAD && id == "__vite-browser-external" {
+        to.set(.Main, "module.exports = {}")
+        return tools.ANSWERED
+    }
+    tools.NO_ANSWER
+}
+
+/// `resolvers` is the options for `import`, a line break, and those for `require`.
+fn bundle_deps(options: str, resolvers: str) -> tools.Bundle needs { tools.Native, Hooks } fails { tools.Failed } {
+    let both = resolvers.lines()
+    if both.len() != 2 { return tools.bundle(options, false)? }
+    let import = tools.Resolver.new(both[0])?
+    defer import.free()
+    let require = tools.Resolver.new(both[1])?
+    defer require.free()
+    let hook = Hooks.deps_hook()
+    tools.bundle(options, false, .Some(hook), import.number() + require.number() * SECOND)?
+}

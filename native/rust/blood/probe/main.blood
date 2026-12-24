@@ -1,0 +1,218 @@
+/// Runs the jobs of a JSON file through `tools` and writes what they gave as JSON, for
+/// `native/rust/test/compare.mjs` to compare with what Vite's own tools give in Node.
+namespace probe
+
+@derive(std.Json)
+pub struct Job {
+    /// transform, read, tree, resolve, load, css, bundle
+    op: str
+    /// For the transformer, resolver, bundle or stylesheet. Jobs with the same text share one.
+    options: str
+    name: str
+    source: str
+    lang: u32
+    refresh: bool
+    map: str
+}
+
+@derive(std.Json)
+pub struct ImportOut {
+    kind: str
+    phase: str
+    start: u32
+    end: u32
+    statementStart: u32
+    statementEnd: u32
+    attributesStart: u32
+    specifier: Option<str>
+    typeOnly: bool
+    glob: bool
+    reexport: bool
+    names: Vec<Vec<str>>
+    propertyStart: u32
+    propertyEnd: u32
+}
+
+@derive(std.Json)
+pub struct ExportOut {
+    kind: str
+    name: Option<str>
+    start: u32
+    end: u32
+    local: Option<str>
+    localStart: u32
+    localEnd: u32
+    statementStart: u32
+    from: u32
+    typeOnly: bool
+}
+
+@derive(std.Json)
+pub struct Out {
+    status: str
+    code: str
+    map: str
+    problems: str
+    json: str
+    files: Vec<str>
+    facts: Vec<str>
+    isModule: bool
+    imports: Vec<ImportOut>
+    exports: Vec<ExportOut>
+}
+
+/// `Static` of `ImportKind.Static`.
+fn bare(shown: str) -> str {
+    let at = shown.find(".") catch { NotFound { .. } => return shown.clone() }
+    shown[at + 1..shown.len()].clone()
+}
+
+fn nothing(status: str) -> Out {
+    Out { status: status.clone(), code: "", map: "", problems: "", json: "", files: [], facts: [], isModule: false, imports: [], exports: [] }
+}
+
+fn text(r: tools.Records, t: tools.Text) -> Option<str> {
+    if t.is_there() { .Some(r.text(t).to_owned()) } else { .None }
+}
+
+fn imports_of(r: tools.Records) -> Vec<ImportOut> {
+    let out: Vec<ImportOut> = []
+    for i in 0..r.imports_len() {
+        let m = r.import_at(i)
+        let names: Vec<Vec<str>> = []
+        for n in 0..m.names_len {
+            let name = r.name(m, n)
+            names.push([bare(std.text.show(name.kind)), text(r, name.there) ?? "", text(r, name.here) ?? "", std.text.show(name.type_only)])
+        }
+        out.push(ImportOut {
+            kind: bare(std.text.show(m.kind)), phase: bare(std.text.show(m.phase))
+            start: m.start, end: m.end
+            statementStart: m.statement_start, statementEnd: m.statement_end
+            attributesStart: m.attributes_start, specifier: text(r, m.specifier)
+            typeOnly: m.type_only, glob: m.glob, reexport: m.reexport, names
+            propertyStart: m.property_start, propertyEnd: m.property_end
+        })
+    }
+    out
+}
+
+fn exports_of(r: tools.Records) -> Vec<ExportOut> {
+    let out: Vec<ExportOut> = []
+    for i in 0..r.exports_len() {
+        let e = r.export_at(i)
+        out.push(ExportOut {
+            kind: bare(std.text.show(e.kind)), name: text(r, e.name), start: e.start, end: e.end
+            local: text(r, e.local), localStart: e.local_start, localEnd: e.local_end
+            statementStart: e.statement_start, from: e.from, typeOnly: e.type_only
+        })
+    }
+    out
+}
+
+fn failed(why: tools.Why, problems: str) -> Out {
+    let out = nothing(bare(std.text.show(why)))
+    out.problems = problems.clone()
+    out
+}
+
+fn lang(n: u32) -> tools.Lang {
+    if n == 1 { .Js } else if n == 2 { .Jsx } else if n == 3 { .Ts } else if n == 4 { .Tsx } else { .ByName }
+}
+
+fn module_job(job: Job, t: tools.Transformer) -> Out needs { tools.Native } {
+    let how = tools.How { transform: job.op == "transform", refresh: job.refresh, lang: lang(job.lang) }
+    let m = t.module(job.name, job.source, how, job.map) catch {
+        tools.Failed { why, problems } => { return failed(why, problems) }
+    }
+    let out = nothing("ok")
+    out.code = m.code.clone()
+    out.map = m.map.clone()
+    out.problems = m.problems.clone()
+    out.files = m.tsconfig_files.clone()
+    out.isModule = m.records.is_module
+    out.imports = imports_of(m.records)
+    out.exports = exports_of(m.records)
+    out
+}
+
+fn resolve_job(job: Job, r: tools.Resolver) -> Out needs { tools.Native } fails { tools.Failed } {
+    if job.op == "load" {
+        let .Some(code) = r.load(job.name)? else { return nothing("none") }
+        let out = nothing("ok")
+        out.code = code.clone()
+        return out
+    }
+    let .Some(found) = r.resolve(job.name, job.source, tools.Ask { kind: tools.asked_of(job.lang & 15), entry: (job.lang & 16) != 0, scan: (job.lang & 32) != 0 })? else { return nothing("none") }
+    let out = nothing("ok")
+    out.code = found.id.clone()
+    out.files = [found.package_json.clone()]
+    out.problems = found.problems.clone()
+    out.facts = [bare(std.text.show(found.external)), bare(std.text.show(found.side_effects))]
+    out
+}
+
+fn other_job(job: Job) -> Out needs { tools.Native, Hooks } fails { tools.Failed } {
+    let out = nothing("ok")
+    if job.op == "tree" {
+        out.json = tools.syntax_tree(job.name, job.source, lang(job.lang))?
+    } else if job.op == "css" {
+        let css = tools.lightningcss(job.name, job.source, job.options)?
+        out.code = css.code.clone()
+        out.map = css.map.clone()
+        out.json = css.found.clone()
+        out.problems = css.problems.clone()
+    } else if job.op == "bundle" {
+        // The name is JSON for the resolvers the hook asks: see hook.blood.
+        let b = bundle_deps(job.options, job.name)?
+        out.json = b.files.clone()
+        out.problems = b.problems.clone()
+    } else {
+        out.status = "unknown job"
+    }
+    out
+}
+
+fn run(from: str, to: str) needs { tools.Native, Hooks, std.sys.Fs } fails { std.sys.IoError, Malformed, std.json.Bad, tools.Failed } {
+    let jobs = std.json.decode<Vec<Job>>(std.sys.Fs.read_text(from)?)?
+    let transformers: Map<str, tools.Transformer> = Map.new()
+    let resolvers: Map<str, tools.Resolver> = Map.new()
+    let out: Vec<Out> = []
+    for job in jobs {
+        if job.op == "transform" || job.op == "read" {
+            if !transformers.contains(job.options) {
+                transformers.insert(job.options.clone(), tools.Transformer.new(job.options)?)
+            }
+            let .Some(t) = transformers.lookup(job.options) else { continue }
+            out.push(module_job(job, t))
+        } else if job.op == "resolve" || job.op == "load" {
+            if !resolvers.contains(job.options) {
+                resolvers.insert(job.options.clone(), tools.Resolver.new(job.options)?)
+            }
+            let .Some(r) = resolvers.lookup(job.options) else { continue }
+            out.push(resolve_job(job, r) catch { tools.Failed { why, problems } => failed(why, problems) })
+        } else {
+            out.push(other_job(job) catch { tools.Failed { why, problems } => failed(why, problems) })
+        }
+    }
+    std.sys.write_text(to, std.json.encode(out))?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: probe jobs.json results.json")
+        return 2
+    }
+    let said = try {
+        provide { tools.Native, Hooks } { run(args[0], args[1])? }
+        ""
+    } catch {
+        std.sys.IoError { .. } => "cannot read or write the files"
+        Malformed { .. } => "not UTF-8"
+        std.json.Bad { .. } => "bad JSON"
+        tools.Failed { problems, .. } => problems.clone()
+    }
+    if said.is_empty() { return 0 }
+    std.sys.Stdio.eprintln(said)
+    1
+}
