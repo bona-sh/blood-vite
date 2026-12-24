@@ -9,8 +9,8 @@
 //                                       yet, or for just the ones named
 //   node scripts/engine.mjs discard     throw your edits in it away
 //
-// Files that Vite does not have are kept as plain files in engine/src, which mirrors
-// packages/vite/src. Everything else becomes part of the patch that already changes that file.
+// New files in packages/vite/src are kept as plain files in engine/src, which mirrors it.
+// Everything else, new files elsewhere too, becomes part of the patch that changes that file.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -26,7 +26,7 @@ const patchDir = path.join(engineDir, "patches");
 const ownDir = path.join(engineDir, "src");
 const stateFile = path.join(repoRoot, ".engine/state.json");
 
-const IDENTITY = ["-c", "user.name=blood-vite", "-c", "user.email=blood-vite@localhost", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false"];
+const IDENTITY = ["-c", "user.name=blood-vite", "-c", "user.email=blood-vite@localhost", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "-c", "core.quotePath=false"];
 const git = (args, env = {}) => execFileSync("git", [...IDENTITY, ...args], { cwd: workDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28, env: { ...process.env, ...env } });
 
 const walk = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(dir, path.join(e.parentPath, e.name))).sort() : []);
@@ -43,20 +43,23 @@ export function cloneDir(from, to) {
   execFileSync("cp", [process.platform === "darwin" ? "-Rc" : "-a", ...(process.platform === "linux" ? ["--reflink=auto"] : []), from, to], { stdio: "inherit" });
 }
 
+const lines = (text) => text.split("\n").filter(Boolean);
+const untracked = (...where) => lines(git(["ls-files", "--others", "--exclude-standard", "--", ...where]));
+
 // Our own files in the working copy: those engine/src has, and new ones that are untracked there.
 function ownInWork() {
-  const untracked = git(["ls-files", "--others", "--exclude-standard", "--", "packages/vite/src"]).split("\n").filter(Boolean);
-  return untracked.map((f) => path.relative("packages/vite/src", f)).sort();
+  return untracked("packages/vite/src").map((f) => path.relative("packages/vite/src", f)).sort();
 }
 
-function changedTracked() {
-  return git(["diff", "--name-only", "HEAD"]).split("\n").filter(Boolean);
+// What a patch has to hold. packages/vite/blood is made by writeVersion and build.mjs.
+function changedElsewhere() {
+  return [...lines(git(["diff", "--name-only", "HEAD"])), ...untracked(":!packages/vite/src", ":!packages/vite/blood")];
 }
 
 function edits(state) {
   const own = ownInWork();
   return [
-    ...changedTracked(),
+    ...changedElsewhere(),
     ...(git(["rev-parse", "HEAD"]).trim() === state.head ? [] : ["(new commits)"]),
     ...[...new Set([...own, ...Object.keys(state.own)])].filter((f) => state.own[f] !== hash(path.join(workVite, "src", f))).map((f) => `packages/vite/src/${f}`),
   ];
@@ -67,7 +70,7 @@ const recordState = () => fs.writeFileSync(stateFile, JSON.stringify({ upstream:
 function apply() {
   if (fs.existsSync(path.join(workDir, ".git/rebase-apply"))) git(["am", "--abort"]); // a run that was killed
   git(["reset", "--quiet", "--hard", VITE_COMMIT]);
-  git(["clean", "-fdq", "--", "packages/vite"]);
+  git(["clean", "-fdq"]);
   for (const name of patches()) {
     try {
       git(["am", "--quiet", "--committer-date-is-author-date", "--keep-non-patch", path.join(patchDir, name)]);
@@ -97,6 +100,9 @@ function writeVersion() {
 /** Makes the working copy match engine/. Answers the files edited in it, which are then kept. */
 export function prepare() {
   const state = readState();
+  const edited = state && fs.existsSync(path.join(workDir, ".git")) ? edits(state) : [];
+  const conflict = () => new Error(`Both engine/ and the working copy changed. Edited in ${workDir}:\n  ${edited.join("\n  ")}\nCopy your edits elsewhere and run: node scripts/engine.mjs discard`);
+  if (state && state.upstream !== VITE_COMMIT && edited.length) throw conflict();
   if (!state || state.upstream !== VITE_COMMIT || !fs.existsSync(path.join(workDir, ".git"))) {
     fs.rmSync(stateFile, { force: true });
     cloneDir(fetchUpstream(), workDir);
@@ -105,11 +111,8 @@ export function prepare() {
     writeVersion();
     return [];
   }
-  const edited = edits(state);
   const current = same(state.patches, hashes(patchDir, patches())) && same(state.own, hashes(ownDir, walk(ownDir)));
-  if (edited.length && !current) {
-    throw new Error(`Both engine/ and the working copy changed. Edited in ${workDir}:\n  ${edited.join("\n  ")}\nCopy your edits elsewhere and run: node scripts/engine.mjs discard`);
-  }
+  if (edited.length && !current) throw conflict();
   if (!current) apply();
   writeVersion();
   return edited;
@@ -122,13 +125,14 @@ function save(message, only) {
     throw new Error("engine/ changed since the working copy was made, saving would undo that");
   }
   const fresh = [];
-  for (const file of changedTracked()) {
+  for (const file of changedElsewhere()) {
     const owner = git(["log", "-1", "--format=%H", `${VITE_COMMIT}..HEAD`, "--", file]).trim();
     if (owner) git(["commit", "--quiet", "--no-verify", `--fixup=${owner}`, "--", file]);
     else fresh.push(file);
   }
   const wanted = only.length ? fresh.filter((f) => only.some((o) => f.endsWith(o))) : fresh;
   if (message && !wanted.length) throw new Error("There is no change that needs a new patch");
+  if (message) git(["add", "--", ...wanted]); // for the new ones
   if (message) git(["commit", "--quiet", "--no-verify", "-m", message, "--", ...wanted]);
   else if (fresh.length) {
     throw new Error(`No patch touches these files yet:\n  ${fresh.join("\n  ")}\nName the new patch: node scripts/engine.mjs save "Port ... to Blood"`);

@@ -69,6 +69,7 @@ export async function buildWasm(pkg, out) {
     execFileSync(cmd, args, { cwd: repoRoot, stdio: "inherit", env });
   };
   try {
+    if (!fs.existsSync(path.join(repoRoot, ".blood/pkgs"))) run("blood", ["pkg", "fetch"]); // what package.lock lists
     const raw = path.join(tmp, "raw.wasm");
     run("blood", ["--db", path.join(tmp, "store"), "build", pkg, "--release", "--opt", "3", "--lto", "thin", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", raw]);
     fs.mkdirSync(path.dirname(out), { recursive: true });
