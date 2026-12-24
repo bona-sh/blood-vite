@@ -6,6 +6,11 @@
 //   node test/templates/run.mjs --update         record newly passing checks
 //   node test/templates/run.mjs --control        only run real Vite, to test this harness
 //   node test/templates/run.mjs react-ts lit-ts  only these templates
+//   node test/templates/run.mjs --native FILE    the native server FILE instead of the package, with
+//                                                the templates that it is meant to serve without Node
+//
+// With --native there is no baseline: every check has to pass, and a dev server that is, starts or
+// becomes anything but that one program fails the run.
 //
 // Every check runs against real Vite first and counts only when Vite passes it. Vite is
 // expected to pass all of them, so a control failure is a harness fault and exits 2, and so
@@ -20,6 +25,13 @@ import { cacheDir, launchBrowser, prepare, VITE_VERSION } from "./projects.mjs";
 
 const baselineFile = path.join(path.dirname(fileURLToPath(import.meta.url)), "baseline.json");
 const args = process.argv.slice(2);
+const nativeAt = args.indexOf("--native");
+const native = nativeAt < 0 ? null : path.resolve(args.splice(nativeAt, 2)[1] ?? "");
+if (native && !fs.statSync(native, { throwIfNoEntry: false })?.isFile()) {
+  console.error("--native needs the path of the program");
+  process.exit(2);
+}
+const ours = native ? "native" : "blood";
 const flags = new Set(args.filter((a) => a.startsWith("--")));
 const names = args.filter((a) => !a.startsWith("--"));
 const unknown = [...[...flags].filter((f) => !["--update", "--control"].includes(f)), ...names.filter((n) => !TEMPLATES[n])];
@@ -27,7 +39,7 @@ if (unknown.length) {
   console.error(`unknown: ${unknown.join(" ")}\ntemplates: ${Object.keys(TEMPLATES).join(" ")}\nflags: --update --control`);
   process.exit(2);
 }
-const templates = names.length ? names : Object.keys(TEMPLATES);
+const templates = names.length ? names : native ? ["vanilla-ts", "react-ts"] : Object.keys(TEMPLATES);
 const controlOnly = flags.has("--control");
 
 // The cached projects are edited while the suite runs, so only one run per cache at a time.
@@ -60,15 +72,28 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process
 
 const seconds = (since) => `${((Date.now() - since) / 1000).toFixed(0)} s`;
 let started = Date.now();
-const tarball = controlOnly ? null : pack();
+const tarball = controlOnly || native ? null : pack();
 const browser = await launchBrowser();
-const projects = Object.fromEntries(await Promise.all(templates.map(async (t) => [t, await prepare(t, tarball)])));
+const projects = Object.fromEntries(await Promise.all(templates.map(async (t) => [t, await prepare(t, tarball, native)])));
 console.log(`projects ready in ${seconds(started)}`);
 
 const logs = path.join(cacheDir, "logs");
 fs.mkdirSync(logs, { recursive: true });
 const suspect = [];
 const run = async (template, target) => {
+  if (target === "native") {
+    const processes = new Set();
+    const engineLog = path.join(logs, `${template}-native.engine`);
+    fs.rmSync(engineLog, { force: true });
+    const results = await runChecks({ template, target, project: projects[template].native, engineLog, processes, browser, logFile: path.join(logs, `${template}-native.log`) });
+    const events = fs.existsSync(engineLog) ? fs.readFileSync(engineLog, "utf8").split("\n").filter(Boolean).map(JSON.parse) : [];
+    const others = [...processes].filter((file) => file !== native);
+    if (!processes.has(native)) suspect.push(`${template}: the native server was never seen running`);
+    if (others.length) suspect.push(`${template}: the dev server was more than the native program: ${others.join(", ")}`);
+    if (!events.length || events.some((e) => e.event !== "listen" || e.engine !== "native")) suspect.push(`${template}: the engines were ${JSON.stringify(events)}`);
+    console.log(`${template}: the dev server consisted of ${[...processes].join(", ")}`);
+    return results;
+  }
   const evidence = bloodEvidence(path.join(logs, `${template}-${target}.blood`));
   const results = await runChecks({ template, target, project: projects[template][target], evidence: evidence.file, browser, logFile: path.join(logs, `${template}-${target}.log`) });
   const usedBlood = [...evidence.read().values()].flat().includes("scan");
@@ -80,7 +105,7 @@ const results = Object.fromEntries(
   await Promise.all(
     templates.map(async (t) => {
       const vite = await run(t, "vite");
-      return [t, { vite, blood: controlOnly ? vite : await run(t, "blood") }];
+      return [t, { vite, blood: controlOnly ? vite : await run(t, ours) }];
     }),
   ),
 );
@@ -103,7 +128,7 @@ for (const [template, { vite, blood }] of Object.entries(results)) {
   console.log(`${String(ok).padStart(3)}/${String(checkNames(template).length).padEnd(4)} ${template}`);
   for (const [reason, failed] of Object.entries(why)) console.log(`         ${failed.join(", ")}:\n           ${reason.slice(0, 240)}`);
 }
-console.log(`\n${passed.size} of ${total} checks pass on ${controlOnly ? `Vite ${VITE_VERSION}` : "blood-vite"} (ran in ${seconds(started)}). Server logs: ${logs}`);
+console.log(`\n${passed.size} of ${total} checks pass on ${controlOnly ? `Vite ${VITE_VERSION}` : native ? "the native server" : "blood-vite"} (ran in ${seconds(started)}). Server logs: ${logs}`);
 
 if (broken.length) {
   console.log(`\nReal Vite failed ${broken.length} checks, so this run proves nothing about them:\n  ${broken.join("\n  ")}`);
@@ -114,6 +139,7 @@ if (suspect.length) {
   process.exit(2);
 }
 if (controlOnly) process.exit(0);
+if (native) process.exit(passed.size === total ? 0 : 1);
 
 const baseline = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, "utf8")) : [];
 const inScope = (id) => templates.includes(id.split(" > ")[0]);

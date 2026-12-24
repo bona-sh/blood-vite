@@ -1,5 +1,5 @@
 // The checks. The same code runs against real Vite (the control) and blood-vite.
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -11,8 +11,9 @@ const TIMEOUT = 5000;
 const START_TIMEOUT = 20000;
 const NOT_RUN = "did not run, no server";
 const BUILD = "vite build works";
-// How each target introduces itself when it builds.
-const BANNER = { vite: `vite v${VITE_VERSION} `, blood: `blood-vite v${VERSION} ` };
+// How each target introduces itself when it builds. The native server does not build: it gives that to
+// the Vite that is installed.
+const BANNER = { vite: `vite v${VITE_VERSION} `, native: `vite v${VITE_VERSION} `, blood: `blood-vite v${VERSION} ` };
 
 // component: the file that holds the "Explore Vite" link. hmr: whether Vite hot-updates it
 // or reloads the page (vanilla and Lit accept no updates). keepsState: whether the counter
@@ -83,13 +84,35 @@ function start(command, args, options) {
 }
 export const killAll = () => running.forEach(kill);
 
-async function startServer(project, evidence, logFile) {
+// Looks again and again at which programs a process group consists of.
+function watchGroup(pgid, seen) {
+  let over = false;
+  const look = async () => {
+    while (!over) {
+      await new Promise((ok) => execFile("ps", ["-axo", "pgid=,pid=,comm="], { maxBuffer: 1 << 26 }, (_, out) => {
+        for (const line of over ? [] : String(out).split("\n")) {
+          const [, group, pid, name] = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/) ?? [];
+          if (Number(group) !== pgid) continue;
+          // On Linux `comm` is only the start of the name.
+          try { seen.add(process.platform === "linux" ? fs.readlinkSync(`/proc/${pid}/exe`) : fs.realpathSync(name)); } catch { seen.add(name); }
+        }
+        ok();
+      }));
+      await sleep(50);
+    }
+  };
+  look();
+  return () => (over = true);
+}
+
+async function startServer(project, evidence, logFile, engineLog, processes) {
   const port = String(await freePort());
   const child = start(path.join(project, "node_modules/.bin/vite"), ["--port", port, "--strictPort"], {
     cwd: project,
-    env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: undefined, BLOOD_EVIDENCE: evidence },
+    env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: undefined, BLOOD_EVIDENCE: evidence, ...(engineLog && { BLOOD_VITE_ENGINE: "native", BLOOD_VITE_ENGINE_LOG: engineLog }) },
   });
-  const server = { child, output: "", stop: () => kill(child) };
+  const unwatch = processes && watchGroup(child.pid, processes);
+  const server = { child, output: "", stop: () => (unwatch?.(), kill(child)) };
   const log = fs.createWriteStream(logFile);
   for (const stream of [child.stdout, child.stderr]) {
     stream.on("data", (data) => {
@@ -185,7 +208,7 @@ function build(project) {
 }
 
 // Returns { check name: null when it passed, else the reason }.
-export async function runChecks({ template, target, project, evidence, browser, logFile }) {
+export async function runChecks({ template, target, project, evidence, engineLog, processes, browser, logFile }) {
   const { component, css, hmr, keepsState } = TEMPLATES[template];
   const results = Object.fromEntries(checkNames(template).map((name) => [name, NOT_RUN]));
   const check = async (name, body) => {
@@ -204,7 +227,7 @@ export async function runChecks({ template, target, project, evidence, browser, 
   context.setDefaultTimeout(TIMEOUT);
 
   const open = async () => {
-    if (!server || server.child.exitCode !== null) server = await startServer(project, evidence, logFile);
+    if (!server || server.child.exitCode !== null) server = await startServer(project, evidence, logFile, engineLog, processes);
     const page = await context.newPage();
     page.problems = [];
     current = page;
@@ -252,7 +275,7 @@ export async function runChecks({ template, target, project, evidence, browser, 
   };
 
   try {
-    if (await check("server starts", async () => { server = await startServer(project, evidence, logFile); })) {
+    if (await check("server starts", async () => { server = await startServer(project, evidence, logFile, engineLog, processes); })) {
       await check("page renders", async () => {
         const page = await open();
         const title = fs.readFileSync(path.join(project, "index.html"), "utf8").match(/<title>(.*)<\/title>/)[1];

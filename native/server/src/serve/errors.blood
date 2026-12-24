@@ -48,7 +48,7 @@ priv fn error_page(site: state.Site, vary: Vec<http.Header>, e: state.Broken) ->
     t.clear()
     t.error("${t.stamp(.Error)} ${error_text(t, t.red("Internal server error: ${e.message}"), e)}")
     let json = error_json(e)
-    state.State.say("{\"type\":\"error\",\"err\":$json}", true)
+    state.State.say_error("{\"type\":\"error\",\"err\":$json}", std.sys.Clock.now())
     let client = text.quote("${site.config.base}@vite/client")
     let page = """
         <!DOCTYPE html>

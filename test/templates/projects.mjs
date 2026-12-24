@@ -1,5 +1,6 @@
 // Creates and caches the projects the suite runs: for every template one copy with Vite, and
-// one where the packed blood-vite is installed under the name `vite` instead.
+// one where the packed blood-vite is installed under the name `vite` instead. For the native server
+// it is a copy with Vite, where the command `vite` is that program.
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -32,7 +33,7 @@ function reset(scaffold, project) {
   for (const name of [".vite", ".vite-temp", ".blood-vite", ".tmp"]) remove(path.join(project, "node_modules", name));
 }
 
-export async function prepare(template, tarball) {
+export async function prepare(template, tarball, native) {
   const dir = path.join(pinned, template);
   const scaffold = path.join(dir, "scaffold");
   const vite = path.join(dir, "vite");
@@ -48,6 +49,15 @@ export async function prepare(template, tarball) {
     fs.writeFileSync(path.join(dir, "ready"), "");
   }
   reset(scaffold, vite);
+  if (native) {
+    const project = path.join(dir, "native");
+    remove(project);
+    copy(vite, project);
+    const command = path.join(project, "node_modules/.bin/vite");
+    remove(command);
+    fs.symlinkSync(native, command);
+    return { vite, native: project };
+  }
   if (!tarball) return { vite };
   const stamp = path.join(dir, "blood-installed");
   const wanted = path.basename(tarball);

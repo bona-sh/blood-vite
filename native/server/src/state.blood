@@ -155,8 +155,11 @@ pub shareable service State {
     /// To every page. With `keep` it waits for the first page when there is none.
     fn say(message: str, keep: bool)
     fn say_to(conn: u64, message: str)
-    /// What no page was told yet
-    fn kept() -> Option<str>
+    /// The same for an error. A page that loads again asks for its modules while its socket is still open,
+    /// so the next one gets it too when it comes soon.
+    fn say_error(message: str, now: u64)
+    /// What a page that connects now was not told yet
+    fn kept(now: u64) -> Option<str>
     /// Is it the first time that somebody asks for `what`?
     fn first(what: str) -> bool
     /// How often this was said without anything else in between
@@ -176,6 +179,9 @@ pub struct Refused { module: u64, file: str }
 
 pub struct Inline { code: str, map: str }
 
+/// How long a page needs at most to load again, in nanoseconds
+priv const SOON: u64 = 1000000000
+
 priv struct Data {
     graph: graph.Graph
     waiting: Map<str, Vec<Job>>
@@ -190,6 +196,9 @@ priv struct Data {
     replies: Vec<http.Reply>
     sockets: u64
     kept: Option<str>
+    /// An error that nothing was said after, and when it was
+    error: Option<str>
+    error_at: u64
     publics: Set<str>
     outside: Set<str>
     to_watch: Vec<str>
@@ -225,7 +234,7 @@ priv fn take_job(mut list: Vec<Job>, mut at: u64) -> Option<Job> {
 priv fn nothing_yet() -> Data {
     Data {
         graph: graph.Graph.new(), waiting: Map.new(), urgent: [], warm: [], urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
-        replies: [], sockets: 0, kept: .None, publics: Set.new(), outside: Set.new(), to_watch: [], line: "", lines: 0, config: .None, over: false
+        replies: [], sockets: 0, kept: .None, error: .None, error_at: 0, publics: Set.new(), outside: Set.new(), to_watch: [], line: "", lines: 0, config: .None, over: false
         book: deps.Book {}, deps_dir: "", stamp: "", batch: 1, parked: [], found_at: .None, scanned: false, building: 0, stirs: 0
     }
 }
@@ -419,6 +428,7 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     }
     fn say(message: str, keep: bool) {
         std.sync.Shared.with_mutex(data) { mut d => {
+            d.error = .None
             if d.sockets == 0 && keep { d.kept = .Some(message.clone()) }
             else { d.replies.push(http.Reply { conn: http.ALL, what: .Text(message.clone()) }) }
         } }
@@ -428,7 +438,23 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         std.sync.Shared.with_mutex(data) { mut d => d.replies.push(http.Reply { conn, what: .Text(message.clone()) }) }
         waker.wake()
     }
-    fn kept() -> Option<str> { std.sync.Shared.with_mutex(data) { mut d => std.mem.replace(mut d.kept, Option.None) } }
+    fn say_error(message: str, now: u64) {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            if d.sockets == 0 { d.kept = .Some(message.clone()) }
+            else {
+                d.error = .Some(message.clone())
+                d.error_at = now
+                d.replies.push(http.Reply { conn: http.ALL, what: .Text(message.clone()) })
+            }
+        } }
+        waker.wake()
+    }
+    fn kept(now: u64) -> Option<str> {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            let kept = std.mem.replace(mut d.kept, Option.None)
+            if kept.is_some() || now - d.error_at > SOON { kept } else { d.error.clone() }
+        } }
+    }
     fn repeated(line: str) -> u64 {
         std.sync.Shared.with_mutex(data) { mut d => {
             if d.line == line { d.lines += 1 } else { d.line = line.clone(); d.lines = 0 }
