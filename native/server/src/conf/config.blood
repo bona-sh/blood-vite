@@ -1,0 +1,530 @@
+/// Vite's options, with its defaults. Made at the start, never changed.
+namespace conf
+
+/// The version of Vite that this is.
+pub const VERSION: str = "8.4.5"
+
+/// `resolve.alias`: `find` itself, or in front of a `/`.
+pub struct Alias { find: str, to: str }
+
+pub struct Config {
+    root: str
+    /// With a `/` at both ends
+    base: str
+    mode: str
+    /// `process.env.NODE_ENV`
+    node_env: str
+    /// `""` for none
+    config_file: str
+    public_dir: str
+    cache_dir: str
+    /// The folder that has the whole repository
+    workspace: str
+    /// `env`: what `import.meta.env` has, without what `define` adds, each as JavaScript.
+    env: Vars
+    /// `define`, each as JavaScript.
+    define: Vars
+    host: Host
+    port: u16
+    strict_port: bool
+    cors: bool
+    all_hosts: bool
+    allowed_hosts: Vec<str>
+    /// `server.headers`
+    headers: Vars
+    overlay: bool
+    aliases: Vec<Alias>
+    fs_strict: bool
+    fs_allow: Vec<str>
+    inline_limit: u64
+    /// The package of Vite, and in it the client for the page.
+    package: str
+    token: str
+    forward_console: bool
+    log_level: term.Level
+    clear_screen: bool
+    lock: bool
+    /// The `--mode` of the command line, for the line at the start.
+    cli_mode: Option<str>
+}
+
+pub fn Config.client(c: Config) -> str { "${c.package}/dist/client" }
+
+/// `import.meta.env = {...};`
+pub fn Config.env_code(c: Config) -> str {
+    let all = Vars {}
+    for i in 0..c.env.names.len() { all.set(c.env.names[i], c.env.values[i]) }
+    all.set("SSR", "false")
+    for i in 0..c.define.names.len() {
+        let name: view str = c.define.names[i]
+        if name.starts_with("import.meta.env.") {
+            let short: str = name[16..].clone()
+            all.set(short, c.define.values[i])
+        }
+    }
+    "import.meta.env = ${serialize_define(all)};"
+}
+
+/// What takes the place of `__DEFINES__` in the client.
+pub fn Config.define_code(c: Config) -> str {
+    let all = Vars {}
+    for i in 0..c.define.names.len() { if !c.define.names[i].starts_with("import.meta.env.") { all.set(c.define.names[i], c.define.values[i]) } }
+    serialize_define(all)
+}
+
+priv fn serialize_define(v: Vars) -> str {
+    let names = v.names.clone()
+    names.sort()
+    let out: str = "{"
+    for n in names {
+        if out.len() > 1 { out.push(", ") }
+        out.push(text.quote(n))
+        out.push(": ")
+        out.push(v.find(n) ?? "undefined")
+    }
+    out.push("}")
+    out
+}
+
+/// `server.host` and others that were made static in the file, and where the file is.
+priv struct File {
+    path: str
+    source: str
+    val: Val
+}
+
+priv fn stat_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let real = (try std.sys.Fs.resolve(path)).ok() ?? { return .None }
+    let s = (try std.sys.Fs.stat(real)).ok() ?? { return .None }
+    .Some(s.kind)
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } { stat_kind(path) == .Some(.File) }
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } { stat_kind(path) == .Some(.Dir) }
+
+priv fn read_json(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let source = (try std.sys.Fs.read_text(path)).ok() ?? { return .None }
+    (try std.json.Value.parse(if source.starts_with("\u{feff}") { source[3..].clone() } else { source })).ok()
+}
+
+priv fn truthy(v: std.json.Value, key: str) -> bool {
+    let .Some(x) = v.get_view(key) else { return false }
+    !x.is_null() && x.as_bool() != .Some(false) && x.as_str() != .Some("") && x.as_u64() != .Some(0)
+}
+
+priv fn is_workspace(dir: str) -> bool needs { std.sys.Fs } {
+    if stat_kind("$dir/pnpm-workspace.yaml") is .Some(_) { return true }
+    if stat_kind("$dir/lerna.json") is .Some(_) { return true }
+    if read_json("$dir/package.json") is .Some(v) && truthy(v, "workspaces") { return true }
+    if read_json("$dir/deno.json") is .Some(v) && truthy(v, "workspace") { return true }
+    if read_json("$dir/deno.jsonc") is .Some(v) && truthy(v, "workspace") { return true }
+    false
+}
+
+/// The nearest folder with a `package.json`.
+priv fn package_dir(from: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = from.clone()
+    loop {
+        if is_file("$dir/package.json") { return .Some(dir) }
+        if dir == "/" { return .None }
+        dir = url.dir(dir).to_owned()
+        if dir.is_empty() { dir = "/" }
+    }
+}
+
+/// `searchForWorkspaceRoot`
+pub fn workspace_root(root: str) -> str needs { std.sys.Fs } {
+    let dir = root.clone()
+    loop {
+        if is_workspace(dir) { return dir }
+        if dir == "/" || dir.is_empty() { break }
+        dir = url.dir(dir).to_owned()
+    }
+    package_dir(root) ?? root.clone()
+}
+
+/// The files that `postcss-load-config` finds, from `root` up to `top`.
+pub fn postcss_config(root: str, top: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = root.clone()
+    loop {
+        if (try std.sys.Fs.list(dir)).ok() is .Some(entries) {
+            for e in entries {
+                if e.name == "package.json" { if read_json("$dir/package.json") is .Some(v) && truthy(v, "postcss") { return .Some("$dir/package.json") } }
+                if e.name == ".postcssrc" || e.name.starts_with(".postcssrc.") || e.name.starts_with("postcss.config.") { return .Some("$dir/${e.name}") }
+            }
+        }
+        if dir == top || dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+/// `path.resolve(from, path)`
+pub fn resolve_path(from: str, path: str) -> str {
+    let whole = url.normalize(if path.starts_with("/") { path.clone() } else { "$from/$path" })
+    if whole.len() > 1 && whole.ends_with("/") { whole[0..whole.len() - 1].clone() } else { whole }
+}
+
+priv fn File.no(f: File, why: str) -> Decline { Decline { why: "$why in ${url.base_name(f.path)}" } }
+
+priv fn File.text(f: File, key: str, v: Val) -> str fails { Decline } {
+    if v is .Str(s) { return s.clone() }
+    fail f.no("`$key`")
+}
+
+priv fn File.flag(f: File, key: str, v: Val) -> bool fails { Decline } {
+    if v is .Bool(b) { return b }
+    fail f.no("`$key`")
+}
+
+priv fn File.count(f: File, key: str, v: Val) -> u64 fails { Decline } {
+    if v is .Number(s) { return std.num.parse_u64(s) catch { _ => fail f.no("`$key`") } }
+    fail f.no("`$key`")
+}
+
+/// `JSON.stringify`, for what the file has for certain.
+priv fn to_json(v: Val) -> Option<str> {
+    match v {
+        .Null => .Some("null")
+        .Bool(b) => .Some(if b { "true" } else { "false" })
+        .Str(s) => .Some(text.quote(s))
+        .Number(s) => {
+            // Another way to write a number is written differently again.
+            for i in 0..s.len() { if !text.is_digit(s.byte(i)) && !(s.byte(i) == '-' && i == 0) { return .None } }
+            if s.len() > 15 || (s.len() > 1 && s.starts_with("0")) || s == "-0" { return .None }
+            .Some(s.clone())
+        }
+        .List(list) => {
+            let out: str = "["
+            for i in 0..list.len() { if i > 0 { out.push(",") }; out.push(to_json(list[i]) ?? { return .None }) }
+            out.push("]")
+            .Some(out)
+        }
+        .Object { keys, values } => {
+            let out: str = "{"
+            for i in 0..keys.len() {
+                for j in 0..i { if keys[j] == keys[i] { return .None } }
+                if text.is_digit(if keys[i].is_empty() { 0 } else { keys[i].byte(0) }) { return .None }
+                if values[i] == Val.Undefined { continue }
+                if out.len() > 1 { out.push(",") }
+                out.push(text.quote(keys[i]))
+                out.push(":")
+                out.push(to_json(values[i]) ?? { return .None })
+            }
+            out.push("}")
+            .Some(out)
+        }
+        _ => .None
+    }
+}
+
+priv fn File.vars(f: File, key: str, v: Val) -> Vars fails { Decline } {
+    let .Object { keys, values } = v else { fail f.no("`$key`") }
+    let out = Vars {}
+    for i in 0..keys.len() {
+        if values[i] == Val.Undefined && key != "define" { continue }
+        out.set(keys[i], if key != "define" { f.text("$key.${keys[i]}", values[i])? }
+            // A text is code.
+            else if values[i] is .Str(s) { s.clone() }
+            else if values[i] == Val.Undefined { "undefined" }
+            else { to_json(values[i]) ?? { fail f.no("`$key.${keys[i]}`") } })
+    }
+    out
+}
+
+/// `new URL(base, "http://vite.dev").pathname`, for a base that this leaves as it is.
+priv fn read_base(given: str) -> str fails { Decline } {
+    if given.is_empty() || given == "./" || given == "/" { return "/" }
+    // Only `/` is built.
+    fail Decline { why: "the base `$given`" }
+}
+
+/// Which file is read. `--config` or the first of Vite's names.
+priv fn find_config(cli: Cli, cwd: str, root: str) -> str needs { std.sys.Fs } fails { Decline } {
+    if cli.config is .Some(name) {
+        let path = resolve_path(cwd, name)
+        if !is_file(path) { fail Decline { why: "the config file `$name`" } }
+        return path
+    }
+    for end in ["js", "mjs", "ts", "cjs", "mts", "cts"] {
+        let path = "$root/vite.config.$end"
+        if is_file(path) { return path }
+    }
+    ""
+}
+
+priv fn read_file(path: str, mode: str) -> File needs { tools.Native, std.sys.Env, std.sys.Fs } fails { Decline } {
+    let source = std.sys.Fs.read_text(path) catch { _ => fail Decline { why: "${url.base_name(path)} cannot be read" } }
+    let real = std.sys.Fs.resolve(path) catch { _ => fail Decline { why: "${url.base_name(path)} cannot be read" } }
+    let val = read_static(real, source, mode) catch { Unproven { why, at } => {
+        fail Decline { why: "$why in ${url.base_name(path)}:${text.pos_at(source, at).line}" }
+    } }
+    File { path: real, source, val }
+}
+
+/// The package that has the client for the page.
+priv fn find_package(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Decline } {
+    if std.sys.Env.var("BLOOD_VITE_PACKAGE") is .Some(dir) && !dir.is_empty() {
+        if !is_file("$dir/dist/client/client.mjs") { fail Decline { why: "BLOOD_VITE_PACKAGE has no client" } }
+        return std.sys.Fs.resolve(dir) catch { _ => fail Decline { why: "BLOOD_VITE_PACKAGE" } }
+    }
+    if (try std.sys.Process.self_path()).ok() is .Some(exe) {
+        if (try std.sys.Fs.resolve(exe)).ok() is .Some(real) {
+            let dir = url.dir(url.dir(real)).to_owned()
+            if is_file("$dir/dist/client/client.mjs") { return dir }
+        }
+    }
+    let dir = root.clone()
+    loop {
+        let here = "$dir/node_modules/vite"
+        if is_file("$here/dist/client/client.mjs") {
+            if read_json("$here/package.json") is .Some(p) && p.get_view("version") is .Some(v) && v.as_str() == .Some(VERSION) {
+                return std.sys.Fs.resolve(here) catch { _ => fail Decline { why: "the package of Vite" } }
+            }
+            fail Decline { why: "the project has another version of Vite than $VERSION" }
+        }
+        if dir == "/" || dir.is_empty() { break }
+        dir = url.dir(dir).to_owned()
+    }
+    fail Decline { why: "the package of Vite is not there" }
+}
+
+/// Is a coding agent running this? `detectAgent()` of `std-env`.
+priv fn has_agent() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    for name in ["AI_AGENT", "CLAUDECODE", "CLAUDE_CODE", "REPL_ID", "GEMINI_CLI", "CODEX_SANDBOX", "CODEX_THREAD_ID", "OPENCODE", "AUGMENT_AGENT", "GOOSE_PROVIDER", "JUNIE_DATA", "JUNIE_SHIM_PATH", "COPILOT_AGENT", "COPILOT_CLI", "CURSOR_AGENT"] {
+        if !(std.sys.Env.var(name) ?? "").is_empty() { return true }
+    }
+    let path = std.sys.Env.var("PATH") ?? ""
+    if path.contains(".pi/agent") || path.contains(".pi\\agent") { return true }
+    if (std.sys.Env.var("EDITOR") ?? "").contains("devin") { return true }
+    (std.sys.Env.var("TERM_PROGRAM") ?? "").contains("kiro") && !std.sys.Stdio.is_tty(1)
+}
+
+/// `loadEnv`
+priv fn load_env(dir: str, mode: str, prefixes: Vec<str>) -> Vars needs { std.sys.Fs, std.sys.Env } fails { Decline } {
+    let parsed = Vars {}
+    for name in [".env", ".env.local", ".env.$mode", ".env.$mode.local"] {
+        let path = "$dir/$name"
+        if !is_file(path) { continue }
+        parse_env(std.sys.Fs.read_text(path) catch { _ => fail Decline { why: "$name cannot be read" } }, mut parsed)
+    }
+    if parsed.find("NODE_ENV") is .Some(_) { fail Decline { why: "NODE_ENV in a .env file" } }
+    expand(mut parsed) catch { Hard { name } => fail Decline { why: "the variable `$name` of a .env file" } }
+    let out = Vars {}
+    for i in 0..parsed.names.len() { if has_prefix(parsed.names[i], prefixes) { out.set(parsed.names[i], parsed.values[i]) } }
+    for e in std.sys.Env.vars_bytes() {
+        let name = e.key.to_str() catch { _ => continue }
+        if has_prefix(name, prefixes) { out.set(name, e.value.to_str() catch { _ => fail Decline { why: "the variable `$name` is no text" } }) }
+    }
+    out
+}
+
+priv fn has_prefix(name: str, prefixes: Vec<str>) -> bool {
+    for p in prefixes { if name.starts_with(p) { return true } }
+    false
+}
+
+/// Everything that is known before the server listens, or why Node has to do it.
+pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Decline } {
+    let node_env = std.sys.Env.var("NODE_ENV") ?? ""
+    if node_env.is_empty() { node_env = "development" }
+    if node_env == "production" { fail Decline { why: "NODE_ENV is production" } }
+    let started = resolve_path(cwd, cli.root)
+    let path = find_config(cli, cwd, started)?
+    let mode: str = cli.mode.clone() ?? "development"
+    let found = File { path: "", source: "", val: Val.Object { keys: [], values: [] } }
+    if !path.is_empty() {
+        found = read_file(path, mode)?
+        // The mode of the file is only known now, and the file can depend on it.
+        if cli.mode.is_none() && found.val.get("mode") is .Some(v) {
+            mode = found.text("mode", v)?
+            found = read_file(path, "development")?
+        }
+    }
+    let .Object { keys, values } = found.val else { fail found.no("something that is no object") }
+    let c = Config {
+        root: "", base: "/", mode: mode.clone(), node_env: move node_env, config_file: path.clone(), public_dir: "", cache_dir: "", workspace: ""
+        env: Vars {}, define: Vars {}, host: cli.host.clone(), port: cli.port ?? 5173, strict_port: cli.strict_port ?? false, cors: cli.cors ?? true
+        all_hosts: false, allowed_hosts: [], headers: Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
+        package: "", token: "", forward_console: has_agent(), log_level: cli.log_level ?? term.Level.Info, clear_screen: cli.clear_screen ?? true
+        lock: !cli.bypass_lock, cli_mode: cli.mode.clone()
+    }
+    let root = if cli.root.is_empty() { cwd.clone() } else { started.clone() }
+    let base: str = "/"
+    let public: Option<str> = .Some("public")
+    let env_dir: str = "."
+    let prefixes: Vec<str> = ["VITE_"]
+    let cache: str = ""
+    for i in 0..keys.len() {
+        let key: view str = keys[i]
+        let v = values[i].clone()
+        if v == Val.Undefined { continue }
+        match key {
+            "root" => if cli.root.is_empty() { root = resolve_path(cwd, found.text(key, v)?) }
+            "base" => base = found.text(key, v)?
+            "mode" => ()
+            "define" => c.define = found.vars(key, v)?
+            "publicDir" => public = if v == Val.Bool(false) || v == Val.Str("") { .None } else { .Some(found.text(key, v)?) }
+            "cacheDir" => cache = found.text(key, v)?
+            "envDir" => env_dir = found.text(key, v)?
+            "envPrefix" => {
+                prefixes = []
+                if v is .List(list) { for one in list { prefixes.push(found.text(key, one)?) } } else { prefixes.push(found.text(key, v)?) }
+                for p in prefixes { if p.is_empty() || p.contains(" ") || p.contains("\t") { fail found.no("`envPrefix`") } }
+            }
+            "appType" => if v != Val.Str("spa") { fail found.no("`appType`") }
+            "clearScreen" => if cli.clear_screen.is_none() { c.clear_screen = found.flag(key, v)? }
+            "logLevel" => if cli.log_level.is_none() {
+                c.log_level = match found.text(key, v)? {
+                    "info" => term.Level.Info
+                    "warn" => term.Level.Warn
+                    "error" => term.Level.Error
+                    "silent" => term.Level.Silent
+                    _ => fail found.no("`logLevel`")
+                }
+            }
+            "plugins" => found.plugins(v)?
+            "resolve" => found.resolve(v, mut c)?
+            "server" => found.server(v, cli, mut c)?
+            "build" => if v.get("assetsInlineLimit") is .Some(n) { c.inline_limit = found.count("build.assetsInlineLimit", n)? }
+            // Nothing in these has to do with the dev server.
+            "preview" | "test" => ()
+            _ => fail found.no("`$key`")
+        }
+    }
+    // The size of its own limit is in `build` too.
+    c.base = read_base(cli.base ?? base)?
+    c.root = std.sys.Fs.resolve(root) catch { _ => fail Decline { why: "the folder `$root`" } }
+    if !is_dir(c.root) { fail Decline { why: "the folder `$root` is not there" } }
+    // Vite says something about a path with these.
+    if c.root.contains("#") || c.root.contains("?") || c.root.contains("%") || c.root.contains("\\") { fail Decline { why: "the folder of the project has `#`, `?`, `%` or `\\` in its name" } }
+    c.workspace = workspace_root(c.root)
+    if c.mode == "local" { fail Decline { why: "the mode `local`" } }
+    if public is .Some(name) { c.public_dir = resolve_path(c.root, name) }
+    c.cache_dir = if !cache.is_empty() { resolve_path(c.root, cache) }
+        else if package_dir(c.root) is .Some(dir) { "$dir/node_modules/.vite" }
+        else if is_dir("${c.root}/node_modules") { "${c.root}/node_modules/.vite" }
+        else { "${c.root}/.vite" }
+    let user = load_env(resolve_path(c.root, env_dir), c.mode, prefixes)?
+    for i in 0..user.names.len() { c.env.set(user.names[i], text.quote(user.values[i])) }
+    c.env.set("BASE_URL", text.quote(c.base))
+    c.env.set("MODE", text.quote(c.mode))
+    c.env.set("DEV", "true")
+    c.env.set("PROD", "false")
+    if postcss_config(c.root, c.workspace) is .Some(file) { fail Decline { why: "PostCSS (${url.relative(c.root, file)})" } }
+    c.package = find_package(c.root)?
+    if c.fs_allow.is_empty() { c.fs_allow.push(c.workspace.clone()) }
+    c.pnpm_store()?
+    let dirs: Vec<str> = []
+    for dir in c.fs_allow { dirs.push(resolve_path(c.root, dir)) }
+    let client = c.client()
+    let inside = false
+    for dir in dirs { if url.is_in(dir, client) { inside = true } }
+    if !inside { dirs.push(client) }
+    c.fs_allow = move dirs
+    if c.host is .Name(name) { c.allowed_hosts.push(name.clone()) }
+    c.token = token() catch { _ => fail Decline { why: "no random numbers" } }
+    c
+}
+
+/// The folder where pnpm has packages for all projects.
+priv fn Config.pnpm_store(mut c: Config) needs { std.sys.Fs } fails { Decline } {
+    if is_file("${c.workspace}/.pnp.cjs") || is_file("${c.root}/.pnp.cjs") { fail Decline { why: "Yarn's Plug'n'Play" } }
+    let .Some(v) = read_json("${c.workspace}/node_modules/.modules.yaml") else { return }
+    let .Some(dir) = v.get_view("virtualStoreDir") else { return }
+    let .Some(dir) = dir.as_str() else { return }
+    if dir.starts_with("/") { c.fs_allow.push(dir.clone()) }
+    else if dir.starts_with("..") { c.fs_allow.push(resolve_path("${c.workspace}/node_modules", dir)) }
+}
+
+/// 9 random bytes, as `base64url`
+priv fn token() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let set: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let bits = std.sys.Random.bytes(12)?
+    let out = std.bytes.Bytes.with_capacity(12)
+    for i in 0..12 { out.push_byte(set.byte((bits[i] & 63).to_u64())) }
+    text.of(move out)
+}
+
+priv fn File.plugins(f: File, v: Val) fails { Decline } {
+    match v {
+        .List(list) => for one in list { f.plugins(one)? }
+        .Undefined | .Null | .Bool(_) => ()
+        .Plugin { package, .. } => fail f.no("the plugin `$package`")
+        _ => fail f.no("a plugin")
+    }
+}
+
+priv fn File.resolve(f: File, v: Val, mut c: Config) fails { Decline } {
+    let .Object { keys, values } = v else { fail f.no("`resolve`") }
+    for i in 0..keys.len() {
+        if values[i] == Val.Undefined { continue }
+        if keys[i] != "alias" { fail f.no("`resolve.${keys[i]}`") }
+        match values[i] {
+            .Object { keys: finds, values: to } => for j in 0..finds.len() { f.alias(finds[j], to[j], mut c)? }
+            .List(list) => for one in list {
+                let .Object { keys: names, .. } = one else { fail f.no("`resolve.alias`") }
+                for n in names { if n != "find" && n != "replacement" { fail f.no("`resolve.alias`") } }
+                f.alias(f.text("resolve.alias", one.get("find") ?? Val.Null)?, one.get("replacement") ?? Val.Null, mut c)?
+            }
+            _ => fail f.no("`resolve.alias`")
+        }
+    }
+}
+
+priv fn File.alias(f: File, find: str, to: Val, mut c: Config) fails { Decline } {
+    let to = f.text("resolve.alias", to)?
+    if find.is_empty() { fail f.no("`resolve.alias`") }
+    // `normalizeSingleAlias`
+    if find.ends_with("/") && to.ends_with("/") { c.aliases.push(Alias { find: find[0..find.len() - 1].clone(), to: to[0..to.len() - 1].clone() }); return }
+    c.aliases.push(Alias { find: find.clone(), to })
+}
+
+priv fn File.server(f: File, v: Val, cli: Cli, mut c: Config) fails { Decline } {
+    let .Object { keys, values } = v else { fail f.no("`server`") }
+    for i in 0..keys.len() {
+        let key: view str = keys[i]
+        let v = values[i].clone()
+        if v == Val.Undefined { continue }
+        match key {
+            "port" => {
+                let n = f.count("server.port", v)?
+                if n > 65535 { fail f.no("`server.port`") }
+                if cli.port.is_none() { c.port = n.to_u16() }
+            }
+            "strictPort" => { let on = f.flag("server.strictPort", v)?; if cli.strict_port.is_none() { c.strict_port = on } }
+            "cors" => { let on = f.flag("server.cors", v)?; if cli.cors.is_none() { c.cors = on } }
+            "host" => {
+                let host = if v is .Bool(b) { if b { Host.All } else { Host.Off } } else { Host.Name(f.text("server.host", v)?) }
+                if cli.host == Host.Default { c.host = move host }
+            }
+            "open" => if v != Val.Bool(false) { fail f.no("`server.open`") }
+            "allowedHosts" => {
+                if v == Val.Bool(true) { c.all_hosts = true; continue }
+                let .List(list) = v else { fail f.no("`server.allowedHosts`") }
+                for one in list { c.allowed_hosts.push(f.text("server.allowedHosts", one)?) }
+            }
+            "headers" => c.headers = f.vars("server.headers", v)?
+            "forwardConsole" => c.forward_console = f.flag("server.forwardConsole", v)?
+            "warmup" => ()
+            "hmr" => {
+                let .Object { keys: k, values: w } = v else { fail f.no("`server.hmr`") }
+                for j in 0..k.len() {
+                    if k[j] != "overlay" { fail f.no("`server.hmr.${k[j]}`") }
+                    c.overlay = w[j] != Val.Bool(false)
+                }
+            }
+            "fs" => {
+                let .Object { keys: k, values: w } = v else { fail f.no("`server.fs`") }
+                for j in 0..k.len() {
+                    if k[j] == "strict" { c.fs_strict = f.flag("server.fs.strict", w[j])?; continue }
+                    if k[j] != "allow" { fail f.no("`server.fs.${k[j]}`") }
+                    let .List(list) = w[j] else { fail f.no("`server.fs.allow`") }
+                    if list.is_empty() { fail f.no("`server.fs.allow`") }
+                    for one in list { c.fs_allow.push(f.text("server.fs.allow", one)?) }
+                }
+            }
+            _ => fail f.no("`server.$key`")
+        }
+    }
+}

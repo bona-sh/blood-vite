@@ -1,0 +1,63 @@
+namespace conf
+
+priv fn proven(source: str) -> str needs { tools.Native, std.sys.Env } {
+    let v = read_static("/work/app/vite.config.ts", source, "development") catch { Unproven { why, at } => return "$why @$at" }
+    show(v)
+}
+
+priv fn show(v: Val) -> str {
+    match v {
+        .Undefined => "undefined"
+        .Null => "null"
+        .Bool(b) => if b { "true" } else { "false" }
+        .Number(s) => s.clone()
+        .Str(s) => text.quote(s)
+        .Import(s) => "import($s)"
+        .Unknown { why, .. } => "unknown($why)"
+        .Plugin { package, options } => "plugin($package ${options.len()})"
+        .List(list) => {
+            let out: str = "["
+            for x in list { out.push(show(x)); out.push(",") }
+            out.push("]")
+            out
+        }
+        .Object { keys, values } => {
+            let out: str = "{"
+            for i in 0..keys.len() { out.push("${keys[i]}:${show(values[i])},") }
+            out.push("}")
+            out
+        }
+    }
+}
+
+test "read_static takes what a config file has for certain" {
+    provide { std.sys.Host, tools.Native } {
+        assert proven("export default {}") == "{}"
+        assert proven("import { defineConfig } from 'vite'\nimport react from '@vitejs/plugin-react'\n// https://vite.dev/config/\nexport default defineConfig({ plugins: [react()], server: { port: 3000 } })\n")
+            == "{plugins:[plugin(@vitejs/plugin-react 0),],server:{port:3000,},}"
+        assert proven("import path from 'node:path'\nexport default { resolve: { alias: { '@': path.resolve(__dirname, './src') } } }")
+            == "{resolve:{alias:{@:\"/work/app/src\",},},}"
+        assert proven("import { fileURLToPath, URL } from 'node:url'\nexport default { resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } } }")
+            == "{resolve:{alias:{@:\"/work/app/src\",},},}"
+        assert proven("export default ({ mode }) => ({ base: mode === 'production' ? '/x/' : '/' })") == "{base:\"/\",}"
+        assert proven("const port = 5000\nexport default () => { const base = '/'; return { base, server: { port } } }") == "{base:\"/\",server:{port:5000,},}"
+        assert proven("const a = { x: 1 }\nexport default { ...a, y: `v$${a.x}`, z: !true } satisfies object") == "{x:1,y:\"v1\",z:false,}"
+        // Only a problem for who needs it.
+        assert proven("export default { build: { rollupOptions: { output: { manualChunks: (id) => id } } } }") == "{build:{rollupOptions:{output:{manualChunks:unknown(`manualChunks`),},},},}"
+    }
+}
+
+test "read_static refuses what it cannot prove" {
+    provide { std.sys.Host, tools.Native } {
+        assert proven("import vue from '@vitejs/plugin-vue'\nexport default { plugins: [vue()] }") == "`@vitejs/plugin-vue` @0"
+        assert proven("import 'dotenv/config'\nexport default {}") == "`dotenv/config`, which can do anything @0"
+        assert proven("console.log(1)\nexport default {}") == "a statement that has to run @0"
+        assert proven("let port = 1\nexport default { server: { port } }") == "a variable that can change @0"
+        assert proven("export default { base: Date.now() }") == "`Date` @23"
+        assert proven("export default { [1]: 2 }") == "a computed name @17"
+        assert proven("export default async () => { await x(); return {} }") == "a statement that has to run @29"
+        assert proven("export default {") == "a syntax error @0"
+        assert proven("module.exports = {}") == "a statement that has to run @0"
+        assert proven("export default { a: 1, ...b }") == "`b` @26"
+    }
+}

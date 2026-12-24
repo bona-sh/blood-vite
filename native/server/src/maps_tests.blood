@@ -1,0 +1,7 @@
+namespace maps
+
+test "of_itself maps as Vite does when no step made a map" {
+    // From the recording of Vite 8.4.5
+    assert of_itself("export default \"/src/assets/hero.png\"", "hero.png?import").contains("\"mappings\":\"AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,IAAI,CAAC,GAAG\"")
+    assert of_itself("const context = (() => {\n\ta", "env.mjs").contains("\"mappings\":\"AAAA,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AACvB,CAAC\"")
+}
