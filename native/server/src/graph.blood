@@ -281,16 +281,26 @@ pub enum Effect {
 pub fn Graph.set_globs(mut g: Graph, i: u64, rules: Vec<js.GlobRule>) { g.modules[i].globs = rules.clone() }
 
 /// A file is new, changed or gone: `handleHMRUpdate` without its plugins. `short` is its name in the project.
-pub fn Graph.change(mut g: Graph, kind: watch.Kind, file: str, short: str, now: u64) -> Effect {
+/// `extra` holds additional module ids (such as active Tailwind stylesheets) to invalidate and update
+/// alongside the changed file in the same HMR batch.
+pub fn Graph.change(mut g: Graph, kind: watch.Kind, file: str, short: str, now: u64, extra: Vec<str> = []) -> Effect {
     let time = g.tick(now)
-    let roots = g.of_file(file)
+    let own = g.of_file(file)
+    let roots = own.clone()
+    for id in extra {
+        if g.of_id(id) is .Some(i) && !roots.contains(i) { roots.push(i) }
+    }
     if kind == .Delete {
-        for i in roots { for d in g.modules[i].imported.clone() { g.unlink(d, i) } }
+        for i in own { for d in g.modules[i].imported.clone() { g.unlink(d, i) } }
+        let seen: Set<u64> = Set.new()
+        for i in roots { g.invalidate(i, mut seen, 0, false) }
     } else if kind == .Update {
         let seen: Set<u64> = Set.new()
         for i in roots { g.invalidate(i, mut seen, 0, false) }
     } else if kind == .Create {
         for i in g.unresolved.items() { if !roots.contains(i) { roots.push(i) } }
+        let seen: Set<u64> = Set.new()
+        for i in roots { g.invalidate(i, mut seen, 0, false) }
     }
     if kind == .Create || kind == .Delete {
         for m in 0..g.modules.len() {
@@ -301,6 +311,22 @@ pub fn Graph.change(mut g: Graph, kind: watch.Kind, file: str, short: str, now: 
     }
     if roots.is_empty() { return .Unknown }
     g.update(roots, short, time, "")
+}
+
+/// Invalidates a single module by `id` (used when an HTML page change forces a reload and Tailwind
+/// stylesheets must recompile on the next request).
+pub fn Graph.invalidate_id(mut g: Graph, id: str) {
+    if g.of_id(id) is .Some(i) {
+        let seen: Set<u64> = Set.new()
+        g.invalidate(i, mut seen, 0, false)
+    }
+}
+
+/// Marks a module as analyzed if it failed on its very first load so fixing the file triggers recovery.
+pub fn Graph.mark_analyzed(mut g: Graph, id: str) {
+    if g.of_id(id) is .Some(i) && !g.modules[i].known {
+        g.modules[i].known = true
+    }
 }
 
 /// A module that a page has cannot take its change, so those that import it have to: `invalidateModule`

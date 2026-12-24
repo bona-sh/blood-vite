@@ -178,7 +178,7 @@ export default {
         defer { let _ = std.sync.Mutex.into_inner(move queue) }
         let hits: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
         defer { let _ = std.sync.Mutex.into_inner(move hits) }
-        provide { state.Live(move waker) } {
+        provide { state.Live(move waker), tailwind.Off } {
             let results: Vec<str> = []
             let evil_hits: u64 = 99
             scope {
@@ -296,7 +296,7 @@ export default {
         defer { let _ = std.sync.Mutex.into_inner(move queue) }
         let hits: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
         defer { let _ = std.sync.Mutex.into_inner(move hits) }
-        provide { state.Live(move waker) } {
+        provide { state.Live(move waker), tailwind.Off } {
             let evil_ws_resp: str = ""
             let evil_hits: u64 = 99
             let echoed_payload: str = ""

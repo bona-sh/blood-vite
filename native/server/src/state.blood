@@ -106,6 +106,12 @@ pub shareable service State {
 
     /// A file changed. What the pages have to know, and `short` is how they know it.
     fn change(kind: watch.Kind, file: str, short: str, now: u64) -> graph.Effect
+    /// Registers an active Tailwind CSS stylesheet and its dependencies / scanned files for HMR.
+    fn register_tailwind(id: str, file: str, deps: Vec<str>, scanned: Vec<str>)
+    /// Records a Tailwind stylesheet that failed to compile so fixing it triggers HMR / reload recovery.
+    fn failed_tailwind(id: str, file: str)
+    /// Invalidates all registered Tailwind stylesheets in memory.
+    fn invalidate_tailwind()
     /// A page cannot take the change of a module. Which one it is, and nothing when it said so before.
     fn refuse(asked: str) -> Option<Refused>
     fn update_importers(module: u64, short: str, first: str) -> graph.Effect
@@ -191,8 +197,16 @@ pub struct Inline { code: str, map: str }
 /// How long a page needs at most to load again, in nanoseconds
 priv const SOON: u64 = 1000000000
 
+priv struct TailwindSheet {
+    id: str
+    file: str
+    deps: Vec<str>
+    scanned: Vec<str>
+}
+
 priv struct Data {
     graph: graph.Graph
+    tailwind_sheets: Map<str, TailwindSheet>
     waiting: Map<str, Vec<Job>>
     urgent: Vec<Job>
     warm: Vec<Job>
@@ -243,7 +257,7 @@ priv fn take_job(mut list: Vec<Job>, mut at: u64) -> Option<Job> {
 
 priv fn nothing_yet() -> Data {
     Data {
-        graph: graph.Graph.new(), waiting: Map.new(), urgent: [], warm: [], urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
+        graph: graph.Graph.new(), tailwind_sheets: Map.new(), waiting: Map.new(), urgent: [], warm: [], urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
         replies: [], sockets: 0, kept: .None, error: .None, error_at: 0, publics: Set.new(), outside: Set.new(), to_watch: [], line: "", lines: 0, config: .None, over: false, leaving: false
         book: deps.Book {}, deps_dir: "", stamp: "", batch: 1, parked: [], found_at: .None, scanned: false, building: 0, stirs: 0
     }
@@ -349,7 +363,44 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     }
     fn unresolved(id: str) { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_id(id) is .Some(i) { d.graph.fail_import(i) } } }
     fn set_globs(id: str, rules: Vec<js.GlobRule>) { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_id(id) is .Some(i) { d.graph.set_globs(i, rules) } } }
-    fn change(kind: watch.Kind, file: str, short: str, now: u64) -> graph.Effect { std.sync.Shared.with_mutex(data) { mut d => d.graph.change(kind, file, short, now) } }
+    fn change(kind: watch.Kind, file: str, short: str, now: u64) -> graph.Effect {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            let extra: Vec<str> = []
+            if !file.ends_with(".html") {
+                for key in d.tailwind_sheets.keys_view() {
+                    if d.tailwind_sheets.get_view(key) is .Some(sheet) {
+                        if sheet.file == file { continue }
+                        if sheet.deps.contains(file) || sheet.scanned.contains(file) || tailwind.is_candidate_file(file) {
+                            extra.push(sheet.id.clone())
+                        }
+                    }
+                }
+            } else {
+                for key in d.tailwind_sheets.keys_view() {
+                    d.graph.invalidate_id(key)
+                }
+            }
+            d.graph.change(kind, file, short, now, extra)
+        } }
+    }
+    fn register_tailwind(id: str, file: str, deps: Vec<str>, scanned: Vec<str>) {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            d.tailwind_sheets.insert(id.clone(), TailwindSheet { id: id.clone(), file: file.clone(), deps: deps.clone(), scanned: scanned.clone() })
+        } }
+    }
+    fn failed_tailwind(id: str, file: str) {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            if !d.tailwind_sheets.contains(id) {
+                d.tailwind_sheets.insert(id.clone(), TailwindSheet { id: id.clone(), file: file.clone(), deps: [], scanned: [] })
+            }
+            d.graph.mark_analyzed(id)
+        } }
+    }
+    fn invalidate_tailwind() {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            for key in d.tailwind_sheets.keys_view() { d.graph.invalidate_id(key) }
+        } }
+    }
     fn refuse(asked: str) -> Option<Refused> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.refuse(asked) is .Some(i) { Option.Some(Refused { module: i, file: d.graph.modules[i].file.clone() }) } else { Option.None } } }
     fn update_importers(module: u64, short: str, first: str) -> graph.Effect { std.sync.Shared.with_mutex(data) { mut d => d.graph.update_importers(module, short, first) } }
     fn invalidate_all() { std.sync.Shared.with_mutex(data) { mut d => d.graph.invalidate_all() } }

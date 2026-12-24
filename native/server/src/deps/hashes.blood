@@ -90,6 +90,7 @@ priv fn config_hash(c: conf.Config) -> str {
     for a in c.aliases { aliases.push_str("{\"find\":${text.quote(a.find)},\"replacement\":${text.quote(a.to)}},") }
     aliases.push_str("{\"find\":\"/^\\\\/?@vite\\\\/env/\",\"replacement\":${text.quote("/@fs$client/env.mjs")}},{\"find\":\"/^\\\\/?@vite\\\\/client/\",\"replacement\":${text.quote("/@fs$client/client.mjs")}}")
     let plugins: Vec<str> = ["vite:optimized-deps", "vite:watch-package-data", "vite:pre-alias", "alias"]
+    if !c.tailwind.is_empty() { for p in ["@tailwindcss/vite:scan", "@tailwindcss/vite:generate:serve"] { plugins.push(p.clone()) } }
     if react { for p in ["vite:react-babel", "vite:react-refresh-fbm", "vite:react-refresh"] { plugins.push(p.clone()) } }
     for p in ["vite:modulepreload-polyfill", "vite:resolve-dev", "vite:resolve-builtin:get-environment", "builtin:vite-resolve", "vite:html-inline-proxy", "vite:css", "builtin:oxc-runtime", "vite:oxc", "builtin:vite-json", "vite:wasm-helper", "vite:worker", "vite:asset"] { plugins.push(p.clone()) }
     if c.forward_console { plugins.push("vite:forward-console") }

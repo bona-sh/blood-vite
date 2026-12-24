@@ -238,7 +238,7 @@ priv fn dependency(id: str, file: str, waited: bool) -> Dependency needs { state
 
 /// `asked` is the URL, `id` what it was resolved to. `for_page` when a page asks, and not Vite itself.
 /// `waited` when it waited for a bundle: then it gets what is in there, whatever version it asked for.
-priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { tailwind.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
     if for_page && !id.starts_with("\0") { check_id(site, id)? }
     let file = url.clean(id).to_owned()
     let files: Vec<graph.Stamp> = []
@@ -400,9 +400,32 @@ priv fn final_map(map: str, file: str) -> graph.Mapped {
     .Json(sent)
 }
 
-priv fn style(site: state.Site, id: str, source: str, given_files: Vec<graph.Stamp>) -> Made needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+priv fn style(site: state.Site, id: str, source: str, given_files: Vec<graph.Stamp>) -> Made needs { tailwind.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { state.Broken, state.Unsupported } {
     let files = given_files.clone()
-    let compiled = css.compile(site, id, source, mut files)?
+    let compiled = if !site.config.tailwind.is_empty() {
+        let tw = tailwind.transform(site, id, source, mut files) catch {
+            state.Broken { message, id: bid, frame, plugin, code: bcode, loc } => {
+                state.State.failed_tailwind(id, url.clean(id).to_owned())
+                fail state.Broken { message, id: bid, frame, plugin, code: bcode, loc }
+            }
+        }
+        match move tw {
+            .NotTailwind => css.compile(site, id, source, mut files)?
+            .Compiled { code: tw_code, deps: tw_deps, scanned_files } => {
+                state.State.register_tailwind(id, url.clean(id).to_owned(), tw_deps, scanned_files)
+                if url.is_css_module(id) {
+                    let mod_compiled = css.compile(site, id, tw_code, mut files)?
+                    let all_deps = tw_deps
+                    for d in mod_compiled.deps { if !all_deps.contains(d) { all_deps.push(d.clone()) } }
+                    css.Compiled { code: mod_compiled.code, exports: mod_compiled.exports, deps: all_deps }
+                } else {
+                    css.Compiled { code: tw_code, exports: [], deps: tw_deps }
+                }
+            }
+        }
+    } else {
+        css.compile(site, id, source, mut files)?
+    }
     let dep_urls: Vec<str> = []
     for dep_file in compiled.deps {
         let dep_url = resolve.module_url(site.config, dep_file)

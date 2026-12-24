@@ -10,9 +10,16 @@ import { stripVTControlCharacters } from "node:util";
 export function program(pid, port) {
   const run = (...args) => { try { return execFileSync(...args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; } };
   const rows = run("ps", ["-axo", "pid=,ppid=,comm="]).split("\n").map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)?.slice(1)).filter(Boolean);
+  const argRows = run("ps", ["-axo", "pid=,ppid=,args="]).split("\n").map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)?.slice(1)).filter(Boolean);
   const file = (row) => { try { return fs.realpathSync(process.platform === "linux" ? `/proc/${row[0]}/exe` : row[2]); } catch { return row[2]; } };
   const own = rows.find(([p]) => Number(p) === pid);
-  return { runs: own && file(own), started: rows.filter(([, parent]) => Number(parent) === pid).map(file), listens: run("lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]).split("\n").map(Number), server: pid };
+  return {
+    runs: own && file(own),
+    started: rows.filter(([, parent]) => Number(parent) === pid).map(file),
+    startedArgs: argRows.filter(([, parent]) => Number(parent) === pid).map((r) => r[2]),
+    listens: run("lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]).split("\n").map(Number),
+    server: pid,
+  };
 }
 
 // The command is a hard link to the program of the other package, once it has run.
@@ -52,14 +59,15 @@ export async function startCommand(file, root, { args = [], env = {}, native, on
   return {
     child, url, origin, port: Number(port), events: () => readLines(log),
     /** Who has served until now: `node` is the reason why it is Node, or null. `wrong` when not everything says the same. */
-    who() {
+    who({ allowCssWorker = false } = {}) {
       const events = readLines(log);
       const node = events.find((e) => e.event === "fallback")?.reason ?? null;
       const is = program(child.pid, port);
+      const extraChildren = allowCssWorker ? is.startedArgs.filter((a) => !a.includes("blood/css-worker.mjs")) : is.started;
       const wrong = child.exitCode !== null ? `it had ended with ${child.exitCode}`
         : !is.listens.includes(child.pid) ? `the port belongs to ${is.listens}, not to ${child.pid}`
         : node ? (path.basename(is.runs ?? "") !== "node" ? `Node has to serve because of ${node}, but it is ${is.runs}` : null)
-        : !same(is.runs, native) || is.started.length ? `the native program has to serve, but it is ${[is.runs, ...is.started].join(", ")}`
+        : !same(is.runs, native) || extraChildren.length ? `the native program has to serve, but it is ${[is.runs, ...extraChildren].join(", ")}`
         : events[0]?.event !== "listen" || events.some((e) => e.engine !== "native") ? `the native program wrote ${JSON.stringify(events)}` : null;
       return { node, wrong, fromTheStart: events[0]?.event === "fallback" };
     },
@@ -84,7 +92,7 @@ export async function valuesOf(vite, inline = {}) {
   const input = c.input ?? c.build.rolldownOptions.input;
   return {
     root: c.root, base: c.base, mode: c.mode, nodeEnv: process.env.NODE_ENV, configFile: c.configFile ?? "", publicDir: c.publicDir, cacheDir: c.cacheDir,
-    outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"),
+    outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"), tailwind: c.plugins.some((p) => p.name === "@tailwindcss/vite:scan"),
     strictPort: !!c.server.strictPort, cors: c.server.cors !== false, allHosts: c.server.allowedHosts === true, overlay: c.server.hmr?.overlay !== false, fsStrict: c.server.fs.strict !== false,
     forwardConsole: !!(c.server.forwardConsole?.enabled ?? c.server.forwardConsole), clearScreen: c.clearScreen !== false,
     port: c.server.port, inlineLimit: c.build.assetsInlineLimit, host: host === undefined ? null : host, logLevel: c.logLevel ?? "info",
@@ -120,6 +128,7 @@ export async function valuesOf(vite, inline = {}) {
 export function differences(ours, theirs) {
   const { force, ...mine } = ours;
   mine.react = !!mine.react;
+  mine.tailwind = !!mine.tailwind;
   mine.env = sorted(mine.env);
   mine.define = sorted(mine.define);
   // Vite adds the name in `host` more than once.

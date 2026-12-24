@@ -169,7 +169,10 @@ const table = [
   ...["css", "json", "html", "esbuild", "oxc", "ssr", "worker", "experimental", "environments", "builder", "legacy", "future", "assetsInclude", "customLogger", "appType", "devtools", "notAnOption"].map((key) =>
     [`the option ${key}`, TS(`{ ${key}: {} }`), new RegExp(`\`${key}\` in vite\\.config\\.ts`)]),
   ["another plugin", { "vite.config.ts": 'import vue from "@vitejs/plugin-vue";\nexport default { plugins: [vue()] }' }, /`@vitejs\/plugin-vue` in vite\.config\.ts:1/],
-  ["another plugin beside react", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss()] }` }, /`@tailwindcss\/vite` in vite\.config\.ts:2/],
+  ["another plugin beside react", { "vite.config.ts": `${REACT}import legacy from "@vitejs/plugin-legacy";\nexport default { plugins: [react(), legacy()] }` }, /`@vitejs\/plugin-legacy` in vite\.config\.ts:2/],
+  ["tailwindcss that is not installed", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss()] }` }, /`@tailwindcss\/vite` is not installed/],
+  ["tailwindcss with options", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss({ optimize: false })] }` }, /`@tailwindcss\/vite` with options/],
+  ["tailwindcss twice", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss(), tailwindcss()] }` }, /`@tailwindcss\/vite` (?:twice|is not installed)/],
   ["a plugin in the file", { "vite.config.ts": `${REACT}export default { plugins: [react(), { name: "own", transform: (code) => code }] }` }, /a plugin in vite\.config\.ts/],
   ["react with options", react('{ jsxRuntime: "classic" }'), /`@vitejs\/plugin-react` with options/],
   ["react with the compiler", react("{ compiler: true }"), /`@vitejs\/plugin-react` with options/],
