@@ -14,6 +14,8 @@ Put it in the place of `vite`, so that plugins that import `vite` get the same c
 }
 ```
 
+A package that depends on Vite itself, as Astro and Nuxt do, may still get the real one. So that everything gets blood-vite, set the same value for `vite` under `overrides` (npm and Bun: in `package.json`, pnpm: in `pnpm-workspace.yaml`) or `resolutions` (Yarn). [More about that](https://github.com/julionav/blood-vite#install).
+
 Config, plugins and commands stay the same, see [Vite's documentation](https://vite.dev). To try it on a folder without installing it: `npx blood-vite`.
 
 The version number is Vite's with two digits added. The `version` that plugins see is `8.4.5`.

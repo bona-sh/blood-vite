@@ -51,9 +51,15 @@ runs:
         test -s "$HOME/.local/blood/std-store/sysroot.k2"
 
     - if: inputs.blood == 'true'
-      name: Put Blood on the PATH
+      name: Put Blood on the PATH, with the linker its own tests need on Linux
       shell: bash
-      run: echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+      run: |
+        set -euo pipefail
+        if [ "$RUNNER_OS" = Linux ]; then
+          sudo apt-get update -q
+          sudo apt-get install -qy lld
+        fi
+        echo "$HOME/.local/blood" >> "$GITHUB_PATH"
 
     - if: inputs.checkout == 'true'
       uses: actions/cache@v4
