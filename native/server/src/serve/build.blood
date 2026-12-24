@@ -258,7 +258,7 @@ priv fn dependency(id: str, file: str, waited: bool) -> Dependency needs { state
 
 /// `asked` is the URL, `id` what it was resolved to. `for_page` when a page asks, and not Vite itself.
 /// `waited` when it waited for a bundle: then it gets what is in there, whatever version it asked for.
-priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { tailwind.Worker, solid.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { tailwind.Worker, solid.Worker, vue.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
     if for_page && !id.starts_with("\0") { check_id(site, id)? }
     let file = url.clean(id).to_owned()
     let files: Vec<graph.Stamp> = []
@@ -278,6 +278,18 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         source = react.preamble()
     } else if id == preact.RUNTIME {
         source = preact.runtime(site.config) ?? { fail not_there(site, asked, id) }
+    } else if !site.config.vue.is_empty() && id == vue.EXPORT_HELPER_ID {
+        source = vue.EXPORT_HELPER_CODE
+        mapped = .Empty
+    } else if !site.config.vue.is_empty() && vue.is_style_request(id) {
+        if !may_load(site, file) { fail not_there(site, asked, id) }
+        let l = load(file) ?? { fail not_there(site, asked, id) }
+        let raw_sfc = text_of(l.bytes)
+        files.push(l.stamp)
+        let idx = vue.style_index(id) ?? { fail not_there(site, asked, id) }
+        let block = vue.compile_style_block(site, id, file, raw_sfc, idx, mut files)? ?? { fail not_there(site, asked, id) }
+        let scope_opt: Option<(str, bool)> = if block.needs_scope { .Some((block.scope_id, block.scoped)) } else { .None }
+        return style(site, id, block.code, files, scope_opt)?
     } else if !site.config.tanstack_start.is_empty() && id == tanstack.DEV_CLIENT_ENTRY_VIRTUAL {
         source = tanstack.dev_client_entry_code(site.config)
         mapped = .Empty
@@ -374,6 +386,14 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         }
     }
     let original = source.clone()
+    let vue_lang: Option<tools.Lang> = .None
+    let is_vue_main = false
+    if is_code && !is_dep && !is_wasm_mod && !site.config.vue.is_empty() && file.ends_with(".vue") && !url.has(id, "vue") {
+        let vc = vue.compile_main(site, id, file, source, mut files)?
+        source = vc.code
+        vue_lang = vc.lang
+        is_vue_main = true
+    }
     if is_code && !is_dep && !is_wasm_mod {
         if js.transform_wasm_source_phase(source) is .Some(next) { source = next }
     }
@@ -394,7 +414,9 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     }
     // Its name is enough: oxc also gets what `?raw` made of a `.ts` file.
     // Skip oxc for `?worker` / `?sharedworker` wrapper modules and virtual oxc runtime helpers.
-    let lang: Option<tools.Lang> = if js.is_worker_wrapper(id) || js.is_oxc_helper(id) || id == js.WASM_HELPER_ID || is_wasm_mod {
+    let lang: Option<tools.Lang> = if is_vue_main {
+        vue_lang
+    } else if js.is_worker_wrapper(id) || js.is_oxc_helper(id) || id == js.WASM_HELPER_ID || is_wasm_mod {
         .None
     } else if solid_done {
         if !solid_stripped_ts && (file.ends_with(".tsx") || file.ends_with(".mtsx") || file.ends_with(".ctsx")) {
@@ -409,7 +431,7 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     let react_wrap: Option<bool> = .None
     let preact_wrap: Option<preact.Wrap> = .None
     if lang is .Some(l) {
-        let use_refresh = !is_worker && ((react.is_for(site.config, id) && react.has_jsx(id, source)) || preact.is_for(site.config, id))
+        let use_refresh = !is_vue_main && !is_worker && ((react.is_for(site.config, id) && react.has_jsx(id, source)) || preact.is_for(site.config, id))
         let m = site.transformer.module(id, source, tools.How { transform: true, read: true, sourcemap: true, refresh: use_refresh, lang: l }) catch {
             tools.Failed { why: .Refused, problems } => fail oxc_error(id, source, problems)
             tools.Failed { .. } => fail state.Unsupported { why: "something in ${url.base_name(file)} that oxc cannot do" }
@@ -425,8 +447,8 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         }
         if m.problems.len() > 0 { warn_oxc(site, id, m.problems) }
         got = .Some(move m)
-        if !is_worker && react.is_for(site.config, id) && react.has_jsx(id, source) { react_wrap = react.needs_wrap(source) }
-        if !is_worker && preact.is_for(site.config, id) { preact_wrap = preact.needs_wrap(source) }
+        if !is_vue_main && !is_worker && react.is_for(site.config, id) && react.has_jsx(id, source) { react_wrap = react.needs_wrap(source) }
+        if !is_vue_main && !is_worker && preact.is_for(site.config, id) { preact_wrap = preact.needs_wrap(source) }
     }
     if js.worker_file_type(id) is .Some(wtype) {
         let env_code: str = if wtype == "ignore" {
@@ -522,7 +544,7 @@ priv fn final_map(map: str, file: str) -> graph.Mapped {
     .Json(sent)
 }
 
-priv fn style(site: state.Site, id: str, source: str, given_files: Vec<graph.Stamp>) -> Made needs { tailwind.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+priv fn style(site: state.Site, id: str, source: str, given_files: Vec<graph.Stamp>, vue_scope: Option<(str, bool)> = .None) -> Made needs { tailwind.Worker, vue.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { state.Broken, state.Unsupported } {
     let files = given_files.clone()
     let compiled = if !site.config.tailwind.is_empty() {
         let tw = tailwind.transform(site, id, source, mut files) catch {
@@ -547,6 +569,10 @@ priv fn style(site: state.Site, id: str, source: str, given_files: Vec<graph.Sta
         }
     } else {
         css.compile(site, id, source, mut files)?
+    }
+    if vue_scope is .Some((scope_id, scoped)) {
+        let scoped_css = vue.scope_style(site, url.clean(id).to_owned(), scope_id, compiled.code, scoped)?
+        compiled = css.Compiled { code: scoped_css, exports: compiled.exports, deps: compiled.deps }
     }
     let dep_urls: Vec<str> = []
     for dep_file in compiled.deps {

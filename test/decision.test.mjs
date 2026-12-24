@@ -61,6 +61,7 @@ const HTML = '<!doctype html><div id="root"></div><script type="module" src="/sr
 const BASE = { "index.html": HTML, "src/main.ts": "export {}", "package.json": '{"name":"app","private":true,"type":"module"}' };
 const REACT = 'import react from "@vitejs/plugin-react";\n';
 const PREACT = 'import preact from "@preact/preset-vite";\n';
+const VUE = 'import vue from "@vitejs/plugin-vue";\n';
 const TSCONFIG_PATHS = 'import tsconfigPaths from "vite-tsconfig-paths";\n';
 const SOLID_V3 = 'import solid from "@solidjs/vite-plugin";\n';
 const SOLID_V2 = 'import solid from "vite-plugin-solid";\n';
@@ -209,7 +210,14 @@ const table = [
 
   ...["css", "json", "html", "esbuild", "oxc", "ssr", "worker", "experimental", "environments", "builder", "legacy", "future", "assetsInclude", "customLogger", "appType", "devtools", "notAnOption"].map((key) =>
     [`the option ${key}`, TS(`{ ${key}: {} }`), new RegExp(`\`${key}\` in vite\\.config\\.ts`)]),
-  ["another plugin", { "vite.config.ts": 'import vue from "@vitejs/plugin-vue";\nexport default { plugins: [vue()] }' }, /`@vitejs\/plugin-vue` in vite\.config\.ts:1/],
+  ["another plugin", { "vite.config.ts": 'import svelte from "@sveltejs/vite-plugin-svelte";\nexport default { plugins: [svelte()] }' }, /`@sveltejs\/vite-plugin-svelte` in vite\.config\.ts:1/],
+  ["vue", TS("{ plugins: [vue()] }", VUE), native],
+  ["vue with empty object", TS("{ plugins: [vue({}), undefined] }", VUE), native],
+  ["vue with user define override", TS('{ plugins: [vue()], define: { __VUE_OPTIONS_API__: false } }', VUE), native],
+  ["vue with options", TS("{ plugins: [vue({ customElement: true })] }", VUE), /`@vitejs\/plugin-vue` with options/],
+  ["vue twice", TS("{ plugins: [vue(), vue()] }", VUE), /`@vitejs\/plugin-vue` twice/],
+  ["vue that is not installed", TS("{ plugins: [vue()] }", VUE), /`@vitejs\/plugin-vue` is not installed/, { without: ["@vitejs/plugin-vue"] }],
+  ["vue without compiler-sfc", TS("{ plugins: [vue()] }", VUE), /`@vitejs\/plugin-vue` is not installed/, { without: ["@vue/compiler-sfc"] }],
   ["another plugin beside react", { "vite.config.ts": `${REACT}import legacy from "@vitejs/plugin-legacy";\nexport default { plugins: [react(), legacy()] }` }, /`@vitejs\/plugin-legacy` in vite\.config\.ts:2/],
   ["tailwindcss that is not installed", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss()] }` }, /`@tailwindcss\/vite` is not installed/],
   ["tailwindcss with options", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss({ optimize: false })] }` }, /`@tailwindcss\/vite` with options/],
@@ -332,6 +340,35 @@ function make(files, { folder, cwd = ".", without = [], patch = {}, preact: with
       path.join(into, "vite-plugin-solid/index.js"),
       'export default function solid() { return { name: "solid", config: () => ({ optimizeDeps: { include: ["solid-js", "solid-js/web"] } }) }; }',
     );
+  }
+  if (!without.includes("@vitejs/plugin-vue")) {
+    fs.mkdirSync(path.join(into, "@vitejs/plugin-vue"), { recursive: true });
+    fs.writeFileSync(path.join(into, "@vitejs/plugin-vue/package.json"), '{"name":"@vitejs/plugin-vue","type":"module","exports":{".":"./index.js"}}');
+    fs.writeFileSync(
+      path.join(into, "@vitejs/plugin-vue/index.js"),
+      `export default function vue() {
+  return {
+    name: "vite:vue",
+    config(config) {
+      const parseDefine = (v) => { try { return typeof v === "string" ? JSON.parse(v) : v; } catch { return v; } };
+      return {
+        resolve: { dedupe: config.build?.ssr ? [] : ["vue"] },
+        define: {
+          __VUE_OPTIONS_API__: parseDefine(config.define?.__VUE_OPTIONS_API__) ?? true,
+          __VUE_PROD_DEVTOOLS__: parseDefine(config.define?.__VUE_PROD_DEVTOOLS__) ?? false,
+          __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: parseDefine(config.define?.__VUE_PROD_HYDRATION_MISMATCH_DETAILS__) ?? false,
+        },
+      };
+    },
+  };
+}\n`,
+    );
+  }
+  if (!without.includes("@vue/compiler-sfc")) {
+    fs.mkdirSync(path.join(into, "@vue/compiler-sfc"), { recursive: true });
+    fs.writeFileSync(path.join(into, "@vue/compiler-sfc/package.json"), '{"name":"@vue/compiler-sfc","version":"3.5.48"}');
+    fs.mkdirSync(path.join(into, "vue"), { recursive: true });
+    fs.writeFileSync(path.join(into, "vue/package.json"), '{"name":"vue","version":"3.5.48"}');
   }
   for (const [name, change] of Object.entries(patch)) {
     const file = path.join(into, name);

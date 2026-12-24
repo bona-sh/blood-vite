@@ -157,8 +157,9 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
             let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
             let (tw_node, tw_script) = tailwind.resolve_worker(c)
             let (so_node, so_script) = solid.resolve_worker(c)
+            let (vue_node, vue_script) = vue.resolve_worker(c)
             let (ts_node, ts_script) = tanstack.resolve_ssr_worker(c)
-            provide { state.Live(move waker), tailwind.Live(tw_node, tw_script), solid.Live(so_node, so_script), tanstack.SsrLive(ts_node, ts_script) } {
+            provide { state.Live(move waker), tailwind.Live(tw_node, tw_script), solid.Live(so_node, so_script), vue.Live(vue_node, vue_script), tanstack.SsrLive(ts_node, ts_script) } {
                 let publics: Set<str> = Set.new()
                 if !c.public_dir.is_empty() { list_public(c.public_dir, "", 0, mut publics) }
                 for p in publics.items() { state.State.put_public(p, true) }
@@ -207,7 +208,7 @@ priv fn talk(queue: std.sync.Mutex<std.sys.Poller>, listeners: [i32], signals: s
 }
 
 /// The threads that work, the one that talks and this one, which watches the files, until it is over.
-priv fn run(site: state.Site, move begin: deps.Begin, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { tailwind.Worker, solid.Worker, tanstack.SsrWorker, state.State, http.Desk, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+priv fn run(site: state.Site, move begin: deps.Begin, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { tailwind.Worker, solid.Worker, vue.Worker, tanstack.SsrWorker, state.State, http.Desk, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let n = std.num.clamp(std.tasks.Tasks.width(), 2, 8)
     let queue = std.sync.Mutex.new(move poller)
     let cold = deps.open(site, move begin)

@@ -59,14 +59,15 @@ export async function startCommand(file, root, { args = [], env = {}, native, on
   return {
     child, url, origin, port: Number(port), events: () => readLines(log),
     /** Who has served until now: `node` is the reason why it is Node, or null. `wrong` when not everything says the same. */
-    who({ allowCssWorker = false, allowSolidWorker = false, allowTanstackSsrWorker = false } = {}) {
+    who({ allowCssWorker = false, allowSolidWorker = false, allowVueWorker = false, allowTanstackSsrWorker = false } = {}) {
       const events = readLines(log);
       const node = events.find((e) => e.event === "fallback")?.reason ?? null;
       const is = program(child.pid, port);
-      const extraChildren = (allowCssWorker || allowSolidWorker || allowTanstackSsrWorker)
+      const extraChildren = (allowCssWorker || allowSolidWorker || allowVueWorker || allowTanstackSsrWorker)
         ? is.startedArgs.filter((a) =>
             !(allowCssWorker && a.includes("blood/css-worker.mjs")) &&
             !(allowSolidWorker && a.includes("blood/solid-worker.mjs")) &&
+            !(allowVueWorker && a.includes("blood/vue-worker.mjs")) &&
             !(allowTanstackSsrWorker && a.includes("blood/tanstack-ssr-worker.mjs")))
         : is.started;
       const wrong = child.exitCode !== null ? `it had ended with ${child.exitCode}`
@@ -97,7 +98,7 @@ export async function valuesOf(vite, inline = {}) {
   const input = c.input ?? c.build.rolldownOptions.input;
   return {
     root: c.root, base: c.base, mode: c.mode, nodeEnv: process.env.NODE_ENV, configFile: c.configFile ?? "", publicDir: c.publicDir, cacheDir: c.cacheDir,
-    outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"), preact: c.plugins.some((p) => p.name === "vite:preact-jsx"), tailwind: c.plugins.some((p) => p.name === "@tailwindcss/vite:scan"),
+    outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"), preact: c.plugins.some((p) => p.name === "vite:preact-jsx"), vue: c.plugins.some((p) => p.name === "vite:vue"), tailwind: c.plugins.some((p) => p.name === "@tailwindcss/vite:scan"),
     tsconfigPathsPlugin: c.plugins.some((p) => p.name === "vite-tsconfig-paths"),
     tanstackStart: c.plugins.some((p) => p.name === "tanstack-react-start:config"),
     solid: c.plugins.some((p) => p.name === "solid"),
@@ -137,6 +138,7 @@ export function differences(ours, theirs) {
   const { force, ...mine } = ours;
   mine.react = !!mine.react;
   mine.preact = !!mine.preact;
+  mine.vue = !!mine.vue;
   mine.tailwind = !!mine.tailwind;
   mine.tsconfigPathsPlugin = !!mine.tsconfigPathsPlugin;
   mine.tanstackStart = !!mine.tanstackStart;

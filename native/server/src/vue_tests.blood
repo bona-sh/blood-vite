@@ -1,0 +1,113 @@
+namespace vue
+
+priv fn test_config(root: str) -> conf.Config {
+    conf.Config {
+        root: root.clone(), base: "/", raw_base: "/", mode: "development", node_env: "development", config_file: ""
+        public_dir: "", cache_dir: "$root/node_modules/.vite", workspace: root.clone()
+        env: conf.Vars {}, env_prefixes: [], define: conf.Vars {}, host: conf.Host.Default, port: 5173, strict_port: false, cors: true, cors_any: false
+        all_hosts: false, allowed_hosts: [], headers: conf.Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
+        package: "", token: "", forward_console: false, log_level: term.Level.Silent, clear_screen: false
+        lock: false, cli_mode: .None, sources: [], seen: "", out_dir: "$root/dist"
+        react: "", vue: "$root/node_modules/@vitejs/plugin-vue", tailwind: "", force: false, input: [], optimize_include: [], optimize_exclude: [], proxy: [], product: "VITE", version: conf.VERSION
+    }
+}
+
+priv fn sample_reply() -> CompileReply {
+    CompileReply {
+        ok: true
+        sfc_id: "7a7a37b1"
+        script_lang: "ts"
+        body: "import { ref } from 'vue'\nconst _sfc_main = { setup() { return { count: ref(0) } } }\nfunction _sfc_render() {}"
+        export_code: "import _export_sfc from \"\\0plugin-vue:export-helper\"\nexport default /*#__PURE__*/_export_sfc(_sfc_main, [['render',_sfc_render]])"
+        script_hash: "aaa"
+        template_hash: "bbb"
+        deps: []
+        styles: [StyleBlock { index: 0, lang: "css", scoped: true, pre_scoped: true, needs_scope: false, module_name: "", code: ".a[data-v-7a7a37b1]{color:red}" }]
+        message: ""
+        file: ""
+        line: 0
+        column: 0
+    }
+}
+
+test "disk cache hits when unchanged and invalidates on SFC edits, type deps, and toolchain upgrades" {
+    provide { std.sys.Host } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("bv-vue-cache-") else { assert false; return }
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path()) catch { std.sys.IoError { .. } => dir.path() }
+        let _ = try std.sys.Fs.make_dir_all("$root/src")
+        let _ = try std.sys.Fs.make_dir_all("$root/node_modules/@vitejs/plugin-vue")
+        let _ = try std.sys.Fs.make_dir_all("$root/node_modules/vue")
+        let _ = try std.sys.Fs.make_dir_all("$root/node_modules/@vue/compiler-sfc")
+        let _ = try std.sys.Fs.write("$root/node_modules/@vitejs/plugin-vue/package.json", std.bytes.of_str("{\"name\":\"@vitejs/plugin-vue\",\"version\":\"6.1.2\"}\n"))
+        let _ = try std.sys.Fs.write("$root/node_modules/vue/package.json", std.bytes.of_str("{\"name\":\"vue\",\"version\":\"3.5.48\"}\n"))
+        let _ = try std.sys.Fs.write("$root/node_modules/@vue/compiler-sfc/package.json", std.bytes.of_str("{\"name\":\"@vue/compiler-sfc\",\"version\":\"3.5.48\"}\n"))
+        let sfc = "$root/src/App.vue"
+        let types_file = "$root/src/types.ts"
+        let _ = try std.sys.Fs.write(sfc, std.bytes.of_str("<template><h1>hi</h1></template>\n"))
+        let _ = try std.sys.Fs.write(types_file, std.bytes.of_str("export interface Props { msg: string }\n"))
+
+        let c = test_config(root)
+        let reply = sample_reply()
+        reply.deps = [types_file.clone()]
+        let future_ns: i64 = std.sys.Clock.wall().ns + 60000000000
+        assert save_cache(c, sfc, reply, future_ns)
+
+        // Warm hit without spawning any Node process.
+        let hit = load_cache(c, sfc)
+        assert hit is .Some(e) && e.sfc_id == "7a7a37b1" && e.styles.len() == 1
+
+        // Rewriting with identical content hits via SHA-256 fallback.
+        let _ = try std.sys.Fs.write(sfc, std.bytes.of_str("<template><h1>hi</h1></template>\n"))
+        assert load_cache(c, sfc).is_some()
+
+        // Editing the .vue file invalidates the cache.
+        let _ = try std.sys.Fs.write(sfc, std.bytes.of_str("<template><h1>updated</h1></template>\n"))
+        assert load_cache(c, sfc).is_none()
+
+        // Restore and re-save.
+        let _ = try std.sys.Fs.write(sfc, std.bytes.of_str("<template><h1>hi</h1></template>\n"))
+        assert save_cache(c, sfc, reply, future_ns + 60000000000)
+        assert load_cache(c, sfc).is_some()
+
+        // Editing an imported type dep invalidates the cache.
+        let _ = try std.sys.Fs.write(types_file, std.bytes.of_str("export interface Props { msg: number }\n"))
+        assert load_cache(c, sfc).is_none()
+
+        // Restore types file; upgrading @vue/compiler-sfc invalidates the cache.
+        let _ = try std.sys.Fs.write(types_file, std.bytes.of_str("export interface Props { msg: string }\n"))
+        assert load_cache(c, sfc).is_some()
+        let _ = try std.sys.Fs.write("$root/node_modules/@vue/compiler-sfc/package.json", std.bytes.of_str("{\"name\":\"@vue/compiler-sfc\",\"version\":\"3.5.49\"}\n"))
+        assert load_cache(c, sfc).is_none()
+    }
+}
+
+test "disk cache refuses write when any input mtime >= compile_start_ns" {
+    provide { std.sys.Host } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("bv-vue-race-") else { assert false; return }
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path()) catch { std.sys.IoError { .. } => dir.path() }
+        let _ = try std.sys.Fs.make_dir_all("$root/src")
+        let sfc = "$root/src/App.vue"
+        let _ = try std.sys.Fs.write(sfc, std.bytes.of_str("<template><p>a</p></template>\n"))
+        let c = test_config(root)
+
+        assert !save_cache(c, sfc, sample_reply(), 0)
+        assert load_cache(c, sfc).is_none()
+    }
+}
+
+test "assemble_main emits HMR runtime and conditional _rerender_only" {
+    let cold = assemble_main("/app/src/App.vue", "12345678", "const _sfc_main = {}", "export default _sfc_main", false)
+    assert cold.contains("_sfc_main.__hmrId = \"12345678\"")
+    assert cold.contains("__VUE_HMR_RUNTIME__.createRecord")
+    assert cold.contains("import.meta.hot.on('file-changed'")
+    assert cold.contains("import.meta.hot.accept(")
+    assert !cold.contains("_rerender_only = ")
+
+    let hot = assemble_main("/app/src/App.vue", "12345678", "const _sfc_main = {}", "export default _sfc_main", true)
+    assert hot.contains("export const _rerender_only = __VUE_HMR_RUNTIME__.CHANGED_FILE === \"/app/src/App.vue\"")
+    assert is_style_request("/src/App.vue?vue&type=style&index=0&scoped=12345678&lang.css")
+    assert style_index("/src/App.vue?vue&type=style&index=2&lang.scss") == .Some(2)
+    assert !is_style_request("/src/App.vue")
+}

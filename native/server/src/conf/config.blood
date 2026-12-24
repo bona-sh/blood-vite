@@ -95,6 +95,8 @@ pub struct Config {
     react: str
     /// The resolved folder of `@preact/preset-vite`, when the project has the plugin.
     preact: str = ""
+    /// The resolved folder of `@vitejs/plugin-vue`, when the project has the plugin.
+    vue: str = ""
     /// The resolved folder of `@tailwindcss/vite`, when the project has the plugin.
     tailwind: str = ""
     /// The resolved folder of `vite-tsconfig-paths`, when the project has the plugin.
@@ -123,7 +125,7 @@ pub fn Config.to_json(c: Config) -> str {
     let out: str = "{"
     for (name, value) in [
         ("root", c.root.clone()), ("base", c.base.clone()), ("mode", c.mode.clone()), ("nodeEnv", c.node_env.clone()), ("configFile", c.config_file.clone())
-        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("preact", c.preact.clone()), ("tailwind", c.tailwind.clone()), ("tsconfigPathsPlugin", c.tsconfig_paths_plugin.clone()), ("tanstackStart", c.tanstack_start.clone()), ("solid", c.solid.clone())
+        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("preact", c.preact.clone()), ("vue", c.vue.clone()), ("tailwind", c.tailwind.clone()), ("tsconfigPathsPlugin", c.tsconfig_paths_plugin.clone()), ("tanstackStart", c.tanstack_start.clone()), ("solid", c.solid.clone())
     ] { out.push("${text.quote(name)}:${text.quote(value)},") }
     for (name, value) in [
         ("strictPort", c.strict_port), ("cors", c.cors), ("allHosts", c.all_hosts), ("overlay", c.overlay), ("tsconfigPaths", c.tsconfig_paths), ("fsStrict", c.fs_strict)
@@ -637,6 +639,9 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     if !c.solid.is_empty() {
         apply_solid_defaults(mut c)?
     }
+    if !c.vue.is_empty() {
+        apply_vue_defaults(mut c)
+    }
     if !is_dir(c.root) { fail Decline { why: "the folder `$root` is not there" } }
     // Vite says something about a path with these.
     if c.root.contains("#") || c.root.contains("?") || c.root.contains("%") || c.root.contains("\\") { fail Decline { why: "the folder of the project has `#`, `?`, `%` or `\\` in its name" } }
@@ -795,6 +800,30 @@ priv fn preact_dir(config: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+/// `@vitejs/plugin-vue` as the config file gets it, when installed alongside `vue` and `@vue/compiler-sfc`.
+priv fn vue_dir(config: str) -> Option<str> needs { std.sys.Fs } {
+    let dir: str = url.dir(config).to_owned()
+    loop {
+        let here = "$dir/node_modules/@vitejs/plugin-vue"
+        if is_dir(here) {
+            let real = (try std.sys.Fs.resolve(here)).ok() ?? { return .None }
+            let manifest = read_json("$real/package.json") ?? { return .None }
+            if manifest.get_view("name") is .Some(n) && n.as_str() != .Some("@vitejs/plugin-vue") { return .None }
+            let has_sfc = has_node_package(dir, "@vue/compiler-sfc") || has_node_package(real, "@vue/compiler-sfc")
+            let has_vue = has_node_package(dir, "vue") || has_node_package(real, "vue")
+            if !has_sfc || !has_vue { return .None }
+            return .Some(real)
+        }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+priv fn apply_vue_defaults(mut c: Config) {
+    set_define_if_missing(mut c.define, "__VUE_OPTIONS_API__", "true")
+    set_define_if_missing(mut c.define, "__VUE_PROD_DEVTOOLS__", "false")
+    set_define_if_missing(mut c.define, "__VUE_PROD_HYDRATION_MISMATCH_DETAILS__", "false")
+}
 /// `@tailwindcss/vite` (v4) as the config file gets it, when installed with its node + oxide deps.
 priv fn tailwind_dir(config: str) -> Option<str> needs { std.sys.Fs } {
     let dir: str = url.dir(config).to_owned()
@@ -964,6 +993,13 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
                     fail f.no("the plugin `$package` with options")
                 }
                 c.preact = preact_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
+            } else if package == "@vitejs/plugin-vue" {
+                if !c.vue.is_empty() { fail f.no("the plugin `$package` twice") }
+                for o in options {
+                    if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
+                    fail f.no("the plugin `$package` with options")
+                }
+                c.vue = vue_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
             } else if package == "@tailwindcss/vite" {
                 if !c.tailwind.is_empty() { fail f.no("the plugin `$package` twice") }
                 for o in options {

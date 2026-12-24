@@ -96,7 +96,7 @@ const run = async (template, target) => {
     if (programs.length !== 1 || programs[0] !== "node_modules/vite/bin/blood-vite") wrong(`the server consisted of ${programs.join(", ") || "nothing"}`);
     if (usedBlood) wrong("the Node engine did some of the work");
   } else if (engine === "native-worker" && hasNative) {
-    served[template] = "native (with compiler worker)";
+    served[template] = "native (lazy worker)";
     if (!events.length || events.some((e) => e.event !== "listen" || e.engine !== "native")) wrong(`the native program says ${JSON.stringify(events)}`);
     if (!programs.includes("node_modules/vite/bin/blood-vite") || programs.some((p) => p !== "node_modules/vite/bin/blood-vite" && p !== "node")) {
       wrong(`the server consisted of ${programs.join(", ") || "nothing"}`);

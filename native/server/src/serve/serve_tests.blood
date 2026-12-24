@@ -16,7 +16,7 @@ priv fn site_of(c: conf.Config) -> state.Site needs { tools.Native } fails { too
 priv struct Ask { target: str, dest: str = "", accept: str = "*/*", host: str = "", more: Vec<http.Header> = [], method: str = "GET" }
 
 /// Status and body, without the source map; or what it is refused for.
-priv fn one(site: state.Site, a: Ask) -> str needs { tailwind.Worker, solid.Worker, tanstack.SsrWorker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+priv fn one(site: state.Site, a: Ask) -> str needs { tailwind.Worker, solid.Worker, vue.Worker, tanstack.SsrWorker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } {
     let headers: Vec<http.Header> = [http.Header { name: "host", value: if a.host.is_empty() { "localhost:5173" } else { a.host.clone() } }]
     for h in a.more { headers.push(h.clone()) }
     headers.push(http.Header { name: "accept", value: a.accept.clone() })
@@ -42,7 +42,7 @@ priv fn answers(files: Vec<(str, str)>, asks: Vec<Ask>) -> Vec<str> needs { tool
     let poller = std.sys.Poll.open()?
     let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
     let out: Vec<str> = []
-    provide { state.Live(move waker), tailwind.Off, solid.Off, tanstack.SsrOff } {
+    provide { state.Live(move waker), tailwind.Off, solid.Off, vue.Off, tanstack.SsrOff } {
         state.State.put_public("/icon.svg", true)
         for a in asks { out.push(one(site, a).replace(root, "/root")) }
     }

@@ -104,13 +104,15 @@ priv fn config_hash(c: conf.Config) -> str {
     if !c.tsconfig_paths_plugin.is_empty() { plugins.push("vite-tsconfig-paths") }
     if react { for p in ["builtin:vite-react-refresh-wrapper", "vite:react-virtual-preamble"] { plugins.push(p.clone()) } }
     if preact { for p in ["preact:config", "preact:transform-hook-names", "prefresh"] { plugins.push(p.clone()) } }
+    if !c.vue.is_empty() { plugins.push("vite:vue") }
     for p in ["vite:define", "vite:css-post", "vite:worker-import-meta-url", "vite:asset-import-meta-url", "vite:dynamic-import-vars", "vite:import-glob"] { plugins.push(p.clone()) }
     if react { plugins.push("vite:react:config-post") }
     for p in ["vite:client-inject", "vite:css-analysis", "vite:import-analysis"] { plugins.push(p.clone()) }
     let assets = "assetsInclude(file) {\n\t\t\treturn DEFAULT_ASSETS_RE.test(file) || assetsFilter(file);\n\t\t}"
     let tsconfig_paths = if c.tsconfig_paths { "true" } else { "false" }
     let conditions = if !c.solid.is_empty() { "[\"solid\",\"development\",\"module\",\"browser\",\"development|production\"]" } else { "[\"module\",\"browser\",\"development|production\"]" }
-    text.hash("{\"define\":${text.quote(c.node_env)},\"root\":${text.quote(c.root)},\"resolve\":{\"externalConditions\":[\"node\",\"module-sync\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"dedupe\":[],\"noExternal\":[],\"external\":[],\"preserveSymlinks\":false,\"tsconfigPaths\":$tsconfig_paths,\"alias\":[${text.of(move aliases)}],\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\"],\"conditions\":$conditions,\"builtins\":[]},\"assetsInclude\":${text.quote(assets)},\"plugins\":${std.json.encode<Vec<str>>(plugins)},\"optimizeDeps\":{\"include\":${std.json.encode<Vec<str>>(unique_sorted(included(c)))},\"exclude\":${std.json.encode<Vec<str>>(unique_sorted(c.optimize_exclude))},\"rolldownOptions\":{${if react || preact { "\"transform\":{\"jsx\":{\"runtime\":\"automatic\"}}," } else { "" }}\"resolve\":{\"symlinks\":true},\"output\":{\"topLevelVar\":true}}},\"optimizeDepsPluginNames\":[]}")
+    let dedupe = if c.vue.is_empty() { "[]" } else { "[\"vue\"]" }
+    text.hash("{\"define\":${text.quote(c.node_env)},\"root\":${text.quote(c.root)},\"resolve\":{\"externalConditions\":[\"node\",\"module-sync\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"dedupe\":$dedupe,\"noExternal\":[],\"external\":[],\"preserveSymlinks\":false,\"tsconfigPaths\":$tsconfig_paths,\"alias\":[${text.of(move aliases)}],\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\"],\"conditions\":$conditions,\"builtins\":[]},\"assetsInclude\":${text.quote(assets)},\"plugins\":${std.json.encode<Vec<str>>(plugins)},\"optimizeDeps\":{\"include\":${std.json.encode<Vec<str>>(unique_sorted(included(c)))},\"exclude\":${std.json.encode<Vec<str>>(unique_sorted(c.optimize_exclude))},\"rolldownOptions\":{${if react || preact { "\"transform\":{\"jsx\":{\"runtime\":\"automatic\"}}," } else { "" }}\"resolve\":{\"symlinks\":true},\"output\":{\"topLevelVar\":true}}},\"optimizeDepsPluginNames\":[]}")
 }
 
 /// `optimizeDeps.include`

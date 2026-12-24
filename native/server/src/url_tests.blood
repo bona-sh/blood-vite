@@ -37,7 +37,12 @@ test "paths" {
 test "what a request is for" {
     assert is_js("/a.ts?x") && is_js("/src/App") && !is_js("/src/") && !is_js("/a.png") && !is_js("/users/a.b")
     assert is_css("/a.css?direct") && is_css("/a.scss") && !is_css("/a.css.map")
+    assert is_css("/a.vue?vue&type=style&index=0&scoped=12345678&lang.css")
+    assert css_language("/a.vue?vue&type=style&index=0&lang.scss") == .Some("scss")
     assert is_css_module("/a.module.css?x") && !is_css_module("/module.css")
+    assert is_css_module("/a.vue?vue&type=style&index=0&lang.module.css") && !is_css_module("/a.vue?vue&type=style&index=0&lang.css")
+    assert query_param("/a.vue?vue&type=style&index=2&lang.css", "type") == .Some("style")
+    assert query_param("/a.vue?vue&type=style&index=2&lang.css", "index") == .Some("2")
     assert is_asset("/a.PNG?x") && !is_asset("/a.ts")
     assert is_external("https://x") && is_external("//x") && !is_external("/x") && is_data(" DATA:x")
     assert unwrap_id(wrap_id("\0virtual:x")) == "\0virtual:x" && wrap_id("\0a") == "/@id/__x00__a"

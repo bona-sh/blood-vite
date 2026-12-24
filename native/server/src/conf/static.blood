@@ -86,6 +86,7 @@ priv fn may_import(package: str, name: str) -> bool {
         "vite" => name == "defineConfig" || name == "loadEnv"
         "@vitejs/plugin-react" => name == "default"
         "@preact/preset-vite" => name == "default" || name == "preact"
+        "@vitejs/plugin-vue" => name == "default"
         "@tailwindcss/vite" => name == "default"
         "vite-tsconfig-paths" => name == "default"
         "@tanstack/react-start/plugin/vite" => name == "tanstackStart"
@@ -131,7 +132,7 @@ priv fn Reader.import(mut r: Reader, s: std.json.Value) fails { Unproven } {
     let list = child(s, "specifiers")?
     if list.len() == 0 { fail no("`$package`, which can do anything", s) }
     // `import { type A } from "x"` may be an import that runs `x`: that is for the tsconfig to say.
-    let known: Vec<str> = ["vite", "vitest/config", "@vitejs/plugin-react", "@preact/preset-vite", "@tailwindcss/vite", "vite-tsconfig-paths", "@tanstack/react-start/plugin/vite", "@solidjs/vite-plugin", "vite-plugin-solid", "path", "node:path", "url", "node:url", "process", "node:process"]
+    let known: Vec<str> = ["vite", "vitest/config", "@vitejs/plugin-react", "@preact/preset-vite", "@vitejs/plugin-vue", "@tailwindcss/vite", "vite-tsconfig-paths", "@tanstack/react-start/plugin/vite", "@solidjs/vite-plugin", "vite-plugin-solid", "path", "node:path", "url", "node:url", "process", "node:process"]
     if !known.contains(package) { fail no("`$package`", s) }
     for i in 0..list.len() {
         let .Some(one) = list.at_view(i) else { continue }
@@ -483,9 +484,10 @@ priv fn Reader.called(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env, 
         let .Some(a) = args.at_view(0) else { fail no("`defineConfig`", n) }
         return r.value(a)?
     }
-    if name == "@vitejs/plugin-react.default" || name == "@preact/preset-vite.default" || name == "@preact/preset-vite.preact" || name == "@tailwindcss/vite.default" || name == "vite-tsconfig-paths.default" || name == "@tanstack/react-start/plugin/vite.tanstackStart" || name == "@solidjs/vite-plugin.default" || name == "vite-plugin-solid.default" {
+    if name == "@vitejs/plugin-react.default" || name == "@preact/preset-vite.default" || name == "@preact/preset-vite.preact" || name == "@vitejs/plugin-vue.default" || name == "@tailwindcss/vite.default" || name == "vite-tsconfig-paths.default" || name == "@tanstack/react-start/plugin/vite.tanstackStart" || name == "@solidjs/vite-plugin.default" || name == "vite-plugin-solid.default" {
         let pkg = if name == "@vitejs/plugin-react.default" { "@vitejs/plugin-react" }
             else if name == "@preact/preset-vite.default" || name == "@preact/preset-vite.preact" { "@preact/preset-vite" }
+            else if name == "@vitejs/plugin-vue.default" { "@vitejs/plugin-vue" }
             else if name == "@tailwindcss/vite.default" { "@tailwindcss/vite" }
             else if name == "vite-tsconfig-paths.default" { "vite-tsconfig-paths" }
             else if name == "@solidjs/vite-plugin.default" { "@solidjs/vite-plugin" }
