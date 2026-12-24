@@ -280,8 +280,7 @@
   "counted": 1
  },
  "multiple-entrypoints/__tests__/multiple-entrypoints.spec.ts": {
-  "side": "fallback",
-  "reason": "a .scss file",
+  "side": "native",
   "counted": 1
  },
  "nested-deps/__tests__/nested-deps.spec.ts": {
@@ -336,7 +335,7 @@
  },
  "resolve-tsconfig-paths/__tests__/resolve.spec.ts": {
   "side": "fallback",
-  "reason": "`resolve.tsconfigPaths` in vite.config.js",
+  "reason": "a .less file",
   "counted": 9
  },
  "resolve/__tests__/mainfields-custom-first/resolve-mainfields-custom-first.spec.ts": {
@@ -415,13 +414,11 @@
   "counted": 3
  },
  "tsconfig-json/__tests__/tsconfig-json.spec.ts": {
-  "side": "fallback",
-  "reason": "the helpers of oxc for decorators and other new syntax (`decorateParam`)",
+  "side": "native",
   "counted": 1
  },
  "wasm/__tests__/wasm.spec.ts": {
-  "side": "fallback",
-  "reason": "a .wasm file",
+  "side": "native",
   "counted": 15
  },
  "worker/__tests__/es/worker-es.spec.ts": {

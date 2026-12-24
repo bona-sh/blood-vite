@@ -15,7 +15,7 @@
 
 **blood-vite** is a drop-in fork of [Vite](https://github.com/vitejs/vite) 8.4.5 built with [Blood](https://github.com/anomalyco/blood). It ships two layers behind the `vite` / `blood-vite` command:
 
-1. **A native Blood dev server** (`blood-vite-<platform>-<arch>`, ~23,800 lines of Blood linking Rolldown, Oxc, `oxc_resolver`, and Lightning CSS via a static C ABI library) that handles supported dev projects directly without starting Node.
+1. **A native Blood CLI & server** (`blood-vite-<platform>-<arch>`, ~26,000 lines of Blood linking Rolldown 1.5.1, Oxc, `oxc_resolver`, Lightning CSS, and `grass_compiler` via a static C ABI library) that handles supported `vite` / `vite dev`, `vite build`, and `vite preview` workflows directly without starting Node.
 2. **A transparent Node handover** (in-process `execv` on the same port) to Vite 8.4.5 with Blood WebAssembly modules (`engine.wasm`) for HMR propagation and import analysis whenever a project or command needs Node.
 
 ## Install
@@ -46,50 +46,69 @@ Config, plugins and all commands (`vite`, `vite build`, `vite preview`, `vite op
 
 > Version 8.4.501 is **not on npm yet**. What is there (0.1.x) is an older, much more limited engine. Until then, [build it](#work-on-it), run `npm pack ./packages/blood-vite` (and `npm pack ./packages/blood-vite-darwin-arm64` for the native binary) and point to the `.tgz` files instead of `npm:blood-vite@8.4.501`.
 
-It needs the Node versions Vite 8.4.5 needs (20.19+ or 22.12+) for Node handover and production builds. The version number is Vite's with two digits added, so 8.4.501 is the first build of 8.4.5, and it fits the peer range of plugins made for Vite 8. The `version` that plugins see is `8.4.5`.
+It needs the Node versions Vite 8.4.5 needs (20.19+ or 22.12+) for Node handover and worker-assisted features (Tailwind CSS v4 cold compile, TanStack Start SSR/RPC worker). The version number is Vite's with two digits added, so 8.4.501 is the first build of 8.4.5, and it fits the peer range of plugins made for Vite 8. The `version` that plugins see is `8.4.5`.
 
 ## What runs natively vs on Node
 
-### Runs natively in Blood (`vite` / `vite dev`)
+### Runs natively in Blood (`vite`, `vite dev`, `vite build`, `vite preview`)
 
-- **Static config & env loading**: `vite.config.{ts,js,mts,mjs}`, `defineConfig`, `loadEnv`, `.env*` files, `base` (root and non-root), `root`, `publicDir`, `envDir`, `envPrefix`, `define`, `resolve.alias`, `server.{host,port,strictPort,cors,headers,fs,proxy,hmr,open,origin}`, `optimizeDeps`, `css`, `json`, `assetsInclude`, plus live config & `.env` restart/reload.
-- **TypeScript, JSX & React Fast Refresh**: native Oxc transpilation, ES module resolution (`oxc_resolver`), npm/pnpm workspace resolution, Rolldown dependency pre-bundling, and `@vitejs/plugin-react` (verified across 13 builds, 6.0.0–6.4.0).
-- **CSS & CSS Modules**: plain CSS, recursive `@import` inlining, `url()` / `image-set()` asset rewriting, and `.module.css` via Lightning CSS (`:global`/`:local`, `composes`, `@value`, `@keyframes`, HMR, unclosed-block syntax errors).
+- **Static config & env loading**: `vite.config.{ts,js,mts,mjs}`, `defineConfig`, `loadEnv`, `.env*` files, `base` (root and non-root), `root`, `publicDir`, `envDir`, `envPrefix`, `define`, `resolve.alias`, `resolve.tsconfigPaths` (and `vite-tsconfig-paths`), `server.{host,port,strictPort,cors,headers,fs,proxy,hmr,open,origin}`, `build.{outDir,assetsDir,sourcemap,minify,target,cssCodeSplit,emptyOutDir}`, `preview.{host,port,strictPort,cors,headers,open}`, `optimizeDeps`, `css`, `json`, `assetsInclude`, plus live config & `.env` restart/reload.
+- **TypeScript, JSX, decorators & React Fast Refresh**: native Oxc transpilation (including TypeScript legacy/stage-3 decorators and `@oxc-project/runtime` helpers — `lit-ts` runs natively and 711/712 transform cases are native), ES module resolution (`oxc_resolver`), `resolve.tsconfigPaths` / `vite-tsconfig-paths`, input `sourceMappingURL=` VLQ source map chaining, npm/pnpm workspace resolution, Rolldown dependency pre-bundling, and `@vitejs/plugin-react` (verified across 13 builds, 6.0.0–6.4.0).
+- **CSS, CSS Modules & native Sass/SCSS**: plain CSS, recursive `@import` inlining, `url()` / `image-set()` asset rewriting, `.module.css` via Lightning CSS (`:global`/`:local`, `composes`, `@value`, `@keyframes`, HMR, unclosed-block syntax errors), and 100% native Sass/SCSS compilation via `grass_compiler` (`.scss`, `.sass`, `.module.scss`, `_partial` dependency graph & live HMR with zero Node processes, plus `resolve.alias` and `tsconfigPaths` resolution inside Sass `@use`/`@import`).
 - **Tailwind CSS v4 (`@tailwindcss/vite`)**: served by the native dev server using a persistent disk-cached Node CSS worker (`packages/blood-vite/blood/css-worker.mjs`). Cold boot runs one worker for compilation and live HMR; warm restarts serve compiled CSS directly from disk cache with **zero Node processes**; worker teardown is guaranteed on graceful exit and parent `SIGKILL`.
-- **JSON & import attributes**: `.json` modules (named + default exports) and `with { type: 'json' }`.
-- **Modern module features**: `new URL(..., import.meta.url)`, Web Workers (`?worker`, `?sharedworker`, `new Worker(new URL(..., import.meta.url))`), `import.meta.glob` (lazy and eager), and variable dynamic `import(...)`.
-- **Proxy, HTML, HMR & security**: native `server.proxy` (HTTP + WebSocket forwarding), HTML transforms (`%VITE_*%`, `/@vite/client`, `base` rewriting), WebSocket HMR + error overlay + terminal error frames, and Vite 8 security parity (`server.fs.strict`/`allow`/`deny`, CORS, DNS rebinding, WebSocket token).
+- **Native `vite build` & `vite preview`**: zero-Node production bundling via Rolldown 1.5.1 + Lightning CSS (HTML script/link rewriting, CSS code-splitting & minification, hashed assets, custom `base` and `outDir`), paired with a native `vite preview` static server enforcing Vite 8 Host validation (`CVE-2025-24010`). Unsupported build/preview configs fall back quietly to Node.
+- **TanStack Start (`@tanstack/react-start`)**: native dev server with a Blood route-tree generator (100% parity with `@tanstack/router-generator`), native Oxc `createServerFn` client stripper (0 server-secret leaks across responses, direct probes, and inline source maps), and a zero-port persistent SSR/RPC worker (`packages/blood-vite/blood/tanstack-ssr-worker.mjs`) communicating over pipes with guaranteed teardown on `SIGTERM` and `SIGKILL`.
+- **WebAssembly, JSON & modern module features**: native `.wasm` imports (`?init` and `?url`, `wasm` conformance spec 15/15 native), `.json` modules (named + default exports) and `with { type: 'json' }`, `new URL(..., import.meta.url)`, Web Workers (`?worker`, `?sharedworker`, `new Worker(new URL(..., import.meta.url))`), `import.meta.glob` (lazy and eager), and variable dynamic `import(...)`.
+- **Proxy, HTML, HMR & security**: native `server.proxy` (HTTP + WebSocket forwarding), HTML transforms (`%VITE_*%`, `/@vite/client`, `base` rewriting), WebSocket HMR + error overlay + terminal error frames, and Vite 8 security parity (`server.fs.strict`/`allow`, `server.fs.deny` glob patterns, CORS, DNS rebinding / Host checks, WebSocket token).
 
 ### Falls back transparently to Node
 
 When any unsupported feature or command is encountered, the native binary hands over cleanly to Node (same process via `execv`, same port) so projects still work:
 
-- **Other CLI commands**: `vite build`, `vite preview`, and `vite optimize` run on Node (not implemented natively yet).
-- **Other plugins & dynamic configs**: framework plugins other than `@vitejs/plugin-react` and `@tailwindcss/vite` (Vue, Svelte, Preact, Solid, custom plugins) or arbitrary JS execution / Node imports in `vite.config.*`.
-- **Other stylesheets & assets**: PostCSS configs (`postcss.config.*`), preprocessors (`.scss`, `.sass`, `.less`, `.styl`), `.wasm` modules, `server.proxy.bypass`, custom `css.modules` options, and `optimizeDeps.include` overrides.
-- **Legacy decorators & Oxc helpers**: TypeScript legacy decorators / metadata helpers (`decorate`, `decorateMetadata`, `decorateParam`, e.g. `lit-ts`).
-- **Programmatic API & SSR**: `createServer()` / SSR module runner / Yarn PnP / platforms without a native binary.
+- **Other CLI commands & advanced build modes**: `vite optimize`, library mode (`build.lib`), SSR builds (`build.ssr`), multi-page / custom Rollup/Rolldown build plugins, and unsupported `build.*` / `preview.*` options.
+- **Other plugins & dynamic configs**: framework plugins other than `@vitejs/plugin-react`, `@tailwindcss/vite`, `@tanstack/react-start`, and `vite-tsconfig-paths` (Vue, Svelte, Preact, Solid, custom plugins) or arbitrary JS execution / Node imports in `vite.config.*`.
+- **Other stylesheets & options**: PostCSS configs (`postcss.config.*`), Less (`.less`), Stylus (`.styl`), `server.proxy.bypass`, custom `css.modules` options, and `optimizeDeps.include` overrides.
+- **Programmatic API & other SSR frameworks**: `createServer()` / custom SSR module runner / Yarn PnP / platforms without a native binary.
 
 In the Node engine itself, HMR propagation (`server/hmr.ts`, 277 lines) and import analysis scanning/editing (`plugins/importAnalysis.ts`, 76 lines) run in Blood WASM (`engine.wasm`); the remaining ~45,200 lines of Vite's `src/node` remain JavaScript.
 
 ### Caveats
 
-- **Platform coverage**: All suites and benchmarks below were verified on **macOS arm64** (Apple M4 Max, Node v22.22.0). Linux arm64 and Linux x86-64 native binaries are configured in CI, not locally verified end-to-end across browser suites. **Windows is untested** and has no native binary (Node serves every project there).
-- **CSS Modules hashing/formatting**: Native `.module.css` uses Lightning CSS (`_[local]_[hash]`) rather than PostCSS (`_[local]_[hash]_[line]`), so generated class hash suffixes and CSS whitespace formatting differ from Vite's PostCSS output while preserving CSS module semantics and HMR.
+- **Platform coverage**: All suites and benchmarks below were verified on **macOS arm64** (Apple M4 Max, Node v22.22.0). Linux arm64 and Linux x86-64 native binaries are configured in CI, not yet run on GitHub or locally verified end-to-end across browser suites. **Windows is untested** and has no native binary (Node serves every project there).
+- **CSS Modules hashing/formatting**: Native `.module.css` / `.module.scss` uses Lightning CSS (`_[local]_[hash]`) rather than PostCSS (`_[local]_[hash]_[line]`), so generated class hash suffixes and CSS whitespace formatting differ from Vite's PostCSS output while preserving CSS module semantics and HMR.
 
 ## Benchmarks
 
 Measured on **Apple M4 Max, 16 cores, Darwin 25.6.0, Node v22.22.0** (values are **median (min)** across rounds, alternating server order each round; `cold` removes `node_modules/.vite`).
 
-### Single-app startup & memory (`node scripts/bench.mjs --rounds 7`, load avg 53.3)
+### Single-app dev startup & memory (`node scripts/bench.mjs --rounds 5`, integrated Phase 2 binary `f6d6bd6`, load avg 34.2)
 
 | Server | first 200, warm | first 200, cold | page, warm | page, cold | memory, warm |
 |---|---:|---:|---:|---:|---:|
-| **blood-vite (native)** | **20 (10) ms** | **17 (12) ms** | **71 (50) ms** | **212 (190) ms** | **51 (51) MB** |
-| blood-vite on Node | 321 (185) ms | 320 (262) ms | 555 (308) ms | 540 (522) ms | 148 (145) MB |
-| Vite 8.4.5 | 276 (190) ms | 347 (222) ms | 417 (324) ms | 583 (414) ms | 142 (141) MB |
+| **blood-vite (native)** | **11 (7) ms** | **27 (7) ms** | **55 (39) ms** | **170 (135) ms** | **52 (51) MB** |
+| blood-vite on Node | 194 (147) ms | 160 (137) ms | 296 (226) ms | 350 (288) ms | 146 (145) MB |
+| Vite 8.4.5 | 150 (136) ms | 156 (115) ms | 292 (199) ms | 308 (249) ms | 144 (142) MB |
 
-### Multi-size React + TS scale (`node scripts/bench-scale.mjs --rounds 5 --sizes 5,250,1000`, 3 HMR edits/round, load avg 52.1)
+### Production build (`node scripts/bench-build.mjs --rounds 5`, integrated Phase 2 binary `f6d6bd6`, React+TS, load avg 62.5)
+
+| Modules | `blood-vite build` (med / min) | `vite build` (med / min) | Speedup | Peak RSS (`blood-vite` vs `vite`) | Preview E2E |
+|---:|---:|---:|---:|---:|:---:|
+| 5 | **161.4 (124.5) ms** | 384.0 (307.3) ms | **2.38x** | **46.5 MB** vs 128.7 MB (**2.77x less**) | ✓ Chromium |
+| 250 | **122.6 (116.2) ms** | 196.4 (193.1) ms | **1.60x** | **60.1 MB** vs 147.2 MB (**2.45x less**) | ✓ Chromium |
+| 1000 | **208.8 (147.7) ms** | 446.9 (216.6) ms | **2.14x** | **93.8 MB** vs 184.9 MB (**1.97x less**) | ✓ Chromium |
+
+### TanStack Start dev server (`node test/tanstack/oracle.mjs --bench`, integrated Phase 2 binary `f6d6bd6`, paired vs real Vite 8.4.5)
+
+| Metric | Real Vite 8.4.5 | **blood-vite (native)** | Speedup / Ratio |
+|---|---:|---:|---:|
+| Cold boot → first SSR 200 | 1853.9 ms | **845.6 ms** | **2.19x** |
+| Warm boot → first SSR 200 | 1998.7 ms | **201.2 ms** | **9.94x** |
+| Chromium render + hydration + RPC | 1021.4 ms | **790.2 ms** | **1.29x** |
+| TSX HMR edit → DOM update | 200.9 ms | **64.9 ms** | **3.09x** |
+| CSS HMR edit → style update | 84.0 ms | **32.9 ms** | **2.55x** |
+| Process-tree RSS after workload | 245.9 MB | **227.4 MB** | **1.08x** |
+
+### Multi-size React + TS dev scale (`node scripts/bench-scale.mjs --rounds 5 --sizes 5,250,1000`, 3 HMR edits/round, baseline `cca8c72`, load avg 52.1)
 
 | Modules | Server | first 200, warm | first 200, cold | page, warm | page, cold | HMR edit, warm | peak RSS, warm |
 |---:|---|---:|---:|---:|---:|---:|---:|
@@ -102,20 +121,25 @@ Measured on **Apple M4 Max, 16 cores, Darwin 25.6.0, Node v22.22.0** (values are
 
 ## Verification
 
-Verified on macOS arm64 with Node v22.22.0 against real Vite 8.4.5:
+Verified on macOS arm64 with Node v22.22.0 against real Vite 8.4.5 on the integrated Phase 2 `native` binary (`f6d6bd6`):
 
 | Suite | Result |
 |---|---|
-| Blood compiler checks & unit tests (`cd native && blood check && blood lint && blood test`) | `check` ok, 0 lint findings, **126 / 126** passed |
-| Vite's playground suite via `vite` CLI ([`test/conformance/run.mjs --native`](test/conformance/run.mjs)) | **1,280 / 1,281** counted tests pass (18 specs native: 57/58*; 56 Node: 1,055/1,055; 22 embedded-server: 168/168) |
-| Differential module transform parity ([`test/transform/run.mjs --native`](test/transform/run.mjs)) | **703 / 703** native + **9 / 9** Node handover = **712 / 712** identical to Vite (25 Node-only config/API cases not asked) |
+| Blood Rust FFI unit tests (`cd native/rust/blood && blood test`) | **13 / 13** passed |
+| Blood server compiler checks & unit tests (`cd native && blood check && blood lint && blood test`) | `check` ok, 0 lint findings, **161 / 161** passed |
+| Vite's playground suite via `vite` CLI ([`test/conformance/run.mjs --native`](test/conformance/run.mjs)) | **1,280 / 1,281** counted tests pass (**21 specs native: 74/75***, incl. `wasm` 15/15, `multiple-entrypoints`, `tsconfig-json`; 53 Node: 1,038/1,038; 22 embedded-server: 168/168) |
+| Differential module transform parity ([`test/transform/run.mjs --native`](test/transform/run.mjs)) | **711 / 711** native + **1 / 1** Node handover = **712 / 712** identical to Vite (25 Node-only config/API cases not asked) |
 | Native HTTP/WS/HMR contract ([`native/fixtures/contract.mjs`](native/fixtures/contract.mjs)) | **467 / 467** steps byte-identical across 8 core scenarios; `features` **53 / 59** byte-identical (6 diffs are PostCSS vs Lightning CSS formatting/hash/error prefix) |
+| Native `vite build` & `vite preview` E2E ([`test/build-preview.test.mjs`](test/build-preview.test.mjs)) | **3 / 3** checks (0-Node React+TS build+preview in Chromium, custom `base`/`outDir`, quiet Node fallback) |
+| Native Sass/SCSS E2E ([`test/sass.test.mjs`](test/sass.test.mjs)) | **5 / 5** checks (`.scss`/`.sass`/`.module.scss`/`_partial` HMR, error overlay recovery, recursive mixin 500, 0 Node processes) |
+| TanStack Start route-tree parity ([`test/tanstack/routes-parity.mjs`](test/tanstack/routes-parity.mjs)) | **PASS** (19 routes 100% parity with `@tanstack/router-generator` + strict `tsc --noEmit` clean) |
+| TanStack Start differential oracle ([`test/tanstack/oracle.mjs`](test/tanstack/oracle.mjs)) | **PASS** (native HTTP/SSR/API/DOM/hydration/nav/RPC/HMR parity, 0 console/hydration errors, 0 secret leaks across 524 responses + 8 probes + 514 inline sourcemaps, 0 worker ports, 0 orphans on SIGTERM/SIGKILL) |
 | Multi-folder & real-world browser projects ([`test/projects.test.mjs`](test/projects.test.mjs)) | **8 / 8** projects in **36** states (6 native: npm/pnpm workspaces, Tailwind `@tailwindcss/vite`, workspace CSS modules, live JS config & `.env`; 2 Node for PostCSS) |
-| New `create-vite` browser templates ([`test/templates/run.mjs`](test/templates/run.mjs)) | **66 / 66** checks across 7 templates (`vanilla-ts`, `react-ts` native; 5 others cleanly hand over to Node) |
+| New `create-vite` browser templates ([`test/templates/run.mjs`](test/templates/run.mjs)) | **66 / 66** checks across 7 templates (`vanilla-ts`, `react-ts`, **`lit-ts`** native; 4 others cleanly hand over to Node) |
 | Tailwind CSS v4 E2E & worker lifecycle ([`test/tailwind.test.mjs`](test/tailwind.test.mjs)) | **5 / 5** checks (cold boot + live HMR, error overlay & recovery, graceful exit 0 orphans, warm disk-cache 0 Node processes, SIGKILL 0 orphans) |
-| Static config decision & fuzzing ([`test/decision.test.mjs`](test/decision.test.mjs)) | **163 / 163** shapes (74 native, 89 Node) + **400** generated configs (371 matched Vite, 29 refused) |
+| Static config decision & fuzzing ([`test/decision.test.mjs`](test/decision.test.mjs)) | **180 / 180** shapes (83 native, 97 Node) + **400** generated configs (364 matched Vite, 36 refused) |
 | `@vitejs/plugin-react` build matrix ([`test/react.test.mjs`](test/react.test.mjs)) | **15 / 15** checks (13 builds 6.0.0–6.4.0 native + 2 modified-runtime fallbacks) |
-| Security parity ([`test/security.test.mjs`](test/security.test.mjs)) | **14 / 14** checks match Vite (10 native, 1 Node handover, 3 Node API) |
+| Security parity ([`test/security.test.mjs`](test/security.test.mjs)) | **14 / 14** checks match Vite (**11 native** incl. `server.fs.deny` globs, 1 Node handover, 2 Node API) |
 | Vite's Node unit tests + Blood WASM specs ([`test/unit.mjs`](test/unit.mjs)) | **89 / 89** files, **1,408** passed (7 skipped) |
 | Package install, overrides, exports, types & CLI ([`test/package.test.mjs`](test/package.test.mjs)) | **28 / 28** checks passed |
 | Scripts & release integrity ([`test/scripts.test.mjs`](test/scripts.test.mjs)) | **7 / 7** checks passed |
@@ -131,10 +155,15 @@ You need Node 22.15 or newer, git, [Blood](https://github.com/anomalyco/blood) 0
 node scripts/build.mjs                # builds native binary + packages/blood-vite
 node scripts/build.mjs --native       # rebuilds only the native binary for this system
 
+cd native/rust/blood && blood test
 cd native && blood check && blood lint && blood test
 node test/decision.test.mjs
 node test/security.test.mjs
+node test/sass.test.mjs
 node test/tailwind.test.mjs
+node test/build-preview.test.mjs
+node test/tanstack/routes-parity.mjs
+node test/tanstack/oracle.mjs
 node test/projects.test.mjs
 node test/templates/run.mjs
 node test/transform/run.mjs --native
@@ -149,16 +178,18 @@ node test/worker.test.mjs
 Benchmarks:
 
 ```sh
-node scripts/bench.mjs --rounds 7
+node scripts/bench.mjs --rounds 5
+node scripts/bench-build.mjs --rounds 5
+node test/tanstack/oracle.mjs --bench
 node scripts/bench-scale.mjs --rounds 5 --sizes 5,250,1000
 ```
 
 Repository layout:
 
 ```
-native/server/          the native Blood dev server
-native/rust/            static C-ABI library wrapping Rolldown, Oxc, oxc_resolver, Lightning CSS
-native/package/         launcher, native probe, and Tailwind CSS worker (css-worker.mjs)
+native/server/          the native Blood CLI, dev server, builder, preview server, and TanStack Start support
+native/rust/            static C-ABI library wrapping Rolldown 1.5.1, Oxc, oxc_resolver, Lightning CSS, and grass_compiler
+native/package/         launcher, native probe, Tailwind CSS worker (css-worker.mjs), and TanStack SSR/RPC worker (tanstack-ssr-worker.mjs)
 native/fixtures/        recorded Vite 8.4.5 HTTP/WS/HMR contract suite
 engine/upstream.json    the Vite release this is built from
 engine/patches/         patches to Vite's files for the Node/WASM fallback engine
