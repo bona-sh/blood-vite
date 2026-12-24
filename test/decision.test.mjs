@@ -270,6 +270,10 @@ const table = [
   ["preact() with reactAliasesEnabled", preact("{ reactAliasesEnabled: false }"), /`@preact\/preset-vite` with options/, { preact: true }],
   ["preact() twice", TS("{ plugins: [preact(), preact()] }", PREACT), /`@preact\/preset-vite` twice/, { preact: true }],
   ["preact() with react()", TS("{ plugins: [react(), preact()] }", `${REACT}${PREACT}`), /`@preact\/preset-vite` with `@vitejs\/plugin-react`/, { preact: true }],
+  ["react() with solid()", TS("{ plugins: [react(), solid()] }", `${REACT}${SOLID_V3}`), /`@solidjs\/vite-plugin` with `@vitejs\/plugin-react`/],
+  ["preact() with svelte()", TS("{ plugins: [preact(), svelte()] }", `${PREACT}${SVELTE}`), /`@sveltejs\/vite-plugin-svelte` with `@preact\/preset-vite`/, { preact: true, withSvelte: true }],
+  ["vue() with svelte()", TS("{ plugins: [vue(), svelte()] }", `${VUE}${SVELTE}`), /`@sveltejs\/vite-plugin-svelte` with `@vitejs\/plugin-vue`/, { withSvelte: true }],
+  ["react() with vue()", TS("{ plugins: [react(), vue()] }", `${REACT}${VUE}`), /`@vitejs\/plugin-vue` with `@vitejs\/plugin-react`/],
   ["preact() not installed", preact(), /`@preact\/preset-vite` is not installed/],
   ["preact() without @prefresh/core", preact(), /`@preact\/preset-vite` is not installed/, { preact: true, without: ["@prefresh"] }],
   ["preact() without preact", preact(), /`@preact\/preset-vite` is not installed/, { preact: true, without: ["preact"] }],
@@ -342,10 +346,16 @@ function make(files, { folder, cwd = ".", without = [], patch = {}, preact: with
   }
   if (!without.includes("vite-plugin-solid")) {
     fs.mkdirSync(path.join(into, "vite-plugin-solid"), { recursive: true });
-    fs.mkdirSync(path.join(into, "@babel/core"), { recursive: true });
-    fs.mkdirSync(path.join(into, "babel-preset-solid"), { recursive: true });
-    fs.writeFileSync(path.join(into, "@babel/core/package.json"), '{"name":"@babel/core","type":"module"}');
-    fs.writeFileSync(path.join(into, "babel-preset-solid/package.json"), '{"name":"babel-preset-solid","type":"module"}');
+    const babelScope = path.join(into, "@babel");
+    const babelIsSymlink = fs.existsSync(babelScope) && fs.lstatSync(babelScope).isSymbolicLink();
+    if (!babelIsSymlink && !fs.existsSync(path.join(into, "@babel/core/package.json"))) {
+      fs.mkdirSync(path.join(into, "@babel/core"), { recursive: true });
+      fs.writeFileSync(path.join(into, "@babel/core/package.json"), '{"name":"@babel/core","type":"module"}');
+    }
+    if (!fs.existsSync(path.join(into, "babel-preset-solid/package.json"))) {
+      fs.mkdirSync(path.join(into, "babel-preset-solid"), { recursive: true });
+      fs.writeFileSync(path.join(into, "babel-preset-solid/package.json"), '{"name":"babel-preset-solid","type":"module"}');
+    }
     fs.writeFileSync(path.join(into, "vite-plugin-solid/package.json"), '{"name":"vite-plugin-solid","type":"module","exports":{".":"./index.js"}}');
     fs.writeFileSync(
       path.join(into, "vite-plugin-solid/index.js"),

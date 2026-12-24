@@ -101,26 +101,27 @@ pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Imp
             } else {
                 ""
             }
-            if !abs.is_empty() && conf.is_file(abs) { return .Some("$abs$query_part") }
+            if !abs.is_empty() && abs.ends_with(".vue") && conf.is_file(abs) { return .Some("$abs$query_part") }
             return .None
         }
     }
     if !c.svelte.is_empty() && url.is_svelte_style(spec) {
         let clean = url.clean(spec).to_owned()
         let query: str = spec[clean.len()..].clone()
-        if clean.starts_with("/@fs/") {
-            let abs: str = clean[4..].clone()
-            if conf.is_file(abs) { return .Some("$abs$query") }
+        let abs: str = if clean.starts_with("/@fs/") {
+            url.normalize(clean[4..].clone())
+        } else if clean.starts_with("${c.root}/") {
+            url.normalize(clean)
+        } else if clean.starts_with("/") {
+            let norm = url.normalize(clean)
+            if conf.is_file(norm) { norm } else { conf.resolve_path(c.root, clean[1..].clone()) }
+        } else if clean.starts_with(".") && importer.starts_with("/") {
+            conf.resolve_path(url.dir(url.clean(importer)).to_owned(), clean)
+        } else {
+            ""
         }
-        if clean.starts_with("/") {
-            if conf.is_file(clean) { return .Some(spec.clone()) }
-            let in_root = "${c.root}$clean"
-            if conf.is_file(in_root) { return .Some("$in_root$query") }
-        }
-        if clean.starts_with(".") && importer.starts_with("/") {
-            let abs = conf.resolve_path(url.dir(url.clean(importer)).to_owned(), clean)
-            if conf.is_file(abs) { return .Some("$abs$query") }
-        }
+        if !abs.is_empty() && abs.ends_with(".svelte") && conf.is_file(abs) { return .Some("$abs$query") }
+        return .None
     }
     if !c.tanstack_start.is_empty() {
         if spec == tanstack.DEV_CLIENT_ENTRY || spec == tanstack.DEV_CLIENT_ENTRY_VIRTUAL { return .Some(tanstack.DEV_CLIENT_ENTRY_VIRTUAL) }

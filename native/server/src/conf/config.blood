@@ -1093,6 +1093,15 @@ priv fn apply_tanstack_defaults(mut c: Config) {
     }
 }
 
+priv fn active_framework(c: Config) -> Option<str> {
+    if !c.react.is_empty() { return .Some("@vitejs/plugin-react") }
+    if !c.preact.is_empty() { return .Some("@preact/preset-vite") }
+    if !c.vue.is_empty() { return .Some("@vitejs/plugin-vue") }
+    if !c.svelte.is_empty() { return .Some("@sveltejs/vite-plugin-svelte") }
+    if !c.solid.is_empty() { return .Some(if c.solid_kind == "v3" { "@solidjs/vite-plugin" } else { "vite-plugin-solid" }) }
+    .None
+}
+
 priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails { Decline } {
     match v {
         .List(list) => for one in list { f.plugins(one, mut c)? }
@@ -1100,7 +1109,7 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
         .Plugin { package, options } => {
             if package == "@vitejs/plugin-react" {
                 if !c.react.is_empty() { fail f.no("the plugin `$package` twice") }
-                if !c.preact.is_empty() { fail f.no("the plugin `$package` with `@preact/preset-vite`") }
+                if active_framework(c) is .Some(other) { fail f.no("the plugin `$package` with `$other`") }
                 for o in options {
                     if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
                     fail f.no("the plugin `$package` with options")
@@ -1108,7 +1117,8 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
                 c.react = react_dir(f.path) ?? { fail f.no("the plugin `$package` in a version that is not known") }
             } else if package == "@preact/preset-vite" {
                 if !c.preact.is_empty() { fail f.no("the plugin `$package` twice") }
-                if !c.react.is_empty() { fail f.no("the plugin `$package` with `@vitejs/plugin-react`") }
+                if active_framework(c) is .Some(other) { fail f.no("the plugin `$package` with `$other`") }
+                if !c.tanstack_start.is_empty() { fail f.no("the plugin `$package` with `@tanstack/react-start/plugin/vite`") }
                 for o in options {
                     if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
                     fail f.no("the plugin `$package` with options")
@@ -1116,6 +1126,8 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
                 c.preact = preact_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
             } else if package == "@vitejs/plugin-vue" {
                 if !c.vue.is_empty() { fail f.no("the plugin `$package` twice") }
+                if active_framework(c) is .Some(other) { fail f.no("the plugin `$package` with `$other`") }
+                if !c.tanstack_start.is_empty() { fail f.no("the plugin `$package` with `@tanstack/react-start/plugin/vite`") }
                 for o in options {
                     if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
                     fail f.no("the plugin `$package` with options")
@@ -1130,6 +1142,8 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
                 c.tailwind = tailwind_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
             } else if package == "@sveltejs/vite-plugin-svelte" {
                 if !c.svelte.is_empty() { fail f.no("the plugin `$package` twice") }
+                if active_framework(c) is .Some(other) { fail f.no("the plugin `$package` with `$other`") }
+                if !c.tanstack_start.is_empty() { fail f.no("the plugin `$package` with `@tanstack/react-start/plugin/vite`") }
                 for o in options {
                     if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
                     fail f.no("the plugin `$package` with options")
@@ -1144,6 +1158,7 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
                 c.tsconfig_paths_plugin = tsconfig_paths_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
             } else if package == "@tanstack/react-start/plugin/vite" {
                 if !c.tanstack_start.is_empty() { fail f.no("the plugin `$package` twice") }
+                if active_framework(c) is .Some(other) && other != "@vitejs/plugin-react" { fail f.no("the plugin `$package` with `$other`") }
                 for o in options {
                     if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
                     fail f.no("the plugin `$package` with options")
@@ -1151,6 +1166,8 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
                 c.tanstack_start = tanstack_start_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
             } else if package == "@solidjs/vite-plugin" || package == "vite-plugin-solid" {
                 if !c.solid.is_empty() { fail f.no("the plugin `$package` twice") }
+                if active_framework(c) is .Some(other) { fail f.no("the plugin `$package` with `$other`") }
+                if !c.tanstack_start.is_empty() { fail f.no("the plugin `$package` with `@tanstack/react-start/plugin/vite`") }
                 for o in options {
                     if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
                     fail f.no("the plugin `$package` with options")

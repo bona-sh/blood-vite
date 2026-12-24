@@ -49,9 +49,10 @@ pub fn may_load(site: state.Site, path: str) -> bool needs { state.State } {
     let c = site.config
     if !c.fs_strict { return true }
     if path.contains(":") { return false }
-    if is_denied(c, if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }) { return false }
-    if in_fs_allow(c, path) { return true }
-    state.State.is_allowed(path)
+    let norm = url.normalize(path)
+    if is_denied(c, if norm.ends_with("/") { norm[0..norm.len() - 1].clone() } else { norm.clone() }) { return false }
+    if in_fs_allow(c, norm) { return true }
+    state.State.is_allowed(norm)
 }
 
 /// `server.fs.deny`: matches `path` against `c.fs_deny` using Vite's `picomatch` semantics

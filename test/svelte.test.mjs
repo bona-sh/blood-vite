@@ -13,6 +13,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { differences, program, startCommand, valuesOf } from "./native.mjs";
@@ -390,6 +392,44 @@ try {
     const whoWarm = warm.who();
     assert(whoWarm.node === null && !whoWarm.wrong, `expected pure native zero-Node warm boot, got ${JSON.stringify(whoWarm)}`);
     console.log("ok  warm restart served Svelte 5 app from disk cache with ZERO Node processes");
+
+    // ---- 6b. Security: `?svelte&type=style&lang.css` MUST NOT bypass server.fs.strict / .. traversal ----
+    const outsideDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "bv-svelte-secret-")));
+    const outsideSvelte = path.join(outsideDir, "outside-secret.svelte");
+    const outsideJson = path.join(outsideDir, "outside-secret.json");
+    fs.writeFileSync(outsideSvelte, "<style>.x { content: 'SUPER_SECRET_CSS_67890'; }</style>\n");
+    fs.writeFileSync(outsideJson, '{"secret":"SUPER_SECRET_LEAK_12345"}\n');
+    const rawGet = (reqPath) =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          { host: "localhost", port: warm.port, method: "GET", path: reqPath, headers: { Host: `localhost:${warm.port}`, Accept: "text/css" } },
+          (res) => {
+            let body = "";
+            res.setEncoding("utf8");
+            res.on("data", (c) => (body += c));
+            res.on("end", () => resolve({ status: res.statusCode, body }));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    try {
+      const relSvelte = path.relative(path.join(root, "src"), outsideSvelte).replaceAll("\\", "/");
+      const relJson = path.relative(path.join(root, "src"), outsideJson).replaceAll("\\", "/");
+      for (const reqPath of [
+        `/src/${relSvelte}?svelte&type=style&lang.css`,
+        `/src/${relJson}?svelte&type=style&lang.css`,
+        `/@fs${root}/src/${relSvelte}?svelte&type=style&lang.css`,
+        `/@fs${outsideSvelte}?svelte&type=style&lang.css`,
+      ]) {
+        const { status, body } = await rawGet(reqPath);
+        assert(status === 403 || status === 404, `expected 403/404 for ${reqPath}, got ${status}`);
+        assert(!body.includes("SUPER_SECRET"), `secret leaked in response for ${reqPath}`);
+      }
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+    console.log("ok  Svelte virtual style resolver blocks ../ and non-.svelte server.fs.strict traversal");
 
     // ---- 7. On-demand spawn on live edit after warm boot + SIGKILL leaves zero orphans ----
     const appFile = path.join(root, "src/App.svelte");
