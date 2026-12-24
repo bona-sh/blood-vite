@@ -211,6 +211,56 @@ priv fn strip_jsonc(s: str) -> str {
     text.of(move out2)
 }
 
+/// Extracts `compilerOptions.paths` entries from the nearest `tsconfig.json` as `conf.Alias`
+/// pairs (for Sass `@use`/`@import` resolution when `resolve.tsconfigPaths` or `vite-tsconfig-paths`
+/// is enabled). Appended after `resolve.alias` so `resolve.alias` always takes precedence (OJ trap #50).
+pub fn tsconfig_aliases(c: conf.Config, importer: str) -> Vec<conf.Alias> needs { std.sys.Fs } {
+    let out: Vec<conf.Alias> = []
+    if !c.tsconfig_paths && c.tsconfig_paths_plugin.is_empty() { return out }
+    let dir: str = if importer.starts_with("/") { url.dir(url.clean(importer)).to_owned() } else { c.root.clone() }
+    loop {
+        let candidate = if dir == "/" { "/tsconfig.json" } else { "$dir/tsconfig.json" }
+        if conf.is_file(candidate) {
+            collect_tsconfig_aliases(candidate, mut out)
+            if !out.is_empty() { return out }
+        }
+        if dir == c.root || dir == "/" || dir.is_empty() { return out }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+priv fn collect_tsconfig_aliases(tsconfig_path: str, mut out: Vec<conf.Alias>) needs { std.sys.Fs } {
+    let raw = (try std.sys.Fs.read_text(tsconfig_path)).ok() ?? { return }
+    let clean = if raw.starts_with("\u{feff}") { raw[3..].clone() } else { raw }
+    let parsed = (try std.json.Value.parse(strip_jsonc(clean))).ok() ?? { return }
+    let .Some(co) = parsed.get_view("compilerOptions") else { return }
+    let .Some(paths_val) = co.get_view("paths") else { return }
+    let std.json.Value.Object { keys, values } = paths_val else { return }
+    let tsconfig_dir: str = url.dir(tsconfig_path).to_owned()
+    let base_dir: str = if co.get_view("baseUrl") is .Some(bu) && bu.as_str() is .Some(b) && !b.is_empty() {
+        conf.resolve_path(tsconfig_dir, b)
+    } else { tsconfig_dir }
+    for i in 0..keys.len() {
+        let key: view str = keys[i]
+        let std.json.Value.List { items } = values[i] else { continue }
+        for j in 0..items.len() {
+            let .Some(target) = items[j].as_str() else { continue }
+            if !key.contains("*") {
+                out.push(conf.Alias { find: key.to_owned(), to: conf.resolve_path(base_dir, target) })
+            } else if key.ends_with("*") && target.ends_with("*") {
+                let find_prefix = key[0..key.len() - 1].clone()
+                let tgt_prefix = target[0..target.len() - 1].clone()
+                while find_prefix.ends_with("/") { find_prefix = find_prefix[0..find_prefix.len() - 1].clone() }
+                if !find_prefix.is_empty() {
+                    let resolved_to = conf.resolve_path(base_dir, tgt_prefix)
+                    while resolved_to.len() > 1 && resolved_to.ends_with("/") { resolved_to = resolved_to[0..resolved_to.len() - 1].clone() }
+                    out.push(conf.Alias { find: find_prefix, to: resolved_to })
+                }
+            }
+        }
+    }
+}
+
 /// Resolves a glob pattern prefix through the nearest `tsconfig.json`'s `compilerOptions.paths`
 /// when `resolve.tsconfigPaths` (or `vite-tsconfig-paths`) is active.
 pub fn tsconfig_glob_alias(c: conf.Config, pat: str, importer: str) -> Option<str> needs { std.sys.Fs } {

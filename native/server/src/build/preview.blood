@@ -159,6 +159,31 @@ priv fn accepts_html(r: http.Request) -> bool {
     accept.contains("text/html") || accept.contains("*/*")
 }
 
+priv fn preview_without_port(host: str) -> str {
+    let at = host.len()
+    while at > 0 && text.is_digit(host.byte(at - 1)) { at -= 1 }
+    if at > 0 && at < host.len() && host.byte(at - 1) == ':' { host[0..at - 1].clone() } else { host.clone() }
+}
+
+/// Validates the `Host` header against Vite's preview host rules (CVE-2025-24010).
+priv fn is_preview_host_allowed(c: PreviewConfig, given: Option<view str>) -> bool {
+    let .Some(raw) = given else { return true }
+    if raw == "localhost" || raw.starts_with("localhost:") || raw == "127.0.0.1" || raw.starts_with("127.0.0.1:") { return true }
+    let low = text.lower(raw)
+    if low.starts_with("file:") { return true }
+    if text.find(low, "-extension:") is .Some(at) && at > 0 { return true }
+    let host: str = text.trim(raw).to_owned()
+    if host.starts_with("[") {
+        let .Some(end) = text.find(host, "]") else { return false }
+        return (try std.sys.IpAddr.parse(host[1..end])).ok() is .Some(ip) && ip.family() == .V6
+    }
+    let name: str = host[0..text.find(host, ":") ?? host.len()].clone()
+    if (try std.sys.IpAddr.parse(name)).ok() is .Some(ip) && ip.family() == .V4 { return true }
+    if name == "localhost" || name.ends_with(".localhost") { return true }
+    if c.host is .Name(h) && h == name { return true }
+    false
+}
+
 /// Handles a single HTTP request for `vite preview`.
 pub fn handle_preview_request(c: PreviewConfig, r: http.Request) -> http.Answer needs { std.sys.Fs } {
     let cors = cors_headers(c, r)
@@ -169,6 +194,13 @@ pub fn handle_preview_request(c: PreviewConfig, r: http.Request) -> http.Answer 
         if !req_headers.is_empty() { put_header(mut a, "Access-Control-Allow-Headers", req_headers) }
         put_header(mut a, "Content-Length", "0")
         apply_config_headers(mut a, c)
+        return a
+    }
+    if !is_preview_host_allowed(c, r.header("host")) {
+        let host = text.quote(preview_without_port(r.value("host").to_owned()))
+        let said = "Blocked request. This host ($host) is not allowed.\nTo allow this host, add $host to `preview.allowedHosts` in vite.config.js."
+        let a = http.Answer { status: 403, headers: cors.clone(), body: std.bytes.of_str(said), length: .Chunked }
+        put_header(mut a, "Content-Type", "text/plain")
         return a
     }
     if r.method != "GET" && r.method != "HEAD" { return not_found(c, cors) }

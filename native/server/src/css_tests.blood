@@ -388,6 +388,14 @@ test "native Sass/SCSS: .scss, .sass indented, _partial @use/@import, .module.sc
             assert sres.code.contains(".panel {") && sres.code.contains("color: #2563eb;")
             assert sres.code.contains(".panel:hover {") && sres.deps.contains("$root/src/_vars.scss")
 
+            // 3b. Sass + resolve.tsconfigPaths (`@use '@/vars'`)
+            write_file(root, "tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"./src/*\"]}}}")?
+            let ts_site = site.clone()
+            ts_site.config.tsconfig_paths = true
+            let ts_files: Vec<graph.Stamp> = []
+            let ts_res = compile(ts_site, "$root/src/app.scss", "@use '@/vars';\n.ts { color: vars.$$brand; }\n", mut ts_files)?
+            assert ts_res.code.contains("color: #2563eb") && ts_res.deps.contains("$root/src/_vars.scss")
+
             // 4. .module.scss -> Sass compiled first, then scoped by Lightning CSS
             let mod_src = "@use './vars';\n.card {\n  color: vars.$$brand;\n  .title { font-weight: bold; }\n}\n"
             let mfiles: Vec<graph.Stamp> = []

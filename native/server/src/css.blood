@@ -171,16 +171,27 @@ priv fn compile_sass(mut ctx: Ctx, file: str, source: str, lang: str) -> str nee
     opts.push_byte(',')
     opts.push_str(text.quote(ctx.site.config.root))
     opts.push_byte(']')
-    if !ctx.site.config.aliases.is_empty() {
+    let all_aliases: Vec<conf.Alias> = []
+    for a in ctx.site.config.aliases { all_aliases.push(a.clone()) }
+    for a in resolve.tsconfig_aliases(ctx.site.config, file) { all_aliases.push(a.clone()) }
+    if !all_aliases.is_empty() {
         opts.push_str(",\"aliases\":[")
-        for i in 0..ctx.site.config.aliases.len() {
-            let a = ctx.site.config.aliases[i].clone()
-            if i > 0 { opts.push_byte(',') }
+        let emitted: u64 = 0
+        for i in 0..all_aliases.len() {
+            let a = all_aliases[i].clone()
+            let f = a.find.clone()
+            while f.starts_with("/") { f = f[1..].clone() }
+            while f.ends_with("/") { f = f[0..f.len() - 1].clone() }
+            if f.is_empty() { continue }
+            let to = conf.resolve_path(ctx.site.config.root, a.to)
+            while to.len() > 1 && to.ends_with("/") { to = to[0..to.len() - 1].clone() }
+            if emitted > 0 { opts.push_byte(',') }
             opts.push_str("{\"find\":")
-            opts.push_str(text.quote(a.find))
+            opts.push_str(text.quote(f))
             opts.push_str(",\"to\":")
-            opts.push_str(text.quote(a.to))
+            opts.push_str(text.quote(to))
             opts.push_byte('}')
+            emitted += 1
         }
         opts.push_byte(']')
     }

@@ -1025,12 +1025,12 @@ priv fn generate_from_files(files: Vec<str>, opts: Options = Options {}) -> Gene
     }
 
     // Route imports.
-    out.push_str("import { Route as rootRouteImport } from '${root_import_path}'\n")
+    out.push_str("import { Route as rootRouteImport } from '${esc_sq(root_import_path)}'\n")
     for idx in sorted_indices {
         let n = nodes[idx].clone()
         if n.is_virtual { continue }
         let imp = import_specifier_for(n.file_path, opts)
-        out.push_str("import { Route as ${n.variable_name}RouteImport } from '${imp}'\n")
+        out.push_str("import { Route as ${n.variable_name}RouteImport } from '${esc_sq(imp)}'\n")
     }
     out.push_str("\n")
 
@@ -1039,7 +1039,7 @@ priv fn generate_from_files(files: Vec<str>, opts: Options = Options {}) -> Gene
         for idx in sorted_indices {
             let n = nodes[idx].clone()
             if !n.is_virtual { continue }
-            out.push_str("const ${n.variable_name}RouteImport = createFileRoute('${n.route_path}')()\n")
+            out.push_str("const ${n.variable_name}RouteImport = createFileRoute('${esc_sq(n.route_path)}')()\n")
         }
         out.push_str("\n")
     }
@@ -1051,9 +1051,9 @@ priv fn generate_from_files(files: Vec<str>, opts: Options = Options {}) -> Gene
         let p_var = parent_var_name(nodes, n)
         let include_path = !n.is_non_path || (n.fs_type == .PathlessLayout && !n.cleaned_path.is_empty())
         out.push_str("const ${n.variable_name}Route = ${n.variable_name}RouteImport.update({\n")
-        out.push_str("  id: '${n.path}',\n")
+        out.push_str("  id: '${esc_sq(n.path)}',\n")
         if include_path {
-            out.push_str("  path: '${n.cleaned_path}',\n")
+            out.push_str("  path: '${esc_sq(n.cleaned_path)}',\n")
         }
         out.push_str("  getParentRoute: () => ${p_var},\n")
         out.push_str("}${as_any})")
@@ -1237,6 +1237,11 @@ priv fn scan_and_generate(routes_dir: str, opts: Options = Options {}) -> Genera
 }
 
 /// Encode `Generated` metadata + generated TypeScript source as JSON for differential harnesses.
+priv fn esc_sq(s: str) -> str {
+    if !s.contains("'") && !s.contains("\\") { return s.clone() }
+    s.replace("\\", "\\\\").replace("'", "\\'")
+}
+
 priv fn generated_to_json(g: Generated) -> str {
     let out = std.bytes.Bytes.with_capacity(g.code.len() + 1024)
     out.push_str("{\"rootFilePath\":${text.quote(g.root_file_path)},\"rootImportPath\":${text.quote(g.root_import_path)},\"routes\":[")

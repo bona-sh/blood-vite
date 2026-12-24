@@ -255,3 +255,34 @@ test "native build falls back cleanly on unsupported features" {
         assert end2 is .Fallback { .. }
     }
 }
+
+test "native preview blocks disallowed Host headers (CVE-2025-24010)" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bv-preview-host")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.write_text("$root/index.html", "<h1>ok</h1>")?
+        let cfg = PreviewConfig {
+            root: root.clone(), out_dir: root.clone(), base: "/", raw_base: "/"
+            host: conf.Host.Default, port: 4173, strict_port: false, cors: true, cors_any: false
+            headers: conf.Vars {}, log_level: term.Level.Silent, clear_screen: false
+            product: "BLOOD-VITE", version: conf.VERSION
+        }
+        let evil = http.Request {
+            method: "GET", target: "/"
+            headers: [http.Header { name: "host", value: "evil.example.com" }, http.Header { name: "accept", value: "text/html" }]
+            keep_alive: true, upgrade: false
+        }
+        let res_evil = handle_preview_request(cfg, evil)
+        assert res_evil.status == 403
+        assert std.text.from_utf8_lossy(res_evil.body.view_of()).contains("not allowed")
+
+        let good = http.Request {
+            method: "GET", target: "/"
+            headers: [http.Header { name: "host", value: "localhost:4173" }, http.Header { name: "accept", value: "text/html" }]
+            keep_alive: true, upgrade: false
+        }
+        let res_good = handle_preview_request(cfg, good)
+        assert res_good.status == 200
+    }
+}
