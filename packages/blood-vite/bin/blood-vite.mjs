@@ -24,11 +24,11 @@ let lazy = false;
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "-v" || a === "--version") {
-    console.log("blood-vite/0.1.1");
+    console.log("blood-vite/0.1.2");
     process.exit(0);
   }
   if (a === "-h" || a === "--help") {
-    console.log(`blood-vite v0.1.1 — Drop-in Vite dev server rewritten in Blood (Native + WASM)
+    console.log(`blood-vite v0.1.2 — Drop-in Vite dev server rewritten in Blood (Native + WASM)
 
 Usage: blood-vite [dev] [root] [options]
 
