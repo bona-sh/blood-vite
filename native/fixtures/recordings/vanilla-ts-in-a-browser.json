@@ -1,0 +1,74 @@
+{
+ "first load": {
+  "requests": [
+   "200 Document /",
+   "200 Image /src/assets/hero.png",
+   "200 Image /src/assets/vite.svg",
+   "200 Other /icons.svg",
+   "200 Script /<client>/env.mjs",
+   "200 Script /@vite/client",
+   "200 Script /src/assets/hero.png?import",
+   "200 Script /src/assets/typescript.svg?import",
+   "200 Script /src/assets/vite.svg?import",
+   "200 Script /src/counter.ts",
+   "200 Script /src/main.ts",
+   "200 Script /src/style.css"
+  ],
+  "says": [
+   "debug: [vite] connected.",
+   "debug: [vite] connecting..."
+  ],
+  "overlay": 0
+ },
+ "edit of a module": {
+  "requests": [
+   "200 Document /",
+   "200 Script /src/counter.ts?t=<t>",
+   "200 Script /src/main.ts?t=<t>",
+   "304 Image /src/assets/hero.png",
+   "304 Image /src/assets/vite.svg",
+   "304 Other /icons.svg",
+   "304 Script /<client>/env.mjs",
+   "304 Script /@vite/client",
+   "304 Script /src/assets/hero.png?import",
+   "304 Script /src/assets/typescript.svg?import",
+   "304 Script /src/assets/vite.svg?import",
+   "304 Script /src/style.css"
+  ],
+  "says": [
+   "debug: [vite] connected.",
+   "debug: [vite] connecting..."
+  ],
+  "overlay": 0
+ },
+ "CSS edit": {
+  "requests": [
+   "200 Script /src/style.css?t=<t>"
+  ],
+  "says": [
+   "debug: [vite] hot updated: /src/style.css"
+  ],
+  "overlay": 0
+ },
+ "HTML edit": {
+  "requests": [
+   "200 Document /",
+   "200 Script /src/main.ts?t=<t>",
+   "304 Image /src/assets/hero.png",
+   "304 Image /src/assets/vite.svg",
+   "304 Other /icons.svg",
+   "304 Script /<client>/env.mjs",
+   "304 Script /@vite/client",
+   "304 Script /src/assets/hero.png?import",
+   "304 Script /src/assets/typescript.svg?import",
+   "304 Script /src/assets/vite.svg?import",
+   "304 Script /src/counter.ts?t=<t>",
+   "304 Script /src/style.css?t=<t>"
+  ],
+  "says": [
+   "debug: [vite] connected.",
+   "debug: [vite] connecting..."
+  ],
+  "overlay": 0
+ }
+}

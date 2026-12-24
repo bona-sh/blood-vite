@@ -1,0 +1,170 @@
+{
+ "first load": {
+  "requests": [
+   "200 Document /",
+   "200 Image /src/assets/hero.png",
+   "200 Image /src/assets/react.svg",
+   "200 Image /src/assets/vite.svg",
+   "200 Other /icons.svg",
+   "200 Script /<client>/env.mjs",
+   "200 Script /@react-refresh",
+   "200 Script /@vite/client",
+   "200 Script /node_modules/.vite/deps/react-DgVJeC5g.js?v=<v>",
+   "200 Script /node_modules/.vite/deps/react-dom-CFuoV50Q.js?v=<v>",
+   "200 Script /node_modules/.vite/deps/react-dom_client.js?v=<v>",
+   "200 Script /node_modules/.vite/deps/react.js?v=<v>",
+   "200 Script /node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>",
+   "200 Script /src/App.css",
+   "200 Script /src/App.tsx",
+   "200 Script /src/assets/hero.png?import",
+   "200 Script /src/assets/react.svg?import",
+   "200 Script /src/assets/vite.svg?import",
+   "200 Script /src/index.css",
+   "200 Script /src/main.tsx"
+  ],
+  "says": [
+   "debug: [vite] connected.",
+   "debug: [vite] connecting...",
+   "info: %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold"
+  ],
+  "overlay": 0
+ },
+ "reload": {
+  "requests": [
+   "304 Document /",
+   "304 Image /src/assets/hero.png",
+   "304 Image /src/assets/react.svg",
+   "304 Image /src/assets/vite.svg",
+   "304 Other /icons.svg",
+   "304 Script /<client>/env.mjs",
+   "304 Script /@react-refresh",
+   "304 Script /@vite/client",
+   "304 Script /src/App.css",
+   "304 Script /src/App.tsx",
+   "304 Script /src/assets/hero.png?import",
+   "304 Script /src/assets/react.svg?import",
+   "304 Script /src/assets/vite.svg?import",
+   "304 Script /src/index.css",
+   "304 Script /src/main.tsx",
+   "cache Script /node_modules/.vite/deps/react-DgVJeC5g.js?v=<v>",
+   "cache Script /node_modules/.vite/deps/react-dom-CFuoV50Q.js?v=<v>",
+   "cache Script /node_modules/.vite/deps/react-dom_client.js?v=<v>",
+   "cache Script /node_modules/.vite/deps/react.js?v=<v>",
+   "cache Script /node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>"
+  ],
+  "says": [
+   "debug: [vite] connected.",
+   "debug: [vite] connecting...",
+   "info: %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold"
+  ],
+  "overlay": 0
+ },
+ "component edit": {
+  "requests": [
+   "200 Script /src/App.tsx?t=<t>"
+  ],
+  "says": [
+   "debug: [vite] hot updated: /src/App.tsx"
+  ],
+  "overlay": 0
+ },
+ "the page after it": {
+  "counter": "Count is 1",
+  "edited": 1
+ },
+ "CSS edit": {
+  "requests": [
+   "200 Script /src/App.css?t=<t>"
+  ],
+  "says": [
+   "debug: [vite] hot updated: /src/App.css"
+  ],
+  "overlay": 0
+ },
+ "the page after the CSS edit": {
+  "counter": "Count is 1",
+  "outline": "rgb(1, 2, 3)"
+ },
+ "syntax error": {
+  "requests": [
+   "500 Script /src/App.tsx?t=<t>"
+  ],
+  "says": [
+   "debug: [vite] hot updated: /src/App.tsx",
+   "error: Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+   "error: [vite] Failed to reload /src/App.tsx. This could be due to syntax errors or importing non-existent modules. (see errors above)"
+  ],
+  "overlay": 1
+ },
+ "the syntax error is fixed": {
+  "requests": [
+   "200 Script /src/App.tsx?t=<t>"
+  ],
+  "says": [
+   "debug: [vite] hot updated: /src/App.tsx"
+  ],
+  "overlay": 0
+ },
+ "the page after the fix": {
+  "counter": "Count is 1"
+ },
+ "edit of the entry": {
+  "requests": [
+   "200 Document /",
+   "200 Script /src/main.tsx?t=<t>",
+   "304 Image /src/assets/hero.png",
+   "304 Image /src/assets/react.svg",
+   "304 Image /src/assets/vite.svg",
+   "304 Other /icons.svg",
+   "304 Script /<client>/env.mjs",
+   "304 Script /@react-refresh",
+   "304 Script /@vite/client",
+   "304 Script /src/App.css?t=<t>",
+   "304 Script /src/App.tsx?t=<t>",
+   "304 Script /src/assets/hero.png?import",
+   "304 Script /src/assets/react.svg?import",
+   "304 Script /src/assets/vite.svg?import",
+   "304 Script /src/index.css",
+   "cache Script /node_modules/.vite/deps/react-DgVJeC5g.js?v=<v>",
+   "cache Script /node_modules/.vite/deps/react-dom-CFuoV50Q.js?v=<v>",
+   "cache Script /node_modules/.vite/deps/react-dom_client.js?v=<v>",
+   "cache Script /node_modules/.vite/deps/react.js?v=<v>",
+   "cache Script /node_modules/.vite/deps/react_jsx-dev-runtime.js?v=<v>"
+  ],
+  "says": [
+   "debug: [vite] connected.",
+   "debug: [vite] connecting...",
+   "info: %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold",
+   "log: entry"
+  ],
+  "overlay": 0
+ },
+ "what the browser sends": {
+  "Document": {
+   "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+   "sec-fetch-dest": "document",
+   "sec-fetch-mode": "navigate",
+   "sec-fetch-site": "none",
+   "sec-fetch-user": "?1"
+  },
+  "Script": {
+   "accept": "*/*",
+   "origin": "http://localhost:<port>",
+   "sec-fetch-dest": "script",
+   "sec-fetch-mode": "cors",
+   "sec-fetch-site": "same-origin"
+  },
+  "Other": {
+   "accept": "image/jxl,image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+   "sec-fetch-dest": "image",
+   "sec-fetch-mode": "same-origin",
+   "sec-fetch-site": "same-origin"
+  },
+  "Image": {
+   "accept": "image/jxl,image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+   "sec-fetch-dest": "image",
+   "sec-fetch-mode": "no-cors",
+   "sec-fetch-site": "same-origin"
+  }
+ }
+}
