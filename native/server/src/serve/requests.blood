@@ -23,8 +23,11 @@ priv fn module(site: state.Site, asked: str, from: Option<From>) -> Got needs { 
         let job = if from is .Some(f) { state.Job.Http { conn: f.conn, request: f.request.clone() } } else { state.Job.Warm(asked.clone()) }
         match move state.State.begin(asked, id, false, move job) {
             .Wait => return .Parked
-            .Ready(b) => {
-                if is_fresh(b.files) { return .Ready(b) }
+            .Ready { built, warm } => {
+                if is_fresh(built.files) {
+                    for u in warm { state.State.later(.Warm(u.clone())) }
+                    return .Ready(built)
+                }
                 state.State.stale(id)
             }
             .Go { turn } => {

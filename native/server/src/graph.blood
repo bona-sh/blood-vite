@@ -28,6 +28,27 @@ pub struct Built {
     is_css: bool
     /// The files it is made of. When one is different, this is not valid any more.
     files: Vec<Stamp>
+    /// The modules of this server that it imports, for a new time in their URLs.
+    links: Vec<Link> = []
+}
+
+/// An import in `Built.code`, without its quotes.
+pub struct Link {
+    from: u64
+    to: u64
+    /// The URL of the module
+    module: str
+    /// It comes with this one, and not when the code asks for it.
+    direct: bool
+}
+
+/// What an invalidation left of a module.
+@derive(Copy, Eq, Show)
+pub enum Left {
+    All
+    /// The code, but the times in its imports are old.
+    Soft
+    Nothing
 }
 
 pub struct Module {
@@ -37,12 +58,21 @@ pub struct Module {
     importers: Vec<u64>
     imported: Vec<u64>
     accepted: Vec<u64>
+    /// Those of `imported` that an `import` statement names
+    direct: Vec<u64>
     self_accepting: bool
+    /// The stylesheet of a `<link>`
+    is_css: bool
     /// Not known before it was built once
     known: bool
     /// When it last changed, for `?t=`. 0 for never.
     hmr: u64
+    /// The page said already that it cannot take the last change.
+    refused: bool
     built: Option<Built>
+    left: Left
+    /// What was built, when `left` is `Soft`
+    before: Option<Built>
     building: bool
     /// Counts the changes, so that what was built of the text before is not kept.
     turn: u64
@@ -53,9 +83,13 @@ pub struct Graph {
     priv by_url: Map<str, u64>
     priv by_id: Map<str, u64>
     priv by_file: Map<str, Vec<u64>>
+    /// Modules with an import that is not there: a new file can be it.
+    priv unresolved: Set<u64>
+    /// No time is given twice.
+    priv time: u64
 }
 
-pub fn Graph.new() -> Graph { Graph { modules: [], by_url: Map.new(), by_id: Map.new(), by_file: Map.new() } }
+pub fn Graph.new() -> Graph { Graph { modules: [], by_url: Map.new(), by_id: Map.new(), by_file: Map.new(), unresolved: Set.new(), time: 0 } }
 
 /// The URL of a module without what is only for the browser.
 pub fn plain(asked: str) -> str {
@@ -64,6 +98,13 @@ pub fn plain(asked: str) -> str {
 }
 
 pub fn Graph.of_url(g: Graph, asked: str) -> Option<u64> { g.by_url.lookup(plain(asked)) }
+
+/// The modules of these URLs, as far as they are known.
+pub fn Graph.all_of(g: Graph, asked: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for u in asked { if g.of_url(u) is .Some(i) { out.push(i) } }
+    out
+}
 
 pub fn Graph.of_id(g: Graph, id: str) -> Option<u64> { g.by_id.lookup(id) }
 
@@ -94,8 +135,8 @@ priv fn Graph.add(mut g: Graph, raw: str, id: str, known: bool) -> u64 {
     same.push(i)
     g.by_file.insert(file.clone(), same)
     g.modules.push(Module {
-        url: name, id: id.clone(), file, importers: [], imported: [], accepted: [], self_accepting: false, known, hmr: 0
-        built: .None, building: false, turn: 0
+        url: name, id: id.clone(), file, importers: [], imported: [], accepted: [], direct: [], self_accepting: false
+        is_css: url.is_css(raw) && url.is_direct(raw), known, hmr: 0, refused: false, built: .None, left: .All, before: .None, building: false, turn: 0
     })
     i
 }
@@ -108,13 +149,16 @@ pub fn Graph.forget(mut g: Graph, id: str) {
     let urls: Vec<str> = []
     for u in g.by_url.keys_view() { if g.by_url.lookup(u) == .Some(i) { urls.push(u.clone()) } }
     for u in urls { let _ = g.by_url.remove(u) }
+    let _ = g.unresolved.remove(i)
     let rest: Vec<u64> = []
     for k in g.of_file(g.modules[i].file) { if k != i { rest.push(k) } }
     g.by_file.insert(g.modules[i].file.clone(), rest)
 }
 
-/// What `i` imports and accepts now. Gives back what nobody imports any more.
-pub fn Graph.link(mut g: Graph, i: u64, imported: Vec<u64>, accepted: Vec<u64>, self_accepting: bool) -> Vec<u64> {
+/// What `i` imports and accepts now. `direct` are those of `imported` that an `import` statement names.
+/// Gives back what nobody imports any more, which gets a new time: when it is imported again, it has to
+/// do again what it does.
+pub fn Graph.link(mut g: Graph, i: u64, imported: Vec<u64>, direct: Vec<u64>, accepted: Vec<u64>, self_accepting: bool, now: u64) -> Vec<u64> {
     g.modules[i].self_accepting = self_accepting
     g.modules[i].known = true
     let next: Vec<u64> = []
@@ -124,13 +168,186 @@ pub fn Graph.link(mut g: Graph, i: u64, imported: Vec<u64>, accepted: Vec<u64>, 
     }
     let before = std.mem.replace(mut g.modules[i].imported, next.clone())
     g.modules[i].accepted = accepted.clone()
+    g.modules[i].direct = direct.clone()
     let gone: Vec<u64> = []
     for d in before {
         if next.contains(d) { continue }
-        let rest: Vec<u64> = []
-        for x in g.modules[d].importers { if x != i { rest.push(x) } }
-        if rest.is_empty() { gone.push(d) }
-        g.modules[d].importers = rest
+        g.unlink(d, i)
+        if g.modules[d].importers.is_empty() { gone.push(d) }
     }
+    if gone.is_empty() { return gone }
+    let time = g.tick(now)
+    for d in gone { g.modules[d].hmr = time; g.modules[d].refused = false }
     gone
+}
+
+/// `i` does not import `d` any more.
+priv fn Graph.unlink(mut g: Graph, d: u64, i: u64) {
+    let rest: Vec<u64> = []
+    for x in g.modules[d].importers { if x != i { rest.push(x) } }
+    g.modules[d].importers = rest
+}
+
+/// `monotonicDateNow`. `now` is the clock in milliseconds.
+pub fn Graph.tick(mut g: Graph, now: u64) -> u64 {
+    g.time = std.num.max(now, g.time + 1)
+    g.time
+}
+
+/// `i` has an import that is not there.
+pub fn Graph.fail_import(mut g: Graph, i: u64) {
+    g.modules[i].self_accepting = false
+    g.modules[i].known = true
+    let _ = g.unresolved.insert(i)
+}
+
+/// `invalidateModule`: `i` and all that have to ask for it by another URL. `hmr` is the time that the
+/// pages are told, or 0.
+priv fn Graph.invalidate(mut g: Graph, i: u64, mut seen: Set<u64>, hmr: u64, soft: bool) {
+    let was = g.modules[i].left
+    if !soft {
+        g.modules[i].left = .Nothing
+        g.modules[i].before = .None
+    } else if was == .All {
+        g.modules[i].before = std.mem.replace(mut g.modules[i].built, Option.None)
+        g.modules[i].left = if g.modules[i].before.is_some() { .Soft } else { .Nothing }
+    }
+    if !seen.insert(i) && was == g.modules[i].left { return }
+    if hmr > 0 { g.modules[i].hmr = hmr; g.modules[i].refused = false }
+    g.modules[i].built = .None
+    g.modules[i].turn += 1
+    let importers = g.modules[i].importers.clone()
+    for k in importers {
+        if g.modules[k].accepted.contains(i) { continue }
+        g.invalidate(k, mut seen, hmr, (soft || g.modules[k].direct.contains(i)) && !g.modules[k].is_css)
+    }
+    let _ = g.unresolved.remove(i)
+}
+
+/// `invalidateAll`
+pub fn Graph.invalidate_all(mut g: Graph) {
+    let seen: Set<u64> = Set.new()
+    for i in 0..g.modules.len() { g.invalidate(i, mut seen, 0, false) }
+}
+
+/// The module again after a soft invalidation: only the times in its imports are new.
+/// `handleModuleSoftInvalidation`
+pub fn Graph.touch_up(mut g: Graph, i: u64) {
+    g.modules[i].left = .All
+    let .Some(old) = std.mem.replace(mut g.modules[i].before, Option.None) else { return }
+    let code = std.bytes.Bytes.with_capacity(old.code.len() + old.links.len() * 16)
+    let links: Vec<Link> = []
+    let at: u64 = 0
+    for l in old.links {
+        code.push_str(old.code[at..l.from])
+        let u: str = old.code[l.from..l.to].clone()
+        if g.of_url(l.module) is .Some(k) && g.modules[k].hmr > 0 { u = url.inject(url.without_timestamp(u), "t=${g.modules[k].hmr}") }
+        let from = code.len()
+        code.push_str(u)
+        links.push(Link { from, to: code.len(), module: l.module.clone(), direct: l.direct })
+        at = l.to
+    }
+    code.push_str(old.code[at..])
+    let new = text.of(move code)
+    g.modules[i].built = .Some(Built { etag: text.etag(std.bytes.of_str(new)), code: new, map: old.map.clone(), is_css: old.is_css, files: old.files.clone(), links })
+}
+
+/// What a change is for the pages.
+pub enum Effect {
+    /// No module is made of this file.
+    Unknown
+    /// None that a page has.
+    Nothing
+    /// `path` is `*` or the one page that is meant.
+    Reload { reason: str, path: str }
+    /// The message, and the URLs in it
+    Update { message: str, paths: Vec<str> }
+}
+
+/// A file is new, changed or gone: `handleHMRUpdate` without its plugins. `short` is its name in the project.
+pub fn Graph.change(mut g: Graph, kind: watch.Kind, file: str, short: str, now: u64) -> Effect {
+    let time = g.tick(now)
+    let roots = g.of_file(file)
+    if kind == .Delete {
+        for i in roots { for d in g.modules[i].imported.clone() { g.unlink(d, i) } }
+    } else if kind == .Update {
+        let seen: Set<u64> = Set.new()
+        for i in roots { g.invalidate(i, mut seen, 0, false) }
+    } else if kind == .Create {
+        for i in g.unresolved.items() { if !roots.contains(i) { roots.push(i) } }
+    }
+    if roots.is_empty() { return .Unknown }
+    g.update(roots, short, time, "")
+}
+
+/// A module that a page has cannot take its change, so those that import it have to: `invalidateModule`
+/// of the environment. Its file, or nothing when this was said before.
+pub fn Graph.refuse(mut g: Graph, asked: str) -> Option<u64> {
+    let .Some(i) = g.by_url.lookup(asked) else { return .None }
+    if !g.modules[i].self_accepting || g.modules[i].hmr == 0 || g.modules[i].refused { return .None }
+    g.modules[i].refused = true
+    .Some(i)
+}
+
+/// The importers of `i` are updated in its place. `first` is the module that began.
+pub fn Graph.update_importers(mut g: Graph, i: u64, short: str, first: str) -> Effect {
+    let roots: Vec<u64> = []
+    for k in g.modules[i].importers { if k != i { roots.push(k) } }
+    let time = g.modules[i].hmr
+    g.update(roots, short, time, first)
+}
+
+/// `updateModules`
+priv fn Graph.update(mut g: Graph, roots: Vec<u64>, short: str, time: u64, first: str) -> Effect {
+    let n = g.modules.len()
+    let flags: Vec<u32> = Vec.with_capacity(n)
+    let offsets: Vec<u32> = Vec.with_capacity(n + 1)
+    let edges: Vec<u32> = []
+    for i in 0..n {
+        flags.push(if !g.modules[i].known { N_NOT_ANALYZED } else if g.modules[i].self_accepting { N_SELF_ACCEPTING } else { 0 })
+        offsets.push(edges.len().to_u32())
+        for k in g.modules[i].importers { edges.push((k.to_u32() << 2) | (if g.modules[k].accepted.contains(i) { E_ACCEPTS } else { 0 })) }
+    }
+    offsets.push(edges.len().to_u32())
+    let starts: Vec<u32> = []
+    for i in roots { starts.push(i.to_u32()) }
+    let found = propagate(starts.view_of(), flags.view_of(), offsets.view_of(), edges.view_of())
+    let seen: Set<u64> = Set.new()
+    for i in roots { g.invalidate(i, mut seen, time, false) }
+
+    let message: str = ""
+    let paths: Vec<str> = []
+    let whole = roots.is_empty()
+    let reason: str = ""
+    let at: u64 = 0
+    for r in 0..roots.len() {
+        let end = at + found.counts[r].to_u64()
+        let from = at
+        at = end
+        if whole { continue }
+        if found.dead_end[r] { whole = true; continue }
+        if !first.is_empty() {
+            for b in from..end { if g.modules[found.boundaries[b].via.to_u64()].url == first { whole = true } }
+            if whole { reason = "circular import invalidate"; continue }
+        }
+        for b in from..end {
+            let one = found.boundaries[b]
+            let node = one.node.to_u64()
+            let path = g.modules[node].url.clone()
+            let via = g.modules[one.via.to_u64()].url.clone()
+            let explicit = !g.modules[node].is_css && !url.is_js(via) && !url.is_css(via)
+            message.push(if message.is_empty() { "{\"type\":\"update\",\"updates\":[" } else { "," })
+            message.push("{\"type\":\"${if g.modules[node].is_css { "css" } else { "js" }}-update\",\"timestamp\":$time,\"path\":${text.quote(path)},\"acceptedPath\":${text.quote(via)},\"explicitImportRequired\":$explicit,\"isWithinCircularImport\":${one.circular}")
+            if !first.is_empty() { message.push(",\"firstInvalidatedBy\":${text.quote(first)}") }
+            message.push("}")
+            if !paths.contains(path) { paths.push(path) }
+        }
+    }
+    // A page that is imported as a module is no page.
+    let page = short.ends_with(".html")
+    for i in roots { if !g.modules[i].is_css { page = false } }
+    if whole || page { return .Reload { reason, path: if !page || !message.is_empty() { "*" } else { "/$short" } } }
+    if message.is_empty() { return .Nothing }
+    message.push("]}")
+    .Update { message, paths }
 }

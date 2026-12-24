@@ -25,16 +25,16 @@ test "a module has one entry for all its URLs" {
 
 test "link knows who imports what, and what nobody imports any more" {
     let g = small()
-    assert g.link(0, [1, 2, 1], [], false).is_empty()
+    assert g.link(0, [1, 2, 1], [], [], false, 5).is_empty()
     assert g.modules[0].imported == [1, 2]
     assert g.modules[1].importers == [0]
-    assert g.link(0, [1], [], false) == [2]
+    assert g.link(0, [1], [], [], false, 5) == [2]
     assert g.modules[2].importers.is_empty()
 }
 
 test "forget leaves nothing behind but what is imported" {
     let g = small()
-    let _ = g.link(0, [1], [], false)
+    let _ = g.link(0, [1], [], [], false, 5)
     g.forget("/app/src/a.ts")
     assert g.of_url("/src/a.ts") == .Some(1)
     g.forget("/app/src/b.css")
@@ -43,4 +43,91 @@ test "forget leaves nothing behind but what is imported" {
     assert g.of_file("/app/src/b.css").is_empty()
     // What it is now is found out again.
     assert g.enter("/src/b.css", "/other/b.css", false) == 3
+}
+
+priv fn made(code: str, links: Vec<Link>) -> Built { Built { code: code.clone(), map: .Empty, etag: "", is_css: false, files: [], links: links.clone() } }
+
+/// main imports a and b.css, a imports b.css. All are built, and b.css accepts itself.
+priv fn running() -> Graph {
+    let g = small()
+    let _ = g.link(0, [1, 2], [1], [], false, 5)
+    let _ = g.link(1, [2], [2], [], false, 5)
+    let _ = g.link(2, [], [], [], true, 5)
+    g.modules[0].built = .Some(made("import \"/src/a.ts\"; import(\"/src/b.css\")", [Link { from: 8, to: 17, module: "/src/a.ts", direct: true }, Link { from: 28, to: 38, module: "/src/b.css", direct: false }]))
+    g.modules[1].built = .Some(made("a", []))
+    g.modules[2].built = .Some(made("b", []))
+    g
+}
+
+test "a change goes up to who accepts it" {
+    let g = running()
+    let .Update { message, paths } = g.change(.Update, "/app/src/b.css", "src/b.css", 1000) else { assert false; return }
+    assert message == "{\"type\":\"update\",\"updates\":[{\"type\":\"js-update\",\"timestamp\":1000,\"path\":\"/src/b.css\",\"acceptedPath\":\"/src/b.css\",\"explicitImportRequired\":false,\"isWithinCircularImport\":false}]}"
+    assert paths == ["/src/b.css"]
+    // `a` names it, `main` only asks for it while it runs.
+    assert g.modules[2].left == .Nothing
+    assert g.modules[1].left == .Soft
+    assert g.modules[0].left == .Nothing
+}
+
+test "a change that nobody accepts loads the page again, and the time only grows" {
+    let g = running()
+    let .Reload { path, reason } = g.change(.Update, "/app/src/a.ts", "src/a.ts", 1000) else { assert false; return }
+    assert path == "*"
+    assert reason == ""
+    assert g.modules[1].hmr == 1000
+    assert g.modules[0].left == .Soft
+    g.touch_up(0)
+    let .Some(b) = g.modules[0].built else { assert false; return }
+    assert b.code == "import \"/src/a.ts?t=1000\"; import(\"/src/b.css\")"
+    assert b.links[1].from == 35
+    // The same millisecond again
+    let _ = g.change(.Update, "/app/src/a.ts", "src/a.ts", 1000)
+    assert g.modules[1].hmr == 1001
+}
+
+test "a page is only told of itself, and a file that nobody knows is nothing" {
+    let g = running()
+    assert g.change(.Update, "/app/src/c.ts", "src/c.ts", 1) is .Unknown
+    g.fail_import(0)
+    // A new file can be the one that was missing.
+    assert g.change(.Create, "/app/src/c.ts", "src/c.ts", 1) is .Reload { .. }
+    assert g.change(.Create, "/app/src/d.ts", "src/d.ts", 1) is .Unknown
+}
+
+test "a module that refuses its change is asked once, and its importers have to take it" {
+    let g = running()
+    assert g.refuse("/src/b.css").is_none()
+    let _ = g.change(.Update, "/app/src/b.css", "src/b.css", 1000)
+    assert g.refuse("/src/b.css") == .Some(2)
+    assert g.refuse("/src/b.css").is_none()
+    assert g.refuse("/src/a.ts").is_none()
+    assert g.update_importers(2, "src/b.css", "/src/b.css") is .Reload { .. }
+}
+
+test "what is not imported any more gets a new time" {
+    let g = running()
+    let _ = g.link(1, [], [], [], false, 7)
+    assert g.modules[2].hmr == 0
+    assert g.link(0, [1], [1], [], false, 8) == [2]
+    assert g.modules[2].hmr == 8
+}
+
+test "propagation finds boundaries, dead ends and loops" {
+    // 0 <- 1 <- 2 <- 0: 1 accepts 0, and all are in a loop.
+    let flags: Vec<u32> = [0, 0, 0]
+    let offsets: Vec<u32> = [0, 1, 2, 3]
+    let edges: Vec<u32> = [(1 << 2) | E_ACCEPTS, 2 << 2, 0]
+    let roots: Vec<u32> = [0]
+    let r = propagate(roots.view_of(), flags.view_of(), offsets.view_of(), edges.view_of())
+    assert !r.dead_end[0]
+    assert r.boundaries.len() == 1
+    assert r.boundaries[0].node == 1
+    assert r.boundaries[0].circular
+    let none: Vec<u32> = [0, 0]
+    let one: Vec<u32> = [0]
+    let empty: Vec<u32> = []
+    assert propagate(roots.view_of(), one.view_of(), none.view_of(), empty.view_of()).dead_end[0]
+    let unread: Vec<u32> = [N_NOT_ANALYZED]
+    assert !propagate(roots.view_of(), unread.view_of(), none.view_of(), empty.view_of()).dead_end[0]
 }

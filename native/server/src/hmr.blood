@@ -1,0 +1,186 @@
+/// `propagateUpdate` and `isNodeWithinCircularImports` of Vite's `server/hmr.ts`, over a snapshot of
+/// the module graph. The same as `engine/blood/src/hmr.blood`, without its trace. Nodes are indices;
+/// `offsets` and `edges` list the importers of each node in their order.
+namespace graph
+
+// Node flags
+pub const N_NOT_ANALYZED: u32 = 1
+pub const N_SELF_ACCEPTING: u32 = 2
+pub const N_ACCEPTS_EXPORTS: u32 = 4
+/// The importer accepts this dep.
+pub const E_ACCEPTS: u32 = 1
+/// Everything the importer uses is covered by acceptExports.
+pub const E_BINDINGS_OK: u32 = 2
+
+@derive(Copy)
+pub struct Boundary {
+    node: u32
+    via: u32
+    circular: bool
+}
+
+pub struct Propagated {
+    dead_end: Vec<bool>
+    /// Boundary count per root.
+    counts: Vec<u32>
+    boundaries: Vec<Boundary>
+}
+
+priv struct Walk {
+    /// Nodes from the root to the one being visited.
+    chain: Vec<u32>
+    /// Position in `chain` + 1, or 0.
+    place: Vec<u32>
+    seen: Vec<u32>
+    epoch: u32
+    path: Vec<u32>
+    cursor: Vec<u32>
+}
+
+priv fn zeros(n: u64) -> Vec<u32> {
+    let v: Vec<u32> = Vec.with_capacity(n)
+    for _ in 0..n {
+        v.push(0)
+    }
+    v
+}
+
+priv fn drop_last(mut v: Vec<u32>) {
+    let _ = v.pop() catch { NotFound { .. } => 0 }
+}
+
+/// Whether an importer path leads from `start`, which accepts the update, back into the chain
+/// that led to it. Such a module cannot recover its execution order.
+///
+///   A -> B -> C -> ACCEPTED -> D -> E -> ROOT
+///        ^--------------------------|
+priv fn in_loop(mut w: Walk, offsets: [u32], edges: [u32], start: u32) -> bool {
+    let own_place = w.place[start.to_u64()]
+    if own_place == 0 {
+        w.place[start.to_u64()] = w.chain.len().to_u32() + 1
+    }
+    let found = find_loop(mut w, offsets, edges, start).is_some()
+    w.place[start.to_u64()] = own_place
+    found
+}
+
+/// Depth first, so that `w.path` is the way to the importer it answers.
+priv fn find_loop(mut w: Walk, offsets: [u32], edges: [u32], start: u32) -> Option<u32> {
+    w.epoch += 1
+    w.path.clear()
+    w.cursor.clear()
+    w.path.push(start)
+    w.cursor.push(offsets[start.to_u64()])
+    w.seen[start.to_u64()] = w.epoch
+    while w.path.len() > 0 {
+        let top = w.path.len() - 1
+        let node = w.path[top]
+        let e = w.cursor[top]
+        if e >= offsets[node.to_u64() + 1] {
+            drop_last(mut w.path)
+            drop_last(mut w.cursor)
+            continue
+        }
+        w.cursor[top] = e + 1
+        let importer = edges[e.to_u64()] >> 2
+        // a node may import itself, which is safe
+        if importer == node {
+            continue
+        }
+        let k = importer.to_u64()
+        if w.place[k] != 0 {
+            return .Some(importer)
+        }
+        if w.seen[k] != w.epoch {
+            w.seen[k] = w.epoch
+            w.path.push(importer)
+            w.cursor.push(offsets[k])
+        }
+    }
+    .None
+}
+
+pub fn propagate(
+    roots: [u32],
+    flags: [u32],
+    offsets: [u32],
+    edges: [u32],
+) -> Propagated {
+    let n = flags.len()
+    let dead_end: Vec<bool> = []
+    let counts: Vec<u32> = []
+    let boundaries: Vec<Boundary> = []
+    let traversed: Vec<bool> = Vec.with_capacity(n)
+    for _ in 0..n {
+        traversed.push(false)
+    }
+    let w = Walk {
+        chain: [],
+        place: zeros(n),
+        seen: zeros(n),
+        epoch: 0,
+        path: [],
+        cursor: [],
+    }
+    let cursor: Vec<u32> = []
+    for root in roots {
+        let before = boundaries.len()
+        let dead = false
+        let enter: Option<u32> = .Some(root)
+        loop {
+            if enter is .Some(node) {
+                enter = .None
+                let i = node.to_u64()
+                let f = flags[i]
+                if !traversed[i] {
+                    traversed[i] = true
+                    if (f & N_NOT_ANALYZED) == 0 {
+                        let accepts = (f & (N_SELF_ACCEPTING | N_ACCEPTS_EXPORTS)) != 0
+                        if accepts {
+                            let circular = in_loop(mut w, offsets, edges, node)
+                            boundaries.push(Boundary { node, via: node, circular })
+                        }
+                        if (f & N_SELF_ACCEPTING) == 0 {
+                            if !accepts && offsets[i] == offsets[i + 1] {
+                                dead = true
+                                break
+                            }
+                            w.chain.push(node)
+                            w.place[i] = w.chain.len().to_u32()
+                            cursor.push(offsets[i])
+                        }
+                    }
+                }
+            }
+            if w.chain.len() == 0 {
+                break
+            }
+            let top = w.chain.len() - 1
+            let node = w.chain[top]
+            let e = cursor[top]
+            if e >= offsets[node.to_u64() + 1] {
+                w.place[node.to_u64()] = 0
+                drop_last(mut w.chain)
+                drop_last(mut cursor)
+                continue
+            }
+            cursor[top] = e + 1
+            let edge = edges[e.to_u64()]
+            let importer = edge >> 2
+            if (edge & E_ACCEPTS) != 0 {
+                let circular = in_loop(mut w, offsets, edges, importer)
+                boundaries.push(Boundary { node: importer, via: node, circular })
+            } else if (edge & E_BINDINGS_OK) == 0 {
+                enter = .Some(importer)
+            }
+        }
+        for c in w.chain {
+            w.place[c.to_u64()] = 0
+        }
+        w.chain.clear()
+        cursor.clear()
+        dead_end.push(dead)
+        counts.push((boundaries.len() - before).to_u32())
+    }
+    Propagated { dead_end, counts, boundaries }
+}

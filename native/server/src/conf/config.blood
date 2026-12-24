@@ -49,6 +49,12 @@ pub struct Config {
     lock: bool
     /// The `--mode` of the command line, for the line at the start.
     cli_mode: Option<str>
+    /// What all of this was read from: a change of one of them starts the server again.
+    sources: Vec<str>
+    /// What these were when they were read
+    seen: str
+    /// Where a build puts its files, which are not watched
+    out_dir: str
 }
 
 pub fn Config.client(c: Config) -> str { "${c.package}/dist/client" }
@@ -256,9 +262,30 @@ priv fn find_config(cli: Cli, cwd: str, root: str) -> str needs { std.sys.Fs } f
     ""
 }
 
+/// Tells whether one of the files is another one than before.
+pub fn fingerprint(files: Vec<str>) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    for f in files {
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(f))).ok() is .Some(s) { out.push("${s.len} ${s.modified.ns} ${s.inode}") }
+        out.push(",")
+    }
+    out
+}
+
+/// What rolldown says about a file that it cannot parse
+priv fn build_failed(json: str) -> str {
+    let list: Vec<tools.Problem> = tools.problems(json) catch { std.json.Bad { .. } => [] }
+    let out: str = "Build failed with ${list.len()} error${if list.len() < 2 { "" } else { "s" }}:\n"
+    for p in list { out.push("\n"); out.push(p.message) }
+    out
+}
+
 priv fn read_file(path: str, mode: str) -> File needs { tools.Native, std.sys.Env, std.sys.Fs } fails { Decline } {
     let source = std.sys.Fs.read_text(path) catch { _ => fail Decline { why: "${url.base_name(path)} cannot be read" } }
     let real = std.sys.Fs.resolve(path) catch { _ => fail Decline { why: "${url.base_name(path)} cannot be read" } }
+    let _ = tools.syntax_tree(real, source) catch { tools.Failed { problems, .. } => {
+        fail Decline { why: "a syntax error in ${url.base_name(path)}", broken: "${build_failed(problems)}" }
+    } }
     let val = read_static(real, source, mode) catch { Unproven { why, at } => {
         fail Decline { why: "$why in ${url.base_name(path)}:${text.pos_at(source, at).line}" }
     } }
@@ -336,7 +363,9 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     let path = find_config(cli, cwd, started)?
     let mode: str = cli.mode.clone() ?? "development"
     let found = File { path: "", source: "", val: Val.Object { keys: [], values: [] } }
+    let seen: str = ""
     if !path.is_empty() {
+        seen = fingerprint([path.clone()])
         found = read_file(path, mode)?
         // The mode of the file is only known now, and the file can depend on it.
         if cli.mode.is_none() && found.val.get("mode") is .Some(v) {
@@ -350,7 +379,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
         env: Vars {}, env_prefixes: [], define: Vars {}, host: cli.host.clone(), port: cli.port ?? 5173, strict_port: cli.strict_port ?? false, cors: cli.cors ?? true, cors_any: cli.cors == .Some(true)
         all_hosts: false, allowed_hosts: [], headers: Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
         package: "", token: "", forward_console: has_agent(), log_level: cli.log_level ?? term.Level.Info, clear_screen: cli.clear_screen ?? true
-        lock: !cli.bypass_lock, cli_mode: cli.mode.clone()
+        lock: !cli.bypass_lock, cli_mode: cli.mode.clone(), sources: [], seen: "", out_dir: "dist"
     }
     let root = if cli.root.is_empty() { cwd.clone() } else { started.clone() }
     let base: str = "/"
@@ -389,7 +418,10 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
             "plugins" => found.plugins(v)?
             "resolve" => found.resolve(v, mut c)?
             "server" => found.server(v, cli, mut c)?
-            "build" => if v.get("assetsInlineLimit") is .Some(n) { c.inline_limit = found.count("build.assetsInlineLimit", n)? }
+            "build" => {
+                if v.get("assetsInlineLimit") is .Some(n) { c.inline_limit = found.count("build.assetsInlineLimit", n)? }
+                if v.get("outDir") is .Some(.Str(dir)) { c.out_dir = dir.clone() }
+            }
             // Nothing in these has to do with the dev server.
             "preview" | "test" => ()
             _ => fail found.no("`$key`")
@@ -408,6 +440,12 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
         else if package_dir(c.root) is .Some(dir) { "$dir/node_modules/.vite" }
         else if is_dir("${c.root}/node_modules") { "${c.root}/node_modules/.vite" }
         else { "${c.root}/.vite" }
+    c.out_dir = resolve_path(c.root, c.out_dir)
+    let env_files: Vec<str> = []
+    for name in [".env", ".env.local", ".env.${c.mode}", ".env.${c.mode}.local"] { env_files.push("${resolve_path(c.root, env_dir)}/$name") }
+    c.seen = "$seen${fingerprint(env_files)}"
+    if !found.path.is_empty() { c.sources.push(found.path.clone()) }
+    c.sources.append_move(move env_files)
     let user = load_env(resolve_path(c.root, env_dir), c.mode, prefixes)?
     c.env_prefixes = prefixes.clone()
     for i in 0..user.names.len() { c.env.set(user.names[i], text.quote(user.values[i])) }

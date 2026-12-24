@@ -1,0 +1,120 @@
+/// What a file that changes is for the server and its pages: the handlers of the watcher in Vite's
+/// `server/index.ts`, and `handleHMRUpdate`.
+namespace serve
+
+/// How long the end of the server may have to wait for this.
+priv const LOOK: u64 = 100
+
+/// Says what changes in the project, until the server is over.
+pub fn follow(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    let c = site.config
+    let roots: Vec<str> = [c.root.clone()]
+    if !c.public_dir.is_empty() { roots.push(c.public_dir.clone()) }
+    let ignored: Vec<str> = [c.cache_dir.clone()]
+    // `emptyOutDir` is only on for a folder in the project.
+    if url.is_in(c.root, c.out_dir) && c.out_dir != c.root { ignored.push(c.out_dir.clone()) }
+    let w = watch.Watcher.open(roots, ignored)
+    defer { w.close() }
+    for f in c.sources { w.add(f) }
+    // What changed between the start and now
+    if conf.fingerprint(c.sources) != c.seen && again(site, c.sources[0]) { return }
+    while !state.State.is_over() {
+        for f in state.State.to_watch() {
+            w.add(f)
+            if is_behind(f) { changed(site, .Update, f) }
+        }
+        let postcss = false
+        for e in w.next(LOOK) {
+            let kind = e.kind
+            if kind == .Same { if !is_behind(e.path) { continue }; kind = .Update }
+            if c.sources.contains(e.path) { if again(site, e.path) { return }; continue }
+            let name: str = url.base_name(e.path).to_owned()
+            if kind != .Update || name == "package.json" { site.resolver.clear() }
+            if name == "package.json" || name.starts_with(".postcssrc") || name.starts_with("postcss.config.") { postcss = true }
+            changed(site, kind, e.path)
+        }
+        if postcss && conf.postcss_config(c.root, c.workspace) is .Some(file) {
+            state.State.stop("PostCSS (${url.relative(c.root, file)})")
+            return
+        }
+    }
+}
+
+priv fn is_behind(file: str) -> bool needs { state.State, std.sys.Fs } { stamp_of(file) is .Some(s) && state.State.is_behind(s) }
+
+/// Starts the server again with new options. `false` when they are broken: then everything stays as it was.
+priv fn again(site: state.Site, file: str) -> bool needs { state.State, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    let t = site.term
+    say_once(t, "${t.green("${url.relative(site.cwd, file)} changed, restarting server...")}")
+    let next = conf.load(site.cli, site.cwd) catch { conf.Decline { why, broken, .. } => {
+        if broken.is_empty() { state.State.stop(why); return true }
+        t.error(t.red("failed to load config from ${site.config.config_file}"))
+        t.error("${t.stamp(.Error)} $broken")
+        t.error("${t.stamp(.Error)} server restart failed")
+        return false
+    } }
+    state.State.restart(move next)
+    true
+}
+
+/// A line of what happens, on an empty screen. The same one again only counts.
+priv fn say_once(t: term.Term, line: str) needs { state.State, std.sys.Stdio, std.sys.Clock } {
+    let times = state.State.repeated(line)
+    t.clear()
+    t.info("${t.stamp(.Info)} $line${if t.clears && times > 0 { t.yellow(" (x${times + 1})") } else { "" }}")
+}
+
+priv fn changed(site: state.Site, kind: watch.Kind, file: str) needs { state.State, tools.Native, std.sys.Stdio, std.sys.Clock } {
+    let c = site.config
+    let t = site.term
+    if file.ends_with("/tsconfig.json") {
+        say_once(t, "changed tsconfig file detected: $file - Clearing cache and forcing full-reload to ensure TypeScript is compiled with updated config values.")
+        site.transformer.clear()
+        state.State.invalidate_all()
+        state.State.say("{\"type\":\"full-reload\",\"path\":\"*\"}", true)
+    }
+    if kind != .Update && !c.public_dir.is_empty() && file.starts_with("${c.public_dir}/") { state.State.put_public(file[c.public_dir.len()..].clone(), kind == .Create) }
+    let short = url.relative(c.root, file)
+    tell(site, state.State.change(kind, file, short, js.now()), file, short, "")
+}
+
+/// Tells the pages and the terminal. `first` is the module that could not take its change, when that began it.
+priv fn tell(site: state.Site, effect: graph.Effect, file: str, short: str, first: str) needs { state.State, std.sys.Stdio, std.sys.Clock } {
+    let t = site.term
+    let client = t.dim("(client)")
+    match effect {
+        .Nothing => ()
+        .Unknown => if file.ends_with(".html") {
+            say_once(t, "$client ${t.green("page reload ")}${t.dim(short)}")
+            state.State.say("{\"type\":\"full-reload\",\"path\":${text.quote("/$short")}}", true)
+        }
+        .Reload { reason, path } => {
+            say_once(t, "$client ${t.green("page reload ")}${t.dim(short)}${if reason.is_empty() { "" } else { t.dim(" ($reason)") }}")
+            state.State.say("{\"type\":\"full-reload\",\"triggeredBy\":${text.quote(file)},\"path\":${text.quote(path)}}", true)
+        }
+        .Update { message, paths } => {
+            let list: str = ""
+            let n: u64 = 0
+            for p in paths {
+                if list.len() + p.len() > 500 { break }
+                if n > 0 { list.push(", ") }
+                list.push(p)
+                n += 1
+            }
+            if n < paths.len() { list.push(" and ${paths.len() - n} more") }
+            let line = "$client ${t.green("hmr update ")}${t.dim(list)}"
+            if first.is_empty() { say_once(t, line) } else { t.info("${t.stamp(.Info)} $line") }
+            state.State.say(message, false)
+        }
+    }
+}
+
+/// `vite:invalidate`: a page that got the change of a module cannot take it.
+priv fn refused(site: state.Site, path: str, why: str, first: str) needs { state.State, std.sys.Stdio, std.sys.Clock } {
+    let t = site.term
+    let asked = url.unwrap_id(path)
+    let .Some(m) = state.State.refuse(asked) else { return }
+    t.info("${t.stamp(.Info)} ${t.dim("(client)")} ${t.yellow("hmr invalidate ")}${t.dim(asked)}${if why.is_empty() { "" } else { " $why" }}")
+    let short = url.relative(site.config.root, m.file)
+    tell(site, state.State.update_importers(m.module, short, if first.is_empty() { asked } else { first }), m.file, short, asked)
+}

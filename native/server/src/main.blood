@@ -8,10 +8,9 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let cwd = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("The folder it was started in is gone."); return 1 } }
         if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("node") { return hand_over(args, cwd, "", .None) }
-        let config = try { conf.load(conf.read_cli(args)?, cwd)? } catch {
-            conf.Decline { why, quiet } => return hand_over(args, cwd, if quiet { "" } else { why }, .None)
-        }
-        let end = serve_project(config, cwd, begun)
+        let cli = conf.read_cli(args) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
+        let config = conf.load(cli, cwd) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
+        let end = serve_project(cli, config, cwd, begun)
         match end {
             .Exit(code) => code
             // Whoever started this is to see that it was the signal. The one of `std` is closed by now.
@@ -50,58 +49,103 @@ priv fn list_public(dir: str, under: str, depth: u64, mut out: Set<str>) needs {
     }
 }
 
-priv fn serve_project(c: conf.Config, cwd: str, begun: u64) -> Ended needs { tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } {
+priv fn serve_project(cli: conf.Cli, c: conf.Config, cwd: str, begun: u64) -> Ended needs { tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
     let t = term.Term.new(c.log_level, c.clear_screen)
     let lock: Option<conf.Lock> = .None
     if c.lock { lock = .Some(conf.take_lock(c) catch { conf.Busy { message } => return not_started(t, message) }) }
-    let transformer = tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{\"development\":true}}") catch {
-        tools.Failed { problems, .. } => return not_started(t, problems)
-    }
-    let resolver = tools.Resolver.new(resolve.options(c)) catch { tools.Failed { problems, .. } => return not_started(t, problems) }
-    let publics: Set<str> = Set.new()
-    if !c.public_dir.is_empty() { list_public(c.public_dir, "", 0, mut publics) }
     // Before there is a thread, so that all of them leave the signals to this.
-    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => return not_started(t, "$e") }
-    let ended = started(c, cwd, begun, t, mut lock, move transformer, move resolver, move publics, signals)
+    let signals = std.sync.Mutex.new(std.sys.Signals.open([.Int, .Term]) catch { e => return not_started(t, "$e") })
+    let ended = started(cli, c, cwd, begun, t, mut lock, signals)
     if lock is .Some(l) { let mine = l.clone(); mine.release() }
-    let _ = try std.sys.Signals.close(move signals)
+    let _ = try std.sys.Signals.close(std.sync.Mutex.into_inner(move signals))
     ended
 }
 
-priv fn started(c: conf.Config, cwd: str, begun: u64, t: term.Term, mut lock: Option<conf.Lock>, move transformer: tools.Transformer, move resolver: tools.Resolver, move publics: Set<str>, signals: std.sys.SignalWatcher) -> Ended needs { tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Signals } {
-    let l = listen(c, t) catch { NoPort { message } => return not_started(t, message) }
-    defer { for raw in l.raws { let_go(raw) } }
-    if lock is .Some(mine) { let held = mine.clone(); held.publish(c, .Some((l.local.clone(), l.network.clone()))); lock = .Some(held) }
-    let site = state.Site { config: c.clone(), cwd: cwd.clone(), transformer: move transformer, resolver: move resolver, term: t, port: l.port, host: l.name.clone(), publics: move publics }
-    let ran = try {
-        let poller = std.sys.Poll.open()?
-        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
-        note("{\"event\":\"listen\",\"engine\":\"native\",\"pid\":${std.sys.Process.pid()},\"port\":${l.port}}")
-        let mode = if c.cli_mode is .Some(m) && m != "development" { "  ${t.on_green(" ${t.bold(m)} ")}" } else { "" }
-        let ms = (std.sys.Clock.now() - begun + 999999) / 1000000
-        t.info("\n  ${t.green("${t.bold("VITE")} v${conf.VERSION}")}$mode  ${t.dim("ready in ${t.reset(t.bold("$ms"))} ms")}\n")
-        print_urls(l, c, t)
-        provide { state.Live(move waker) } { run(site, mut poller, l.raws, signals)? }
-    }
-    match ran {
-        .Ok(end) => match end {
-            .Signal(s) => if s == .Int { Ended.Interrupted } else { Ended.Exit(143) }
-            .Stopped(why) => Ended.Node { why, port: l.port }
-        }
-        .Err(e) => { t.error(t.red("$e")); Ended.Exit(1) }
+/// Everything that a configuration needs.
+priv fn site_of(cli: conf.Cli, c: conf.Config, cwd: str, t: term.Term, port: u16, host: str) -> state.Site needs { tools.Native } fails { tools.Failed } {
+    state.Site {
+        config: c.clone(), cwd: cwd.clone(), cli: cli.clone(), term: t, port, host: host.clone()
+        transformer: tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{\"development\":true}}")?
+        resolver: tools.Resolver.new(resolve.options(c))?
     }
 }
 
-/// The threads that work and the loop that talks, until it is over.
-priv fn run(site: state.Site, mut poller: std.sys.Poller, listeners: [i32], signals: std.sys.SignalWatcher) -> http.End needs { state.State, http.Desk, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
-    let n = std.num.clamp(std.tasks.Tasks.width(), 2, 8)
+priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_term: term.Term, mut lock: Option<conf.Lock>, signals: std.sync.Mutex<std.sys.SignalWatcher>) -> Ended needs { tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
+    let c = first.clone()
+    let t = first_term
+    let l = listen(c, t) catch { NoPort { message } => return not_started(t, message) }
+    let again = false
+    // One round for each configuration.
+    let ended = loop {
+        let site = site_of(cli, c, cwd, t, l.port, l.name) catch { tools.Failed { problems, .. } => break not_started(t, problems) }
+        if lock is .Some(mine) { let held = mine.clone(); held.publish(c, .Some((l.local.clone(), l.network.clone()))); lock = .Some(held) }
+        if !again {
+            note("{\"event\":\"listen\",\"engine\":\"native\",\"pid\":${std.sys.Process.pid()},\"port\":${l.port}}")
+            let mode = if c.cli_mode is .Some(m) && m != "development" { "  ${t.on_green(" ${t.bold(m)} ")}" } else { "" }
+            let ms = (std.sys.Clock.now() - begun + 999999) / 1000000
+            t.info("\n  ${t.green("${t.bold("VITE")} v${conf.VERSION}")}$mode  ${t.dim("ready in ${t.reset(t.bold("$ms"))} ms")}\n")
+            print_urls(l, c, t)
+        }
+        let next: Option<conf.Config> = .None
+        let ran = try {
+            let poller = std.sys.Poll.open()?
+            let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+            provide { state.Live(move waker) } {
+                let publics: Set<str> = Set.new()
+                if !c.public_dir.is_empty() { list_public(c.public_dir, "", 0, mut publics) }
+                for p in publics.items() { state.State.put_public(p, true) }
+                let end = run(site, move poller, l.raws, signals)?
+                next = state.State.next_config()
+                end
+            }
+        }
+        site.transformer.free()
+        site.resolver.free()
+        let end = match move ran {
+            .Ok(end) => end
+            .Err(e) => { t.error(t.red("$e")); break Ended.Exit(1) }
+        }
+        match end {
+            .Signal(s) => break (if s == .Int { Ended.Interrupted } else { Ended.Exit(143) })
+            .Stopped(why) => if next.is_none() || !why.is_empty() { break Ended.Node { why, port: l.port } }
+        }
+        let .Some(n) = move next else { continue }
+        let moves = n.port != c.port || n.host != c.host
+        c = move n
+        t = term.Term.new(c.log_level, c.clear_screen)
+        again = true
+        if moves {
+            for raw in l.raws { let_go(raw) }
+            l.raws.clear()
+            l = listen(c, t) catch { NoPort { message } => break not_started(t, message) }
+        }
+        t.info("${t.stamp(.Info)} server restarted.")
+        if moves { t.info(""); print_urls(l, c, t) }
+    }
+    for raw in l.raws { let_go(raw) }
+    ended
+}
+
+/// The loop with the sockets, in a thread of its own.
+priv fn talk(queue: std.sync.Mutex<std.sys.Poller>, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> Result<http.End, std.sys.IoError> needs { state.State, http.Desk, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } {
     let l = http.Loop.new()
+    let r = signals.with { mut s => queue.with { mut p => try l.run(mut p, listeners, s) } }
+    state.State.close()
+    r
+}
+
+/// The threads that work, the one that talks and this one, which watches the files, until it is over.
+priv fn run(site: state.Site, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { state.State, http.Desk, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+    let n = std.num.clamp(std.tasks.Tasks.width(), 2, 8)
+    let queue = std.sync.Mutex.new(move poller)
     let ended = scope {
         let pool = fork { std.tasks.parallel_for(n) { _ => serve.work(site) } }
-        let r = try l.run(mut poller, listeners, signals)
-        state.State.close()
+        let loop_ends = fork { talk(queue, listeners, signals) }
+        // The watcher of the system belongs to one thread, and so does the environment.
+        serve.follow(site)
         std.tasks.Task.join_ok(move pool)
-        r
+        std.tasks.Task.join_ok(move loop_ends)
     }
+    let _ = std.sync.Mutex.into_inner(move queue)
     ended?
 }

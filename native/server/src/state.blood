@@ -13,8 +13,8 @@ pub struct Site {
     /// The port and the name that the page has to use
     port: u16
     host: str
-    /// The names of the files in `public/`, with a `/` in front
-    publics: Set<str>
+    /// The command line, to read the options again
+    cli: conf.Cli
 }
 
 /// Not built here. Nothing is answered: Node takes over the whole server.
@@ -52,7 +52,8 @@ pub enum Job {
 pub enum Begin {
     /// Nobody builds it: the caller has to, and then has to say `done`.
     Go { turn: u64 }
-    Ready(graph.Built)
+    /// `warm` are modules that a page asks for with it, when its imports got a new time.
+    Ready { built: graph.Built, warm: Vec<str> }
     /// Another worker builds it. The job is done again after that.
     Wait
 }
@@ -82,10 +83,26 @@ pub shareable service State {
     fn enter(asked: str, id: str, known: bool) -> Entered
     fn url_of(id: str) -> Option<str>
     /// What a module imports and accepts, by URL. Gives back the URLs that nobody imports any more.
-    fn link(id: str, imported: Vec<str>, accepted: Vec<str>, self_accepting: bool) -> Vec<str>
+    fn link(id: str, imported: Vec<str>, direct: Vec<str>, accepted: Vec<str>, self_accepting: bool, now: u64) -> Vec<str>
     /// Something it imports is not there: it is built again when a file appears.
     fn unresolved(id: str)
     fn importer_of(id: str) -> Option<str>
+
+    /// A file changed. What the pages have to know, and `short` is how they know it.
+    fn change(kind: watch.Kind, file: str, short: str, now: u64) -> graph.Effect
+    /// A page cannot take the change of a module. Which one it is, and nothing when it said so before.
+    fn refuse(asked: str) -> Option<Refused>
+    fn update_importers(module: u64, short: str, first: str) -> graph.Effect
+    fn invalidate_all()
+    /// Was something built of another version of this file?
+    fn is_behind(now: graph.Stamp) -> bool
+    /// A file outside of the project that has to be watched, and those that are new since the last question.
+    fn watch(file: str)
+    fn to_watch() -> Vec<str>
+
+    /// A file of `public/`, by its name with a `/` in front
+    fn put_public(name: str, there: bool)
+    fn has_public(name: str) -> bool
 
     /// Files outside of `server.fs.allow` that a module imports.
     fn allow(file: str)
@@ -98,16 +115,24 @@ pub shareable service State {
     fn changed_at(url: str) -> Option<u64>
 
     fn answer(conn: u64, move a: http.Answer)
-    /// To every page. An error waits for the first page when there is none.
-    fn say(message: str, is_error: bool)
+    /// To every page. With `keep` it waits for the first page when there is none.
+    fn say(message: str, keep: bool)
     fn say_to(conn: u64, message: str)
-    /// The error that no page was told yet.
-    fn waiting_error() -> Option<str>
+    /// What no page was told yet
+    fn kept() -> Option<str>
     /// Is it the first time that somebody asks for `what`?
     fn first(what: str) -> bool
-    /// The server ends, because of this.
+    /// How often this was said without anything else in between
+    fn repeated(line: str) -> u64
+    /// Node goes on, because of this.
     fn stop(why: str)
+    /// The server begins again, with these options.
+    fn restart(move c: conf.Config)
+    fn next_config() -> Option<conf.Config>
+    fn is_over() -> bool
 }
+
+pub struct Refused { module: u64, file: str }
 
 pub struct Inline { code: str, map: str }
 
@@ -124,7 +149,14 @@ priv struct Data {
     inlines: Map<str, Inline>
     replies: Vec<http.Reply>
     sockets: u64
-    error: Option<str>
+    kept: Option<str>
+    publics: Set<str>
+    outside: Set<str>
+    to_watch: Vec<str>
+    line: str
+    lines: u64
+    config: Option<conf.Config>
+    over: bool
 }
 
 priv fn end_ticks(move ticks: std.sync.Channel<u8>) { let _ = std.sync.Channel.into_vec(move ticks) }
@@ -137,12 +169,16 @@ priv fn take_job(mut list: Vec<Job>, mut at: u64) -> Option<Job> {
     .Some(move job)
 }
 
+priv fn nothing_yet() -> Data {
+    Data {
+        graph: graph.Graph.new(), waiting: Map.new(), urgent: [], warm: [], urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
+        replies: [], sockets: 0, kept: .None, publics: Set.new(), outside: Set.new(), to_watch: [], line: "", lines: 0, config: .None, over: false
+    }
+}
+
 pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     defer std.sys.Waker.release(move waker)
-    let data: std.sync.Shared<std.sync.Mutex<Data>> = std.sync.Shared.new_mutex<Data>(Data {
-        graph: graph.Graph.new(), waiting: Map.new(), urgent: [], warm: [], urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
-        replies: [], sockets: 0, error: .None
-    })
+    let data: std.sync.Shared<std.sync.Mutex<Data>> = std.sync.Shared.new_mutex<Data>(nothing_yet())
     let ticks: std.sync.Channel<u8> = std.sync.Channel.new<u8>(0)
     defer end_ticks(move ticks)
 
@@ -157,7 +193,11 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
             if job.is_some() { return job }
         }
     }
-    fn close() { std.sync.Channel.close(ticks) }
+    fn close() {
+        std.sync.Shared.with_mutex(data) { mut d => d.over = true }
+        std.sync.Channel.close(ticks)
+    }
+    fn is_over() -> bool { std.sync.Shared.with_mutex(data) { mut d => d.over } }
     fn later(move job: Job) {
         std.sync.Shared.with_mutex(data) { mut d => if job is .Warm(_) { d.warm.push(move job) } else { d.urgent.push(move job) } }
         let _ = ticks.try_send(1)
@@ -173,8 +213,19 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
                 list.push(move job)
                 d.waiting.insert(id.clone(), move list)
                 Begin.Wait
-            } else if d.graph.modules[i].built is .Some(b) { Begin.Ready(b.clone()) }
-            else { d.graph.modules[i].building = true; Begin.Go { turn: d.graph.modules[i].turn } }
+            } else {
+                let warm: Vec<str> = []
+                if d.graph.modules[i].left == .Soft {
+                    d.graph.touch_up(i)
+                    if d.graph.modules[i].built is .Some(b) { for l in b.links { if l.direct { warm.push(l.module.clone()) } } }
+                }
+                if d.graph.modules[i].built is .Some(b) { Begin.Ready { built: b.clone(), warm } }
+                else {
+                    d.graph.modules[i].building = true
+                    d.graph.modules[i].left = .All
+                    Begin.Go { turn: d.graph.modules[i].turn }
+                }
+            }
         } }
     }
     fn done(id: str, turn: u64, move built: Option<graph.Built>) {
@@ -190,7 +241,7 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         } }
         for _ in 0..n { let _ = ticks.try_send(1) }
     }
-    fn stale(id: str) { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_id(id) is .Some(i) { d.graph.modules[i].built = .None; d.graph.modules[i].turn += 1 } } }
+    fn stale(id: str) { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_id(id) is .Some(i) { d.graph.modules[i].built = .None; d.graph.modules[i].left = .All; d.graph.modules[i].turn += 1 } } }
     fn forget(id: str) { std.sync.Shared.with_mutex(data) { mut d => d.graph.forget(id) } }
     fn first(what: str) -> bool { std.sync.Shared.with_mutex(data) { mut d => d.said.insert(what.clone()) } }
     fn enter(asked: str, id: str, known: bool) -> Entered {
@@ -200,20 +251,34 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         } }
     }
     fn url_of(id: str) -> Option<str> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_id(id) is .Some(i) { Option.Some(d.graph.modules[i].url.clone()) } else { Option.None } } }
-    fn link(id: str, imported: Vec<str>, accepted: Vec<str>, self_accepting: bool) -> Vec<str> {
+    fn link(id: str, imported: Vec<str>, direct: Vec<str>, accepted: Vec<str>, self_accepting: bool, now: u64) -> Vec<str> {
         std.sync.Shared.with_mutex(data) { mut d => {
             let gone: Vec<str> = []
             if d.graph.of_id(id) is .Some(i) {
-                let ins: Vec<u64> = []
-                for u in imported { if d.graph.of_url(u) is .Some(k) { ins.push(k) } }
-                let accepts: Vec<u64> = []
-                for u in accepted { if d.graph.of_url(u) is .Some(k) { accepts.push(k) } }
-                for k in d.graph.link(i, ins, accepts, self_accepting) { gone.push(d.graph.modules[k].url.clone()) }
+                let ins = d.graph.all_of(imported)
+                let named = d.graph.all_of(direct)
+                let accepts = d.graph.all_of(accepted)
+                for k in d.graph.link(i, ins, named, accepts, self_accepting, now) { gone.push(d.graph.modules[k].url.clone()) }
             }
             gone
         } }
     }
-    fn unresolved(id: str) { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_id(id) is .Some(i) { d.graph.modules[i].self_accepting = false } } }
+    fn unresolved(id: str) { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_id(id) is .Some(i) { d.graph.fail_import(i) } } }
+    fn change(kind: watch.Kind, file: str, short: str, now: u64) -> graph.Effect { std.sync.Shared.with_mutex(data) { mut d => d.graph.change(kind, file, short, now) } }
+    fn refuse(asked: str) -> Option<Refused> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.refuse(asked) is .Some(i) { Option.Some(Refused { module: i, file: d.graph.modules[i].file.clone() }) } else { Option.None } } }
+    fn update_importers(module: u64, short: str, first: str) -> graph.Effect { std.sync.Shared.with_mutex(data) { mut d => d.graph.update_importers(module, short, first) } }
+    fn invalidate_all() { std.sync.Shared.with_mutex(data) { mut d => d.graph.invalidate_all() } }
+    fn is_behind(now: graph.Stamp) -> bool {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            let other = false
+            for i in d.graph.of_file(now.path) { if d.graph.modules[i].built is .Some(b) { for f in b.files { if f.path == now.path && f != now { other = true } } } }
+            other
+        } }
+    }
+    fn watch(file: str) { std.sync.Shared.with_mutex(data) { mut d => if d.outside.insert(file.clone()) { d.to_watch.push(file.clone()) } } }
+    fn to_watch() -> Vec<str> { std.sync.Shared.with_mutex(data) { mut d => std.mem.take(mut d.to_watch) } }
+    fn put_public(name: str, there: bool) { std.sync.Shared.with_mutex(data) { mut d => { if there { let _ = d.publics.insert(name.clone()) } else { let _ = d.publics.remove(name) } } } }
+    fn has_public(name: str) -> bool { std.sync.Shared.with_mutex(data) { mut d => d.publics.contains(name) } }
     fn importer_of(id: str) -> Option<str> {
         std.sync.Shared.with_mutex(data) { mut d => {
             let found: Option<str> = .None
@@ -228,7 +293,7 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     fn put_inline(id: str, code: str, map: str) {
         std.sync.Shared.with_mutex(data) { mut d => {
             d.inlines.insert(id.clone(), Inline { code: code.clone(), map: map.clone() })
-            if d.graph.of_id(id) is .Some(i) { d.graph.modules[i].built = .None; d.graph.modules[i].turn += 1 }
+            if d.graph.of_id(id) is .Some(i) { d.graph.modules[i].built = .None; d.graph.modules[i].left = .All; d.graph.modules[i].turn += 1 }
         } }
     }
     fn inline(id: str) -> Option<Inline> { std.sync.Shared.with_mutex(data) { mut d => d.inlines.lookup(id) } }
@@ -241,9 +306,9 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         } }
         waker.wake()
     }
-    fn say(message: str, is_error: bool) {
+    fn say(message: str, keep: bool) {
         std.sync.Shared.with_mutex(data) { mut d => {
-            if d.sockets == 0 && is_error { d.error = .Some(message.clone()) }
+            if d.sockets == 0 && keep { d.kept = .Some(message.clone()) }
             else { d.replies.push(http.Reply { conn: http.ALL, what: .Text(message.clone()) }) }
         } }
         waker.wake()
@@ -252,7 +317,18 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         std.sync.Shared.with_mutex(data) { mut d => d.replies.push(http.Reply { conn, what: .Text(message.clone()) }) }
         waker.wake()
     }
-    fn waiting_error() -> Option<str> { std.sync.Shared.with_mutex(data) { mut d => std.mem.replace(mut d.error, Option.None) } }
+    fn kept() -> Option<str> { std.sync.Shared.with_mutex(data) { mut d => std.mem.replace(mut d.kept, Option.None) } }
+    fn repeated(line: str) -> u64 {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            if d.line == line { d.lines += 1 } else { d.line = line.clone(); d.lines = 0 }
+            d.lines
+        } }
+    }
+    fn restart(move c: conf.Config) {
+        std.sync.Shared.with_mutex(data) { mut d => { d.config = .Some(c.clone()); d.replies.push(http.Reply { conn: 0, what: .Stop("") }) } }
+        waker.wake()
+    }
+    fn next_config() -> Option<conf.Config> { std.sync.Shared.with_mutex(data) { mut d => std.mem.replace(mut d.config, Option.None) } }
     fn stop(why: str) {
         std.sync.Shared.with_mutex(data) { mut d => d.replies.push(http.Reply { conn: 0, what: .Stop(why.clone()) }) }
         waker.wake()

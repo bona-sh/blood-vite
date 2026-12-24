@@ -7,11 +7,9 @@ priv fn write(root: str, name: str, content: str) needs { std.sys.Fs } fails { s
 }
 
 priv fn site_of(c: conf.Config) -> state.Site needs { tools.Native } fails { tools.Failed } {
-    let publics: Set<str> = Set.new()
-    let _ = publics.insert("/icon.svg")
     state.Site {
         config: c.clone(), cwd: c.root.clone(), transformer: tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{\"development\":true}}")?
-        resolver: tools.Resolver.new(resolve.options(c))?, term: term.Term {}, port: 5173, host: "localhost", publics
+        resolver: tools.Resolver.new(resolve.options(c))?, term: term.Term {}, port: 5173, host: "localhost", cli: conf.Cli {}
     }
 }
 
@@ -44,7 +42,10 @@ priv fn answers(files: Vec<(str, str)>, asks: Vec<Ask>) -> Vec<str> needs { tool
     let poller = std.sys.Poll.open()?
     let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
     let out: Vec<str> = []
-    provide { state.Live(move waker) } { for a in asks { out.push(one(site, a).replace(root, "/root")) } }
+    provide { state.Live(move waker) } {
+        state.State.put_public("/icon.svg", true)
+        for a in asks { out.push(one(site, a).replace(root, "/root")) }
+    }
     out
 }
 

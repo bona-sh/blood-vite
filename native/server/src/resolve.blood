@@ -27,7 +27,7 @@ priv fn replace_start(path: str) -> str { if path.starts_with("/") { path[1..].c
 priv fn is_bare(spec: str) -> bool { !spec.starts_with("/") && !spec.starts_with(".") && !spec.starts_with("#") && !spec.contains("\0") }
 
 /// The id of what `spec` means in `importer`, or nothing when it is not there.
-pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { tools.Native, std.sys.Fs } fails { state.Unsupported } {
+pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { state.State, tools.Native, std.sys.Fs } fails { state.Unsupported } {
     let wanted = alias(site.config, spec) ?? spec.clone()
     let found = site.resolver.resolve(wanted, importer, tools.Ask { kind, entry: false, scan: false }) catch {
         tools.Failed { .. } => fail state.Unsupported { why: "the import `$spec`" }
@@ -47,12 +47,12 @@ pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Imp
     .Some(r.id.clone())
 }
 
-/// `checkPublicFile`: is it a file of `public/`? The names were read at the start, a file may be new.
-pub fn is_public(site: state.Site, asked: str) -> bool needs { std.sys.Fs } {
+/// `checkPublicFile`: is it a file of `public/`? The watcher keeps the names, a file may be newer than that.
+pub fn is_public(site: state.Site, asked: str) -> bool needs { state.State, std.sys.Fs } {
     let dir = site.config.public_dir
     if dir.is_empty() || !asked.starts_with("/") || asked.contains("\0") { return false }
     let name = url.normalize(url.clean(asked).to_owned())
-    if site.publics.contains(name) { return true }
+    if state.State.has_public(name) { return true }
     if name.ends_with("/") || !conf.is_file("$dir$name") { return false }
     // macOS finds `/A.png` when it is `/a.png`. Vite does not.
     let at = dir

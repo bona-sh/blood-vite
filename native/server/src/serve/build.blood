@@ -72,7 +72,7 @@ priv fn check_id(site: state.Site, id: str) needs { state.State, std.sys.Fs } fa
 }
 
 /// `checkPublicFile`, or the file itself
-priv fn file_of(site: state.Site, id: str) -> str needs { std.sys.Fs } {
+priv fn file_of(site: state.Site, id: str) -> str needs { state.State, std.sys.Fs } {
     let file = url.clean(id).to_owned()
     if resolve.is_public(site, file) { "${site.config.public_dir}$file" } else { file }
 }
@@ -100,7 +100,7 @@ priv fn not_there(site: state.Site, asked: str, id: str) -> Missing needs { stat
 }
 
 /// `vite:asset`: the URL of a file, as a module.
-priv fn asset(site: state.Site, id: str, move l: Loaded, mut files: Vec<graph.Stamp>) -> str needs { std.sys.Fs } {
+priv fn asset(site: state.Site, id: str, move l: Loaded, mut files: Vec<graph.Stamp>) -> str needs { state.State, std.sys.Fs } {
     let bare = if url.has_word(id, "url") { url.without(id, "url") } else { id.clone() }
     let public = resolve.is_public(site, bare)
     let file = url.clean(bare).to_owned()
@@ -269,6 +269,7 @@ pub fn make(site: state.Site, asked: str, id: str, for_page: bool) -> Made needs
     }
     let code = source.clone()
     let warm: Vec<str> = []
+    let links: Vec<graph.Link> = []
     if !js.is_skipped(id) {
         if source.starts_with("\u{feff}") { source = without_bom(source); got = .None }
         let read = move got ?? {
@@ -280,10 +281,11 @@ pub fn make(site: state.Site, asked: str, id: str, for_page: bool) -> Made needs
         let done = js.analyse(site, id, source, read.records)?
         code = done.code
         warm = done.warm
+        links = done.links
     }
     if code == original && !url.is_html_proxy(id) { mapped = if mapped is .Empty { .Empty } else { .Missing } }
     if mapped is .Json(m) { mapped = final_map(m, file) }
-    Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: mapped, is_css: false, files }, warm }
+    Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: mapped, is_css: false, files, links }, warm }
 }
 
 /// The map as it is sent, or `Empty` when it maps nothing.
@@ -299,15 +301,16 @@ priv fn style(site: state.Site, id: str, source: str, files: Vec<graph.Stamp>) -
     if url.is_direct(id) {
         // Only what goes into JavaScript loses its byte order mark.
         content = whole
-        let _ = state.State.link(id, [], [], true)
+        let _ = state.State.link(id, [], [], [], true, js.now())
         return Made { built: graph.Built { etag: text.etag(std.bytes.of_str(content)), code: content, map: .Empty, is_css: true, files: files.clone() }, warm: [] }
     }
     let code: str = ""
     let mapped = graph.Mapped.Empty
     let warm: Vec<str> = []
+    let links: Vec<graph.Link> = []
     if url.has_word(id, "inline") {
         code = "export default ${text.quote(content)}"
-        let _ = state.State.link(id, [], [], false)
+        let _ = state.State.link(id, [], [], [], false, js.now())
     } else {
         let script = css.module_of(id, content)
         let read = site.transformer.module("$id.js", script, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js }) catch {
@@ -316,8 +319,9 @@ priv fn style(site: state.Site, id: str, source: str, files: Vec<graph.Stamp>) -
         let done = js.analyse(site, id, script, read.records)?
         code = done.code
         warm = done.warm
+        links = done.links
     }
-    Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: mapped, is_css: false, files: files.clone() }, warm }
+    Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: mapped, is_css: false, files: files.clone(), links }, warm }
 }
 
 priv fn warn_oxc(site: state.Site, id: str, problems: str) needs { std.sys.Stdio, std.sys.Clock } {

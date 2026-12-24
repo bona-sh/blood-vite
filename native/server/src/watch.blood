@@ -1,0 +1,245 @@
+/// Tells which files changed. The system says where to look, and a comparison with what was there
+/// before says what happened: a file that an editor replaces is a change, as it is for chokidar.
+namespace watch
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Create
+    Update
+    Delete
+    /// The system says something about it and it is as it was when it was first looked at. It can still be
+    /// another one than what was read before that.
+    Same
+}
+
+@derive(Eq, Show)
+pub struct Event { kind: Kind, path: str }
+
+@derive(Copy, Eq)
+priv struct Seen { len: u64, changed: i64, inode: u64 }
+
+pub struct Watcher {
+    priv eyes: Eyes
+    /// Folders that are looked into, with all that is in them
+    priv roots: Vec<str>
+    /// Files outside of these
+    priv files: Set<str>
+    /// Folders inside that do not count
+    priv ignored: Vec<str>
+    priv seen: Map<str, Seen>
+}
+
+/// What the system has to tell about files.
+priv struct Eyes {
+    /// One, or none when that did not work
+    mac: Vec<std.sys.DarwinWatchHandles>
+    streams: Vec<std.sys.DarwinWatchCtx>
+    linux: Option<std.sys.LinuxWatchHandles>
+    /// The folder of each watch of inotify
+    folders: Map<i32, str>
+}
+
+/// What inotify is asked for: all that changes what is in a folder or in one of its files.
+priv const LINUX_MASK: u32 = 0x010003ce
+priv const LINUX_LOST: u32 = 0x4000
+
+/// How long nothing has to happen before a save counts as done, and the longest wait for that.
+priv const QUIET: i32 = 10
+priv const LONGEST: u64 = 150000000
+
+priv fn Eyes.open() -> Eyes needs { std.sys.Fs } {
+    let e = Eyes { mac: [], streams: [], linux: .None, folders: Map.new() }
+    if std.os.linux() { e.linux = (try std.sys.pal_watch_linux_open()).ok() } else if (try std.sys.pal_watch_darwin_open()).ok() is .Some(h) { e.mac.push(move h) }
+    e
+}
+
+/// `false` when the system does not help: then everything is looked at every second.
+priv fn Eyes.works(e: Eyes) -> bool { if std.os.linux() { e.linux.is_some() } else { e.streams.len() > 0 } }
+
+/// A folder with all that is in it, for macOS.
+priv fn Eyes.tree(mut e: Eyes, dir: str) needs { std.sys.Fs } {
+    if e.mac.is_empty() { return }
+    if std.sys.pal_watch_darwin_stream_open(e.mac[0], dir) is .Some(c) { e.streams.push(move c) }
+}
+
+/// One folder, for Linux.
+priv fn Eyes.folder(mut e: Eyes, dir: str) needs { std.sys.Fs } {
+    let .Some(h) = e.linux else { return }
+    let wd = std.sys.pal_watch_linux_add_watch(h.ifd, std.bytes.of_str(dir), LINUX_MASK)
+    if wd >= 0 { e.folders.insert(wd, dir.clone()) }
+}
+
+/// Waits, and puts what may have changed into `places`. `false` when nothing did.
+priv fn Eyes.wait(mut e: Eyes, ms: i32, mut places: Vec<str>, mut lost: bool) -> bool needs { std.sys.Fs } {
+    if e.linux is .Some(h) {
+        if (try std.sys.pal_watch_linux_wait(h.ep, ms)).ok() != .Some(true) { return false }
+        let buffer = Vec.zeroed_u8(65536)
+        loop {
+            let n = std.sys.pal_watch_linux_read(h.ifd, mut buffer.view_of_mut())
+            if n <= 0 { return true }
+            e.read(buffer.view_of(), n.to_u64(), mut places, mut lost)
+        }
+    }
+    if e.mac.is_empty() || (try std.sys.pal_watch_darwin_wait(e.mac[0], ms)).ok() != .Some(true) { return false }
+    let path = std.bytes.Bytes.new()
+    for i in 0..e.streams.len() {
+        while std.sys.pal_watch_darwin_next(e.streams[i], mut path) is .Some(r) {
+            if (r.flags & std.sys.PAL_WATCH_DARWIN_LOST) != 0 { lost = true }
+            let place = std.text.from_utf8_lossy(path.view_of())
+            places.push(if place.len() > 1 && place.ends_with("/") { place[0..place.len() - 1].clone() } else { place })
+        }
+        if std.sys.pal_watch_darwin_take_overrun(e.streams[i]) > 0 { lost = true }
+    }
+    true
+}
+
+/// `struct inotify_event`: the watch, the mask, a cookie, the length of the name, the name.
+priv fn Eyes.read(mut e: Eyes, bytes: [u8], n: u64, mut places: Vec<str>, mut lost: bool) {
+    let at: u64 = 0
+    while at + 16 <= n {
+        let wd = std.bytes.load_u32_le(bytes, at).to_i32()
+        let mask = std.bytes.load_u32_le(bytes, at + 4)
+        let len = std.bytes.load_u32_le(bytes, at + 12).to_u64()
+        let end = at + 16
+        while end < at + 16 + len && end < n && bytes[end] != 0 { end += 1 }
+        let name = std.text.from_utf8_lossy(bytes[at + 16..end])
+        if (mask & LINUX_LOST) != 0 { lost = true }
+        if e.folders.lookup(wd) is .Some(dir) { places.push(if name.is_empty() { dir } else { "$dir/$name" }) }
+        at += 16 + len
+    }
+}
+
+priv fn Eyes.close(mut e: Eyes) needs { std.sys.Fs } {
+    if e.linux is .Some(h) { std.sys.pal_watch_linux_close(h.ifd, h.ep) }
+    e.linux = .None
+    if e.mac.is_empty() { return }
+    for i in 0..e.streams.len() { std.sys.pal_watch_darwin_stream_stop(e.mac[0], e.streams[i]) }
+    std.sys.pal_watch_darwin_queue_barrier(e.mac[0])
+    while (try e.streams.pop()).ok() is .Some(s) { std.sys.pal_watch_darwin_ctx_free(move s) }
+    if (try e.mac.pop()).ok() is .Some(h) { std.sys.pal_watch_darwin_close(move h) }
+}
+
+/// Starts before anything is looked at, so that nothing is missed in between. `roots` are real paths.
+pub fn Watcher.open(roots: Vec<str>, ignored: Vec<str>) -> Watcher needs { std.sys.Fs } {
+    let w = Watcher { eyes: Eyes.open(), roots: [], files: Set.new(), ignored: ignored.clone(), seen: Map.new() }
+    for r in roots { if !w.has_root(r) { w.roots.push(r.clone()); w.eyes.tree(r) } }
+    let first: Vec<Event> = []
+    for i in 0..w.roots.len() { let dir = w.roots[i].clone(); w.look_into(dir, mut first, 0) }
+    w
+}
+
+pub fn Watcher.close(mut w: Watcher) needs { std.sys.Fs } { w.eyes.close() }
+
+priv fn Watcher.has_root(w: Watcher, path: str) -> bool {
+    for r in w.roots { if url.is_in(r, path) { return true } }
+    false
+}
+
+/// A file that is outside, `ensureWatchedFile`. It does not have to be there yet.
+pub fn Watcher.add(mut w: Watcher, file: str) needs { std.sys.Fs } {
+    if w.has_root(file) || w.files.contains(file) || w.is_ignored(file) { return }
+    let _ = w.files.insert(file.clone())
+    if stat(file) is .Some(s) && s.kind == .File { w.seen.insert(file.clone(), seen_of(s)) }
+    // One folder of all that are watched has it, or it gets its own.
+    let dir = url.dir(file).to_owned()
+    for f in w.files.items() { if f != file && url.is_in(url.dir(f).to_owned(), file) && !std.os.linux() { return } }
+    w.eyes.tree(dir)
+    w.eyes.folder(dir)
+}
+
+/// Vite's list: `.git`, `node_modules`, `test-results`, the cache and the output of a build.
+priv fn Watcher.is_ignored(w: Watcher, path: str) -> bool {
+    for name in [".git", "node_modules", "test-results"] {
+        if path.contains("/$name/") || path.ends_with("/$name") { return true }
+    }
+    for dir in w.ignored { if url.is_in(dir, path) { return true } }
+    false
+}
+
+priv fn stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok() }
+
+priv fn seen_of(s: std.sys.Stat) -> Seen { Seen { len: s.len, changed: s.modified.ns, inode: s.inode } }
+
+/// What happened, waiting `ms` for something. Several saves at once are one answer.
+pub fn Watcher.next(mut w: Watcher, ms: u64) -> Vec<Event> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<Event> = []
+    if !w.eyes.works() {
+        std.time.sleep(std.time.millis(std.num.max(ms, 1000).to_i64()))
+        w.look_again(mut out)
+        return out
+    }
+    let places: Vec<str> = []
+    let lost = false
+    if !w.eyes.wait(ms.to_i32(), mut places, mut lost) { return out }
+    let begun = std.sys.Clock.now()
+    while std.sys.Clock.now() - begun < LONGEST && w.eyes.wait(QUIET, mut places, mut lost) {}
+    if lost { w.look_again(mut out); return out }
+    let done: Set<str> = Set.new()
+    for p in places { if done.insert(p.clone()) && !w.is_ignored(p) { w.look(p, mut out) } }
+    out
+}
+
+/// Everything, because the system does not know any more what happened.
+priv fn Watcher.look_again(mut w: Watcher, mut out: Vec<Event>) needs { std.sys.Fs } {
+    for i in 0..w.roots.len() { let dir = w.roots[i].clone(); w.look(dir, mut out) }
+    for f in w.files.items() { w.look(f, mut out) }
+    let rest: Vec<Event> = []
+    for e in out { if e.kind != .Same { rest.push(Event { kind: e.kind, path: e.path.clone() }) } }
+    out = rest
+}
+
+/// Compares one place, and all that is in it when it is a folder, with what was there.
+priv fn Watcher.look(mut w: Watcher, path: str, mut out: Vec<Event>) needs { std.sys.Fs } {
+    if !w.has_root(path) {
+        // A folder with a file that counts may have been moved.
+        for f in w.files.items() { if f == path || f.starts_with("$path/") { w.look_at(f, mut out) } }
+        return
+    }
+    let own = (try std.sys.Fs.lstat(path)).ok()
+    if own is .Some(s) && s.kind == .Dir {
+        w.look_into(path, mut out, 0)
+        w.gone(path, mut out)
+        return
+    }
+    if own.is_none() && !w.seen.contains(path) { w.gone(path, mut out); return }
+    w.look_at(path, mut out)
+}
+
+/// One file.
+priv fn Watcher.look_at(mut w: Watcher, path: str, mut out: Vec<Event>) needs { std.sys.Fs } {
+    let now = stat(path)
+    if now is .Some(s) && s.kind == .File {
+        let new = seen_of(s)
+        let old = w.seen.lookup(path)
+        w.seen.insert(path.clone(), new)
+        out.push(Event { kind: if old.is_none() { .Create } else if old == .Some(new) { .Same } else { .Update }, path: path.clone() })
+        return
+    }
+    if w.seen.remove(path).is_some() { out.push(Event { kind: .Delete, path: path.clone() }) }
+}
+
+/// The files in a folder that are new or changed. Links to folders are not followed: what the project
+/// takes from there is watched by its own name.
+priv fn Watcher.look_into(mut w: Watcher, dir: str, mut out: Vec<Event>, depth: u64) needs { std.sys.Fs } {
+    if depth > 64 || w.is_ignored(dir) { return }
+    // First the watch and then the list, so that nothing is made in between.
+    w.eyes.folder(dir)
+    let list: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for e in list {
+        let path = if dir == "/" { "/${e.name}" } else { "$dir/${e.name}" }
+        if e.kind == .Dir { w.look_into(path, mut out, depth + 1); continue }
+        if w.is_ignored(path) { continue }
+        let before = out.len()
+        w.look_at(path, mut out)
+        // Nobody asked for this one.
+        if out.len() > before && out[before].kind == .Same { let _ = try out.pop() }
+    }
+}
+
+/// The files that were in a folder and are not there any more.
+priv fn Watcher.gone(mut w: Watcher, dir: str, mut out: Vec<Event>) needs { std.sys.Fs } {
+    let inside = "$dir/"
+    let lost: Vec<str> = []
+    for p in w.seen.keys_view() { if p.starts_with(inside) && stat(p).is_none() { lost.push(p.clone()) } }
+    for p in lost { w.look_at(p, mut out) }
+}

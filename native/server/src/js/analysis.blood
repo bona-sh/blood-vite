@@ -6,6 +6,7 @@ pub struct Analysed {
     code: str
     /// The modules it imports, to be built before the page asks for them
     warm: Vec<str>
+    links: Vec<graph.Link>
 }
 
 /// A part of the code that becomes something else.
@@ -13,6 +14,9 @@ priv struct Edit {
     from: u64
     to: u64
     with: str
+    /// The module it is a URL of
+    module: str = ""
+    direct: bool = false
 }
 
 priv struct Work {
@@ -116,10 +120,11 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
     let imported: Vec<str> = []
     let accepted: Vec<str> = []
     let warm: Vec<str> = []
+    let direct: Vec<str> = []
     let n = records.imports_len()
     if n == 0 {
-        say_pruned(state.State.link(id, imported, accepted, false))
-        return Analysed { code: source.clone(), warm }
+        say_pruned(state.State.link(id, imported, [], accepted, false, now()))
+        return Analysed { code: source.clone(), warm, links: [] }
     }
     let edits: Vec<Edit> = []
     let has_hot = false
@@ -153,13 +158,15 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
         if i.specifier.is_there() {
             let spec = records.text(i.specifier).to_owned()
             let t = target(site, id, source, spec, from)?
-            if t.browser != spec {
-                let (a, b) = quoted_at(i)
-                edits.push(Edit { from: a, to: b, with: text.quote(t.browser) })
+            let (a, b) = quoted_at(i)
+            if t.module.is_empty() {
+                if t.browser != spec { edits.push(Edit { from: a, to: b, with: text.quote(t.browser) }) }
+                continue
             }
-            if t.module.is_empty() { continue }
+            let with = if t.browser == spec { source[a..b].clone() } else { text.quote(t.browser) }
+            edits.push(Edit { from: a, to: b, with, module: graph.plain(t.module), direct: !dynamic })
             imported.push(t.module.clone())
-            if !dynamic { warm.push(url.without(t.module, "import")) }
+            if !dynamic { warm.push(url.without(t.module, "import")); direct.push(t.module.clone()) }
             continue
         }
         if url.is_in(site.config.client(), id) { continue }
@@ -185,9 +192,14 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
         edits.push(Edit { from: d.from, to: d.to, with: text.quote(own) })
         accepted.push(own)
     }
-    say_pruned(state.State.link(id, imported, accepted, accepts_itself))
-    Analysed { code: apply(source, front, move edits), warm }
+    say_pruned(state.State.link(id, imported, direct, accepted, accepts_itself, now()))
+    let links: Vec<graph.Link> = []
+    let code = apply(source, front, move edits, mut links)
+    Analysed { code, warm, links }
 }
+
+/// The clock in milliseconds, as `Date.now()`
+pub fn now() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1000000).to_u64() }
 
 priv fn say_pruned(gone: Vec<str>) needs { state.State } {
     if gone.is_empty() { return }
@@ -196,7 +208,7 @@ priv fn say_pruned(gone: Vec<str>) needs { state.State } {
     state.State.say("{\"type\":\"prune\",\"paths\":[$list]}", false)
 }
 
-priv fn apply(source: str, front: str, move edits: Vec<Edit>) -> str {
+priv fn apply(source: str, front: str, move edits: Vec<Edit>, mut links: Vec<graph.Link>) -> str {
     if edits.is_empty() && front.is_empty() { return source.clone() }
     edits.sort_by { a, b => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
     let out = std.bytes.Bytes.with_capacity(source.len() + front.len() + edits.len() * 32)
@@ -205,7 +217,9 @@ priv fn apply(source: str, front: str, move edits: Vec<Edit>) -> str {
     for e in edits {
         if e.from < at { continue }
         out.push_str(source[at..e.from])
+        let start = out.len()
         out.push_str(e.with)
+        if !e.module.is_empty() { links.push(graph.Link { from: start + 1, to: out.len() - 1, module: e.module.clone(), direct: e.direct }) }
         at = e.to
     }
     out.push_str(source[at..])

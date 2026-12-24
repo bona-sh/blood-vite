@@ -52,7 +52,7 @@ priv fn handshake(site: state.Site, conn: u64, r: http.Request) needs { state.St
     state.State.answer(conn, move a)
     if is_ping { return }
     state.State.say_to(conn, "{\"type\":\"connected\"}")
-    if state.State.waiting_error() is .Some(e) { state.State.say_to(conn, e) }
+    if state.State.kept() is .Some(e) { state.State.say_to(conn, e) }
 }
 
 /// What a page may write to the terminal: colours, but nothing that rings a bell or fills the clipboard.
@@ -87,10 +87,12 @@ priv fn harmless(s: str) -> str {
 }
 
 /// A message of a page. What is not known is nothing, as in Vite.
-priv fn page_says(site: state.Site, _conn: u64, message: str) needs { std.sys.Stdio, std.sys.Clock } {
+priv fn page_says(site: state.Site, _conn: u64, message: str) needs { state.State, std.sys.Stdio, std.sys.Clock } {
     let .Ok(v) = try std.json.Value.parse(message) else { return }
-    if text_at(v, "type") != "custom" || text_at(v, "event") != "vite:forward-console" { return }
+    if text_at(v, "type") != "custom" { return }
     let .Some(said) = v.get_view("data") else { return }
+    if text_at(v, "event") == "vite:invalidate" { refused(site, text_at(said, "path"), text_at(said, "message"), text_at(said, "firstInvalidatedBy")); return }
+    if text_at(v, "event") != "vite:forward-console" { return }
     let .Some(data) = said.get_view("data") else { return }
     let kind = text_at(said, "type")
     let t = site.term
