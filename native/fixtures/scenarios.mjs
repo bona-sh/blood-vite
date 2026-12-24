@@ -39,6 +39,7 @@ async function inBrowser(t) {
         else { last = requests.size + said.length; quiet = 0; }
       }
       const seen = [...requests.values()].filter((r) => r.url && !r.url.startsWith("data:") && r.type !== "Ping" && !r.url.includes("/favicon"));
+      for (const r of seen) t.learnClient(new URL(r.url).pathname);
       const list = seen.filter((r) => r.sent?.accept !== "text/x-vite-ping").map((r) => `${r.seen === "cache" ? "cache" : (r.status ?? "failed")} ${r.type} ${plain(new URL(r.url).pathname + new URL(r.url).search).replace(/token=[\w-]+/, "token=<token>")}`);
       for (const r of seen) {
         const sent = Object.fromEntries(Object.entries(r.sent ?? {}).map(([k, v]) => [k.toLowerCase(), v]).filter(([k]) => /^(accept|sec-fetch-\w+|origin|cache-control|sec-websocket-protocol)$/.test(k)));

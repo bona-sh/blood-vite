@@ -34,7 +34,9 @@ What follows from other values is checked and recorded as that: `etag: "of the c
 
 The harness starts the server with a clean environment. Vite looks for the variables of coding agents, and when it finds one it turns `server.forwardConsole` on, which changes `/@vite/client` *(source)*.
 
-It was checked three ways: real Vite replayed against its own recording is equal, the `blood-vite` fork is equal except for one line it prints itself, and a server that answers 404 to everything has 2 equal steps. OJ 0.5.20 has 3 equal steps: it has its own client (`/@oj/client.js`), its own dependency URLs (`/@oj-deps/`) and no `/@vite/client` in the page. **Following OJ's code does not lead to Vite's protocol.**
+There are 12 scenarios with 580 steps. The last two load the apps in Chromium and show what is asked again, from the cache or not at all, and that state is kept.
+
+It was checked three ways: real Vite replayed against its own recording is equal, three times in a row, the `blood-vite` fork, installed outside the project, is equal except for the terminal in two steps, where it says that the project has a real Vite, and a server that answers 404 to everything has 2 equal steps. OJ 0.5.20 had 3 equal steps: it has its own client (`/@oj/client.js`), its own dependency URLs (`/@oj-deps/`) and no `/@vite/client` in the page. **Following OJ's code does not lead to Vite's protocol.**
 
 ## 2. Easy to get wrong
 

@@ -118,6 +118,8 @@ export async function open({ app, overlay, command, prepare, expected, save }) {
     const env = res.body.toString("latin1").match(/^import "([^"]+)\/env\.mjs"/);
     if (found && env) client = env[1];
   };
+  /** For a browser, whose answers do not come by here: only the client imports a file with this name. */
+  const learnClient = (pathname) => { if (pathname.endsWith("/env.mjs")) client = pathname.slice(0, -"/env.mjs".length); };
 
   const name = (text) => String(text)
     // Outside the project the client is on the list of what may be served.
@@ -424,5 +426,5 @@ export async function open({ app, overlay, command, prepare, expected, save }) {
     cleanUps.delete(remove);
     return { steps, problems, processes, engine, output };
   };
-  return { root, home, port, get token() { return token; }, name, request, get, raw, page, handshake, connect, listen, change, edit, waitForServer, record, close, log, describeMessage, get output() { return output; }, get hot() { return hot; } };
+  return { root, home, port, get token() { return token; }, name, learnClient, request, get, raw, page, handshake, connect, listen, change, edit, waitForServer, record, close, log, describeMessage, get output() { return output; }, get hot() { return hot; } };
 }
