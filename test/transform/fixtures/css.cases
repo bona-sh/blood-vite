@@ -1,0 +1,177 @@
+=== basic.css
+.a { color: red }
+.b::after { content: "\201C}"; }
+/* comment with "quotes" and \ backslash */
+
+=== escapes.css
+.a::before { content: '`${x}` \\ \a "'; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E") }
+
+=== crlf.css crlf
+.a {
+  color: red;
+}
+
+=== bom.css bom
+.a { color: red }
+
+=== empty.css
+--- unused.css
+a{}
+
+=== import-inlined.css
+@import './q.css';
+@import url("./nested/r.css") screen;
+.main { color: red }
+--- q.css
+.q { color: blue }
+--- nested/r.css
+@import '../s.css';
+.r { background: url('./pic.png') }
+--- s.css
+.s { color: green }
+--- nested/pic.png
+png
+
+=== import-layer-supports.css
+@import './q.css' layer(base);
+@import './r.css' supports(display: grid);
+@layer base, app;
+--- q.css
+.q { color: blue }
+--- r.css
+.r { color: blue }
+
+=== import-external.css
+@import 'https://example.com/x.css';
+@import '//example.com/y.css';
+.a { color: red }
+
+=== import-package.css
+@import 'esm-pkg/style.css';
+.a { color: red }
+
+=== import-order-and-duplicates.css
+@charset "utf-8";
+@import './q.css';
+@import './q.css';
+.a { color: red }
+--- q.css
+.q { color: blue }
+
+=== url-relative.css
+.a { background: url(./pic.png) }
+.b { background: url('./pic.png?x=1#h'), url( "../url-relative-css/pic.png" ) }
+.c { background: url(#frag) }
+.d { background: url(/abs.png) }
+.e { background: url(https://example.com/x.png) }
+.f { background-image: image-set("./pic.png" 1x, url(./pic.png) 2x) }
+--- pic.png
+png
+
+=== modern.css
+:root { --a: { b: c }; --empty: ; }
+.a { &:hover { color: red } .b & { color: blue } @media (width >= 600px) { color: green } }
+@container side (inline-size > 30em) { .c { color: oklch(60% 0.1 200) } }
+@property --x { syntax: '<length>'; inherits: false; initial-value: 0px }
+
+=== module-basic.module.css
+.title { color: red }
+.kebab-name { color: blue }
+.title:hover .kebab-name { color: green }
+#ident { color: red }
+
+=== module-global-local.module.css
+:global(.g) .a { color: red }
+:global .h .i { color: red }
+:local(.b):not(.a) { color: blue }
+
+=== module-composes.module.css
+.base { color: red }
+.other { margin: 0 }
+.btn { composes: base other; padding: 1px }
+.ext { composes: shared from './shared.module.css' }
+.glob { composes: container from global }
+--- shared.module.css
+.shared { display: flex }
+
+=== module-keyframes-values.module.css
+@value primary: #ff0000;
+@value small: (max-width: 599px);
+@keyframes spin { to { rotate: 1turn } }
+.a { animation: spin 1s; color: primary }
+@media small { .a { color: blue } }
+
+=== module-reserved-names.module.css
+.default { color: red }
+.class { color: blue }
+.delete { color: green }
+.a-b { color: red }
+
+=== module-imported.ts
+import styles, { title } from './x.module.css'
+import * as all from './x.module.css'
+export default [Object.keys(styles), title === styles.title, Object.keys(all)]
+--- x.module.css
+.title { color: red }
+.kebab-name { color: blue }
+
+=== module-locals-convention.module.css config=cssModules names
+.kebab-name { color: blue }
+.plain { color: red }
+
+=== imported-plain.ts
+import './a.css'
+import './b.css'
+export default 'styles are effects'
+--- a.css
+.a { color: red }
+--- b.css
+.b { color: blue }
+
+=== imported-inline.ts
+import css from './a.css?inline'
+export default css.replace(/\s+/g, '')
+--- a.css
+@import './b.css';
+.a { color: red }
+--- b.css
+.b { color: blue }
+
+=== imported-raw-and-url.ts
+import raw from './a.css?raw'
+import url from './a.css?url'
+export default [raw, url]
+--- a.css
+@import './b.css';
+.a { color: red }
+--- b.css
+.b { color: blue }
+
+=== direct-link.css direct
+@import './b.css';
+.a { background: url(./pic.png) }
+--- b.css
+.b { color: blue }
+--- pic.png
+png
+
+=== postcss-config.css
+.a { color: red }
+--- postcss.config.js
+export default { plugins: [] }
+
+=== error-unclosed.css error
+@import './ok.css';
+.a { color: red
+.b { } }}
+.c { content: "unterminated
+--- ok.css
+.a { color: red }
+
+=== error-missing-import.css error
+@import './nope.css';
+--- ok.css
+@import './yes.css';
+--- yes.css
+.yes { color: red }
+

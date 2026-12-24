@@ -1,0 +1,340 @@
+=== regex-vs-division.js
+let a = 8, b = 2, g = 2, i = 1
+const r1 = a / b / g, r2 = (a) / b, r3 = [a][0] / 2
+const r4 = a++ / 2, r5 = /[/"'`]\/(?<n>x)/.exec(`"/x`)?.groups.n
+const r6 = typeof /a/g, r7 = ((x) => /b\/\//.test(x))('b//')
+if (a) /side/.test('')
+export default [r1, r2, r3, r4, r5, r6, r7, a /b/ g, a /b/g/i]
+
+=== regex-after-tokens.js
+const f = (x) => { return /}/.test(x) }
+const o = { a: /{/, b: [/\[/, /]/], c: !/'/.test('"') }
+const t = true ? /:/ : /\?/
+for (const x of [1]) /`/.test('`')
+let n = 0
+do n++; while (/x/.test('') || n < 2)
+export default [f('}'), o, t, n, 'a}b'.split(/}/), 1 + /1/.lastIndex]
+
+=== regex-flags-and-sets.js
+export default [/\p{L}+/u.exec('é1')[0], /[\p{L}--[a-z]]/v.test('a'), /(?<=\$)\d+/.exec('$42')[0], /a.b/s.test('a\nb'), /x/dgimsuy.flags]
+
+=== template-nesting.js
+const x = 1
+export default [`a${`b${`c${x}}`}`}`, `\`${'`'}\${x}`, `${{ a: `}` }.a}`, `line
+two`, `${/* } */ x}`, `${(() => { return `{` })()}`]
+
+=== template-tagged-raw.js
+const t = (s, ...v) => [s.raw, [...s], v]
+export default [t`a\n${1}\u0041`, String.raw`C:\new\${1}`, t`\unicode ${1}`]
+
+=== template-looks-like-import.js
+const s = `
+import fake from './missing.js'
+export * from './missing2.js'
+`
+// import x from './missing3.js'
+/* export { y } from './missing4.js' */
+const t = "import('./missing5.js')"
+export default [s.length, t]
+
+=== strings-escapes.js
+export default ['\'"', "\"'", 'a\
+b', '\u{1F600}\x41\0', '\u2028', '</script>', 'é日本']
+
+=== comments-in-odd-places.js
+/*! license */
+const a /* { */ = /* } */ 1 // '
+/* ` */ const b = [1, /* , */ 2] /**/
+export /* x */ default /* y */ [a, b] // ${
+
+=== html-like-in-strings.js
+export default '<!-- not a comment -->'
+
+=== asi-hazards.js
+let a = 1
+let b = a
+;(function () { a = 2 })()
+const f = () => {
+  return
+  1
+}
+a
+++b
+export default [a, b, f()]
+
+=== numeric-literals.js
+export default [1_000, 0b11, 0o17, 0xff, .5, 5., 1e3, 10n ** 20n, 0xFn, 1..toFixed(1), 5..constructor.name]
+
+=== hashbang.js
+#!/usr/bin/env node
+export default 'ran'
+
+=== hashbang-ts.ts
+#!/usr/bin/env -S node --flag
+const a: number = 1
+export default a
+
+=== bom.js bom
+export default 'bom'
+
+=== bom.ts bom
+const a: string = 'bom'
+export default a
+
+=== crlf.ts crlf
+interface A {
+  a: string
+}
+// comment
+const a: A = { a: `x
+y` }
+export default a
+
+=== crlf-line-continuation.js crlf
+export default ['a\
+b', `c\
+d`, String.raw`e
+f`]
+
+=== use-strict.js
+'use strict'
+"use client"
+export default (function () { return this === undefined })()
+
+=== use-strict.ts
+"use strict";
+const a: number = 1
+export default a
+
+=== empty.js ast
+--- unused.js
+1
+
+=== empty.ts ast
+--- unused.js
+1
+
+=== only-comments.ts ast
+// nothing here
+/* really */
+
+=== only-types.ts ast
+export interface A { a: 1 }
+type B = A
+
+=== only-side-effect.ts
+effect('ran' as string)
+
+=== modern-syntax.js
+const o = { a: null, b: { c: [1, 2, 3] } }
+o.a ??= 5; o.b.c.at?.(-1); o.z ||= 1; o.a &&= 6
+const { a, ...rest } = o
+const [x, , y = 9, ...zs] = [1, 2, undefined, 4, 5]
+let caught
+try { throw 1 } catch { caught = true } finally { o.f = 1 }
+export default [a, rest, x, y, zs, caught, 2 ** 3 ** 2, o?.b?.c?.[1], o.q?.()]
+
+=== new-target.js
+function F() { return new.target === F }
+class G { constructor() { this.t = new.target.name } }
+export default [F(), new G().t]
+
+=== getters-generators-async.js
+const o = { get a() { return 1 }, set a(v) {}, async b() { return 2 }, *c() { yield 3 }, async *d() { yield 4 }, ['e' + 1]: 5, 6: 6, 'f-g': 7 }
+const ds = []
+for await (const d of o.d()) ds.push(d)
+export default [o.a, await o.b(), [...o.c()], ds, o.e1, o[6], o['f-g']]
+
+=== keywords-as-properties.js
+const o = { import: 1, export: 2, default: 3, class: 4, from: 5, type: 6, enum: 7, interface: 8, new: 9 }
+export default [o.import, o.export, o.default, o.class, o.from, o.type, o.enum, o.interface, o.new]
+
+=== class-features.js
+class A { static #p = 1; #q = 2; static s = A.#p + 1; static { this.t = 3 } q() { return this.#q } static async *[Symbol.asyncIterator]() {} 'quoted key' = 4; 5 = 5 }
+export default [A.s, A.t, new A().q(), { ...new A() }]
+
+=== exports-all-forms.js
+const a = 1, b = 2
+export { a, b as c, b as default, a as 'string name' }
+export const { d, e: [f] } = { d: 3, e: [4] }
+export let g = 5, h
+export * as ns from './dep.js'
+export * from './dep.js'
+export { x as y, default as z } from './dep.js'
+--- dep.js
+export const x = 'x'
+export default 'dflt'
+
+=== exports-live-binding.js
+import { n, inc } from './dep.js'
+const before = n
+inc()
+export default [before, n]
+--- dep.js
+export let n = 0
+export function inc() { n++ }
+
+=== imports-all-forms.js
+import d from './dep.js'
+import * as ns from './dep.js'
+import d2, { x, x as y, default as d3, 'string name' as s } from './dep.js'
+import d4, * as ns2 from './dep.js'
+import {} from './dep.js'
+import './side.js'
+export default [d, ns.x, d2, x, y, d3, s, d4, ns === ns2]
+--- dep.js
+export const x = 'x'
+export { x as 'string name' }
+export default 'dflt'
+--- side.js
+effect('side')
+
+=== imports-compact.js
+import{a}from'./dep.js';import*as n from"./dep.js";import e,{a as b}from'./dep.js';export{a as z}from'./dep.js';export*from'./dep.js'
+export default[a,n.a,e,b]
+--- dep.js
+export const a=1;export default 2
+
+=== imports-multiline.js
+import {
+  a, // the 'a'
+  b as /* } */ c,
+} from
+  './dep.js'
+export default [a, c]
+--- dep.js
+export const a = 1, b = 2
+
+=== imports-hoisted.js
+export default a
+effect('body')
+import { a } from './dep.js'
+--- dep.js
+effect('dep')
+export const a = 1
+
+=== import-attributes-json.js
+import data from './data.json' with { type: 'json' }
+export default data
+--- data.json
+{ "a": [1, null, "x"] }
+
+=== import-attributes-dynamic.js
+const m = await import('./data.json', { with: { type: 'json' } })
+export default m.default
+--- data.json
+{ "a": 1 }
+
+=== import-meta.js
+export const url = import.meta.url
+export const rel = new URL('../x', import.meta.url).pathname
+export const known = typeof import.meta
+
+=== dynamic-import.js
+const { default: a } = await import('./dep.js')
+const b = await import(/* c */ "./dep.js").then((m) => m.x)
+const c = await import(`./dep.js`)
+export default [a, b, c.x]
+--- dep.js
+export const x = 1
+export default 2
+
+=== dynamic-import-vars.js
+const load = (name) => import(`./langs/${name}.js`)
+const seen = [(await load('en')).default, (await load('fr')).default]
+export default seen
+--- langs/en.js
+export default 'hello'
+--- langs/fr.js
+export default 'salut'
+
+=== top-level-await.ts
+const v: number = await Promise.resolve(3)
+const m = await Promise.all<number>([1, 2].map(async (x): Promise<number> => x * v))
+export default m
+
+=== circular-imports.js
+import { b, readA } from './b.js'
+export const a = 'a'
+export default [b, readA()]
+--- b.js
+import { a } from './main.js'
+export const b = 'b'
+export const readA = () => a
+
+=== directory-index-and-extensions.js
+import a from './lib'
+import b from './mod'
+import c from './data'
+export default [a, b, c]
+--- lib/index.js
+export default 'index'
+--- mod.mjs
+export default 'mjs'
+--- data.json
+{ "j": 1 }
+
+=== root-absolute-import.js
+import a from '/shared/value.js'
+export default a
+
+=== package-imports.js
+import pkg from 'esm-pkg'
+import { sub } from 'esm-pkg/sub'
+import cond from '@scope/conditions'
+export { named } from 'esm-pkg'
+export default [pkg, sub, cond]
+
+=== query-imports.js
+import a from './dep.js?x=1'
+import b from './dep.js?x=2'
+export default [a !== b, a.v]
+--- dep.js
+export default { v: 1 }
+
+=== unicode-identifiers.js
+const ñ = 1, \u0061b = 2, 变量 = 3, $ = 4, _ = 5
+export default { ñ, ab, 变量, $, _ }
+
+=== long-lines-and-minified.js
+var t=1,e=2;function n(r){return r?t<e?/=/.test("=")?1:2:3:4}const o=n(1),i=n(0);export{o as default,i as x};export const y=(()=>{for(var a=0,b=0;a<9;a++)b+=a%2?a:-a;return b})()
+
+=== arguments-and-sloppy-names.js
+function f() { return arguments.length }
+const async = 1, of = 2, get = 3, let_ = 4, static_ = 5
+const g = async => async, h = async (async) => async
+export default [f(1, 2), async, of, get, let_, static_, g(1), await h(2)]
+
+=== error-syntax.ts error
+const a: = 1
+export default a
+--- ok.ts
+const a: number = 1
+export default a
+
+=== error-unclosed-jsx.tsx error
+export default <p><b></p>
+--- ok.tsx
+export default <p><b /></p>
+
+=== error-unterminated-string.ts error
+export default 'abc
+--- ok.ts
+export default 'abc' as string
+
+=== error-missing-import.js error
+import x from './does-not-exist.js'
+export default x
+--- ok.js
+import x from './exists.js'
+export default x
+--- exists.js
+export default 1
+
+=== error-missing-package.ts error
+import x from 'not-installed-anywhere'
+export default x
+--- ok.ts
+import x from 'esm-pkg'
+export default x as string
+

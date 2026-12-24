@@ -1,0 +1,57 @@
+=== object.json query=?import
+{ "a": 1, "b-c": [1, 2, { "d": null }], "default": 3, "class": 4, "nested": { "x": "y" } }
+
+=== array.json query=?import
+[1, "two", { "three": 3 }]
+
+=== scalar-string.json query=?import
+"just \u2028 a string"
+
+=== scalar-number.json query=?import
+-12.5e3
+
+=== empty-object.json query=?import
+{}
+
+=== bom.json bom query=?import
+{ "bom": true }
+
+=== escapes.json query=?import
+{ "quote": "a\"b\\c\n", "html": "</script><!--", "tpl": "`${x}`", "emoji": "😀", "u": "\u00e9" }
+
+=== proto-key.json query=?import
+{ "__proto__": { "polluted": true }, "a": 1 }
+
+=== big.json query=?import
+{ "big": 12345678901234567890, "small": 1e-7, "neg": -0, "list": [[[]], {}] }
+
+=== duplicate-keys.json query=?import
+{ "a": 1, "a": 2 }
+
+=== large.json query=?import generate=largeJson
+
+=== named-imports.ts
+import data, { version, name as n } from './pkg.json'
+import * as ns from './pkg.json'
+export default [version, n, data, Object.keys(ns).sort()]
+--- pkg.json
+{ "name": "x", "version": "1.2.3", "dev-deps": {}, "new": 1 }
+
+=== raw-and-url.ts
+import raw from './data.json?raw'
+import url from './data.json?url'
+export default [raw, url]
+--- data.json
+{ "a":   1 }
+
+=== stringify-config.json config=jsonStringify query=?import exact
+{ "a": 1, "list": [1, 2, 3] }
+
+=== no-named-config.json config=jsonNoNamed query=?import
+{ "a": 1 }
+
+=== error-trailing-comma.json error query=?import
+{ "a": 1, }
+--- ok.json
+{ "a": 1 }
+

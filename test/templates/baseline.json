@@ -1,0 +1,13 @@
+[
+ "lit-ts > server starts",
+ "lit-ts > vite build works",
+ "preact-ts > server starts",
+ "preact-ts > vite build works",
+ "react-ts > vite build works",
+ "solid-ts > vite build works",
+ "svelte-ts > vite build works",
+ "vanilla-ts > server starts",
+ "vanilla-ts > vite build works",
+ "vue-ts > server starts",
+ "vue-ts > vite build works"
+]

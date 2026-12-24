@@ -1,0 +1,98 @@
+--- package.json
+{ "name": "transform-fixture", "private": true, "type": "module" }
+--- index.html
+<!doctype html><html><head></head><body></body></html>
+--- tsconfig.json
+{ "compilerOptions": { "target": "ESNext", "module": "ESNext", "moduleResolution": "bundler", "strict": true } }
+--- .env
+VITE_NAME=from-env
+VITE_QUOTED="a 'b' c"
+SECRET_KEY=never-served
+--- public/abs.png
+png
+--- public/logo.svg
+<svg xmlns="http://www.w3.org/2000/svg"/>
+--- shared/value.js
+export default 'shared value'
+--- shared/injected.js
+export const injected = 'injected value'
+--- node_modules/react/package.json
+{ "name": "react", "version": "19.0.0", "type": "module", "exports": { ".": "./index.js", "./*": "./*.js" } }
+--- node_modules/react/runtime.js
+// Renders function components so that results are plain, comparable data.
+export const Fragment = 'Fragment'
+export const make = (kind) => (type, props, key, isStatic) => {
+  if (typeof type === 'function') return { component: type.name, renders: type(props), key }
+  return { kind, type, props, key, isStatic: Boolean(isStatic) }
+}
+--- node_modules/react/jsx-dev-runtime.js
+import { make, Fragment } from './runtime.js'
+export { Fragment }
+export const jsxDEV = make('dev')
+--- node_modules/react/jsx-runtime.js
+import { make, Fragment } from './runtime.js'
+export { Fragment }
+export const jsx = make('jsx')
+export const jsxs = make('jsxs')
+--- node_modules/react/index.js
+import { Fragment } from './runtime.js'
+export { Fragment }
+export const createElement = (type, props, ...children) => ({ kind: 'classic', type, props, children })
+export const useState = (init) => { let v = typeof init === 'function' ? init() : init; return [v, (n) => { v = typeof n === 'function' ? n(v) : n }] }
+export default { Fragment, createElement, useState }
+--- node_modules/custom-jsx/package.json
+{ "name": "custom-jsx", "version": "1.0.0", "type": "module", "exports": { "./*": "./*.js" } }
+--- node_modules/custom-jsx/jsx-dev-runtime.js
+export const Fragment = 'CustomFragment'
+export const jsxDEV = (type, props) => ({ custom: type, props })
+--- node_modules/custom-jsx/jsx-runtime.js
+export const Fragment = 'CustomFragment'
+export const jsx = (type, props) => ({ customProd: type, props })
+export { jsx as jsxs }
+--- node_modules/source-jsx/package.json
+{ "name": "source-jsx", "version": "1.0.0", "type": "module", "exports": { "./*": "./*.js" } }
+--- node_modules/source-jsx/jsx-dev-runtime.js
+export const jsxDEV = (type, props, key, isStatic, source) => ({ type, children: props.children, source })
+--- node_modules/esm-pkg/package.json
+{ "name": "esm-pkg", "version": "1.0.0", "type": "module", "exports": { ".": { "browser": "./browser.js", "default": "./index.js" }, "./sub": "./lib/sub.mjs", "./style.css": "./style.css" } }
+--- node_modules/esm-pkg/index.js
+export default 'wrong condition'
+--- node_modules/esm-pkg/browser.js
+import { sub } from './lib/sub.mjs'
+export const named = 'named ' + sub
+export default 'browser entry'
+--- node_modules/esm-pkg/lib/sub.mjs
+export const sub = 'sub'
+--- node_modules/esm-pkg/style.css
+.esm-pkg { color: blue }
+--- node_modules/@scope/conditions/package.json
+{ "name": "@scope/conditions", "version": "1.0.0", "exports": { "production": "./prod.mjs", "development": { "import": "./dev.mjs", "require": "./dev.cjs" } } }
+--- node_modules/@scope/conditions/prod.mjs
+export default 'production'
+--- node_modules/@scope/conditions/dev.mjs
+export default 'development import'
+--- node_modules/@scope/conditions/dev.cjs
+module.exports = 'development require'
+--- node_modules/cjs-pkg/package.json
+{ "name": "cjs-pkg", "version": "1.0.0", "main": "./index.js" }
+--- node_modules/cjs-pkg/index.js
+'use strict'
+module.exports = { named: 'cjs named', inner: require('./inner') }
+--- node_modules/cjs-pkg/inner.js
+exports.x = 1
+--- node_modules/cjs-react/package.json
+{ "name": "cjs-react", "version": "1.0.0", "main": "./index.js" }
+--- node_modules/cjs-react/index.js
+if (process.env.NODE_ENV === 'production') module.exports = { version: 'prod' }
+else module.exports = require('./dev.js')
+--- node_modules/cjs-react/dev.js
+exports.version = 'dev'
+exports.useState = function (x) { return ['state', x] }
+--- node_modules/cjs-react/jsx-dev-runtime.js
+exports.jsxDEV = function () {}
+--- node_modules/cjs-esmodule-pkg/package.json
+{ "name": "cjs-esmodule-pkg", "version": "1.0.0", "main": "./index.js" }
+--- node_modules/cjs-esmodule-pkg/index.js
+Object.defineProperty(exports, '__esModule', { value: true })
+exports.default = 'real default'
+exports.other = 'other'

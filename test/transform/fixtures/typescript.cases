@@ -1,0 +1,748 @@
+=== enum-numeric.ts
+enum A{X,Y=5,Z}
+export default [A.X,A.Z,A[5]]
+
+=== enum-string-export.ts
+export enum A{X='x'}
+export default A.X
+
+=== const-enum.ts
+const enum A{X=3}
+export default A.X
+
+=== param-props.ts
+class P{constructor(private a:number,public b='q'){}
+ s(){return this.a+this.b}}
+export default new P(1).s()
+
+=== class-fields.ts
+class P{private a:number=1;readonly b:string='x';static c?:number=4;d!:string
+ s(){return [this.a,this.b,P.c]}}
+export default new P().s()
+
+=== class-method-mods.ts
+abstract class B{protected abstract f():number;public g():number{return this.f()}}
+class C extends B{protected override f():number{return 7}}
+export default new C().g()
+
+=== class-implements.ts
+interface I{a:number}
+class C<T> implements I{a=1;m<U>(x:T,y:U):[T,U]{return [x,y]}}
+export default new C<number>().m<string>(1,'a')
+
+=== generic-call.ts
+function id<T>(x:T):T{return x}
+export default id<number>(4)
+
+=== generic-new.ts
+const m=new Map<string,number[]>([['a',[1]]])
+export default [...m.keys()]
+
+=== generic-arrow.ts
+const f=<T,>(x:T):T=>x
+export default f(3)
+
+=== non-null.ts
+const o:{a?:{b:number}}={a:{b:2}}
+export default o.a!.b
+
+=== as-const.ts
+const a=['x','y'] as const
+export default a.length
+
+=== as-chain.ts
+const v=(JSON.parse('{"a":1}') as unknown as {a:number}).a
+export default v
+
+=== satisfies.ts
+const c={a:1} satisfies Record<string,number>
+export default c.a
+
+=== overloads.ts
+function f(a:string):string
+function f(a:number):number
+function f(a:any):any{return a}
+export default f(2)
+
+=== type-guard.ts
+function isS(x:unknown):x is string{return typeof x==='string'}
+export default isS('a')
+
+=== declare-global.ts
+declare global{interface Window{x:number}}
+declare const Q:number
+export default 1
+
+=== namespace.ts
+namespace N{export const a=2}
+export default N.a
+
+=== multiline-union.ts
+type U=
+  | 'a'
+  | 'b'
+const x:U='a'
+export default x
+
+=== multiline-type-obj.ts
+type F = {
+  a: number
+} & {
+  b: string
+}
+const x:F={a:1,b:'q'}
+export default x
+
+=== inline-type-import.ts
+import {type X} from './dep'
+const a:X=1 as X
+export default a
+--- dep.ts
+effect('dep evaluated')
+export type X=number
+export const y=1
+
+=== regex-quotes.ts
+const r=/["'`]/g
+const x:number=1
+export default 'a"b'.replace(r,'-')+x
+
+=== template-nested.ts
+const n:number=2
+export default `a${[1,2].map((v:number)=>`<${v as number}>`).join('')}b`
+
+=== ternary-obj.ts
+const a:boolean=true
+const r=a?{x:1}:{x:2}
+export default r
+
+=== arrow-ret-type.ts
+const f=async (a:number,{b}:{b:number}):Promise<number>=>a+b
+export default typeof f
+
+=== switch-case.ts
+function f(k:string):number{switch(k){case 'a':return 1;default:return 2}}
+export default f('a')
+
+=== optional-call.ts
+const o:any={f:(x?:number)=>x??9}
+export default o.f?.()
+
+=== less-than.ts
+const a=1,b=2,c=3
+export default [a<b, a<b && c>a]
+
+=== var-named-type.ts
+const type='q'
+const o={type,as:1}
+export default [type,o.as]
+
+=== this-param.ts
+function f(this:{a:number}){return this.a}
+export default f.call({a:3})
+
+=== catch-type.ts
+let r=0
+try{throw 1}catch(e:unknown){r=e as number}
+export default r
+
+=== for-of.ts
+let s:number=0
+for(const x of [1,2] as number[]){s+=x}
+export default s
+
+=== enum-computed.ts
+enum Flag { None = 0, A = 1 << 0, B = 1 << 1, AB = A | B, Len = 'abc'.length }
+export default [Flag.AB, Flag[2], Flag.Len]
+
+=== enum-merged.ts
+enum M { A }
+enum M { B = 1 }
+export default M
+
+=== enum-mixed-members.ts
+export enum E { 'quoted-key' = 1, Str = `tpl`, Neg = -3, After }
+export const back = E[-2]
+
+=== enum-inlined-references.ts
+const base = 10
+export enum E { X = base, Y = base + 1, Z = Y * 2 }
+
+=== const-enum-exported.ts
+export const enum Dir { Up = 'UP', Down = 'DOWN' }
+export const used = [Dir.Up, Dir['Down']]
+
+=== const-enum-cross-file.ts
+import { Dir } from './dir'
+export default Dir.Up + Dir.Down
+--- dir.ts
+export const enum Dir { Up = 1, Down = 5 }
+
+=== declare-enum.ts
+declare enum Ambient { A, B }
+declare const enum AmbientConst { A = 1 }
+export type T = Ambient | AmbientConst
+export default 'kept'
+
+=== namespace-nested.ts fn
+export namespace Outer.Inner {
+  export const a = 1
+  const hidden = 2
+  export function sum() { return a + hidden }
+  export namespace Deep { export let b = 3 }
+}
+export const got = [Outer.Inner.a, Outer.Inner.sum(), Outer.Inner.Deep.b]
+
+=== namespace-merges-class.ts
+class Box { constructor(public v: number) {} }
+namespace Box { export const empty = new Box(0); export interface Opts { a: 1 } }
+export default Box.empty.v
+
+=== namespace-merges-function.ts
+function make() { return make.count }
+namespace make { export let count = 4 }
+export default make()
+
+=== namespace-merges-enum.ts
+enum Color { Red, Green }
+namespace Color { export function parse(s: 'Red' | 'Green') { return Color[s] } }
+export default Color.parse('Green')
+
+=== namespace-export-destructure.ts
+namespace N { export const { a, b: [c] } = { a: 1, b: [2] } }
+export default [N.a, N.c]
+
+=== namespace-types-only.ts
+namespace OnlyTypes { export interface A { x: number } export type B = A }
+declare namespace Ambient { const z: number }
+declare module 'some-module' { export function f(): void }
+export type X = OnlyTypes.B
+export default typeof globalThis['OnlyTypes' as any]
+
+=== namespace-import-alias.ts
+namespace Shapes { export namespace Poly { export const sides = 6 } }
+import Poly = Shapes.Poly
+export default Poly.sides
+
+=== import-equals-type.ts
+namespace T { export interface I { a: 1 } }
+import I = T.I
+const v: I = { a: 1 }
+export default v
+
+=== legacy-module-keyword.ts
+declare module Legacy { interface X {} }
+export default 1
+
+=== param-props-all-modifiers.ts
+class A { constructor(readonly a: number) {} }
+class B extends A {
+  extra = this.b * 2
+  constructor(protected b: number, private readonly c?: string, public override readonly a = 9, plain = 1) {
+    super(b)
+    this.extra += plain
+  }
+  all() { return [this.a, this.b, this.c, this.extra] }
+}
+export default new B(3, 'c').all()
+
+=== class-fields-declare.ts
+class P { x = 1; declare y: number; z?: string; w!: number }
+class Q extends P { declare x: number; own }
+const q = new Q()
+export default [Object.keys(q), q.x]
+
+=== class-private-names.ts
+class C {
+  #a: number = 1
+  static #count = 0
+  static { C.#count = 5 }
+  #m<T>(x: T): T { return x }
+  get #g(): number { return this.#a * 2 }
+  has(o: object): o is C { return #a in o }
+  run() { return [this.#m('m'), this.#g, C.#count, this.has(this), this.has({})] }
+}
+export default new C().run()
+
+=== class-accessors.ts
+class T {
+  private _v = 1
+  public get v(): number { return this._v }
+  public set v(n: number) { this._v = n + 1 }
+  static async *gen(): AsyncGenerator<number> { yield 1 }
+  *[Symbol.iterator](): Iterator<number> { yield this._v }
+}
+const t = new T(); t.v = 4
+export default [...t, t.v]
+
+=== class-auto-accessor.ts ast
+export class T { accessor count: number = 3; private static accessor label: string = 'L' }
+
+=== class-index-signature.ts
+class Bag { [key: string]: unknown; static [k: number]: string; a = 1 }
+export default new Bag()
+
+=== class-overloaded-members.ts
+class O {
+  constructor()
+  constructor(a: number)
+  constructor(private a = 2) {}
+  get(): number
+  get(k: string): string
+  get(k?: string): any { return k ?? this.a }
+  static from(x: string): O
+  static from(x: any) { return new O(x) }
+}
+export default [new O().get(), new O().get('k'), O.from('7').get()]
+
+=== class-generic-extends.ts
+abstract class Base<T, U extends keyof T = keyof T> { abstract key: U; constructor(protected t: T) {} val() { return this.t[this.key] } }
+class Impl extends Base<{ a: number; b: string }, 'a'> implements Iterable<number>, Partial<Date> {
+  key = 'a' as const;
+  *[Symbol.iterator]() { yield this.val() }
+}
+export default [...new Impl({ a: 6, b: '' })]
+
+=== class-expression-heritage.ts
+const mixin = <C extends abstract new (...a: any[]) => object>(c: C) => class extends (c as any) { mixed = true }
+class Z extends mixin(class { z = 1 })<never> {}
+export default new Z()
+
+=== class-modifier-names.ts
+class K { static = 1; readonly = 2; public = 3; get = 4; set = 5; async = 6; declare = 7; abstract = 8; override() { return 9 } type?() {} }
+export default [Object.values(new K()), new K().override()]
+
+=== class-optional-methods.ts
+class K { a?(): void; b?: () => number = () => 3; ['c' + 1]?: number = 4 }
+export default [new K().b!(), new K()['c1' as 'a']]
+
+=== definite-assignment.ts
+let x!: number
+let y!: string, z = 2
+x = 1; y = 'a'
+export default [x, y, z]
+
+=== satisfies-nested.ts
+type C = Record<string, [number, number] | string>
+export const p = { red: [1, 2], green: '#0f0' } satisfies C as C
+export const q = [1, 2, 3].map((n) => ({ n }) satisfies { n: number })
+export const r = (<const>['a', 'b'] satisfies readonly string[]).length
+
+=== angle-assertion.ts
+const a: unknown = { b: 1 }
+const n = (<{ b: number }>a).b
+const f = <T>(x: T) => <any>x
+export default [n, f(2), <number><unknown>'s']
+
+=== satisfies-as-identifiers.ts
+const as = 1, satisfies = 2, is = 3, infer = 4, keyof = 5
+const type = as, interface_ = satisfies
+export default [as, satisfies, is, infer, keyof, type, interface_]
+
+=== contextual-keywords-asi.ts
+let type, abstract, declare, namespace, module
+type = 1
+abstract = 2
+declare = 3
+namespace = 4
+module = 5
+type
+Foo = 6
+var Foo
+export default [type, abstract, declare, namespace, module, Foo]
+
+=== type-asi.ts
+const a = 1
+type A = typeof a
+type B = { x: A }
+interface C extends B {}
+let b: C['x'] = a
+;[b] = [2]
+export default b
+
+=== non-null-chains.ts
+const o: any = { a: { b: [{ c: 3 }] }, n: null }
+export default [o!.a!.b![0]!.c!, o?.a!?.b?.[0]!.c, o.n!?.x, !o!.n!, o.a!.b!.length! + 1]
+
+=== non-null-assignment.ts
+const o: { a?: number; m?: Map<string, number> } = { a: 1, m: new Map() }
+o.a!++
+o.a! += 2
+;(o.a as number) = o.a! * 2
+o.m!.set('k', o.a!)
+for (const [k, v] of o.m!) o[k as 'a'] = v
+export default [o.a, o.m!.size]
+
+=== as-in-conditions.ts
+const v = 5 as number | string
+const r = (v as number) > 3 ? (v as number) + 1 : (v as string)
+const s = v as number < 6 && 'yes' as string || 'no'
+export default [r, s]
+
+=== as-multiline.ts
+const v = {
+  a: 1,
+} as {
+  a: number
+  b?: string
+} | undefined
+const w = v! as
+  unknown as
+  { a: number }
+export default w.a
+
+=== generics-vs-comparison.ts
+const a = 1, b = 2, c = 3, d = (x: any) => x
+export const r = [a < b, b > c, d(a < b), (a < b) as any > (c as any), a<b||b>c]
+export const g = [d(a<b, c), new Array<number>(2).length, new Map<string, Array<Array<number>>>().size]
+
+=== generic-nested-close.ts
+type A<T> = Array<Array<Array<T>>>
+const x: A<Record<string, Set<number>>> = [[[{ a: new Set<number>([1]) }]]]
+const y = 16 >> 2 >>> 1
+const f = async <T extends Promise<Array<number>>>(t: T): Promise<Awaited<T>> => await t
+export default [x[0][0][0].a.size, y, await f(Promise.resolve([4]))]
+
+=== generic-instantiation-expression.ts
+function id<T>(x: T) { return x }
+const idNum = id<number>
+const M = Map<string, number>
+const o = { id }
+const m = o.id<string>
+export default [idNum(1), new M([['a', 1]]).size, m('x')]
+
+=== generic-tagged-template.ts
+const tag = <T>(s: TemplateStringsArray, ...v: T[]) => s.raw.join('|') + v.length
+export default [tag<string>`a${1 as any}b`, tag`\n${'x'!}${'y' as string}`]
+
+=== generic-optional-call.ts
+const o: any = { f: (x: any) => x, n: undefined }
+export default [o.f?.<number>(1), o?.f<string>('s'), o.n?.<number>(1), o.f!<number>(2)]
+
+=== generic-defaults.ts
+interface Q<T = {}, U extends object = { a: T }> { t: T; u: U }
+const mk = <const T, in_ = never>(t: T): T => t
+function dflt<T extends string = 'a' | 'b'>(this: void, x?: T) { return x }
+export default [mk([1, 2]), dflt()]
+
+=== arrow-type-predicates.ts
+const isNum = (x: unknown): x is number => typeof x === 'number'
+const assertNum: (x: unknown) => asserts x is number = (x) => { if (!isNum(x)) throw new Error('no') }
+function check(x: unknown): asserts x { if (!x) throw 1 }
+check(1); assertNum(3)
+export default [1, 'a', 2].filter((x): x is number => isNum(x))
+
+=== arrow-returns-object-type.ts
+const f = (a: number): { a: number; b: () => void } => ({ a, b: () => {} })
+const g = (): (() => number) => () => 3
+const h = (x: (a: number) => string): string => x(1)
+const i = async <T,>(x: T): Promise<{ x: T }> => ({ x })
+export default [f(1).a, g()(), h((n) => `${n}`), (await i(5)).x]
+
+=== arrow-in-ternary.ts
+const a = true, b = 1
+const r = a ? (b) : (c: number) => c
+const s = a ? (x: number): number => x + 1 : null
+const t = a ? { k: (y?: number) => y } : null
+export default [r, s!(1), t!.k(2)]
+
+=== optional-and-rest-params.ts
+function f(a?: number, { b, c: { d } = { d: 1 } }: { b?: number; c?: { d: number } } = {}, [e]: number[] = [7], ...rest: Array<string>): unknown[] {
+  return [a, b, d, e, rest]
+}
+export default f(1, { b: 2 }, undefined, 'x', 'y')
+
+=== function-types-everywhere.ts
+type Fn = { (a: number): string; new (x: string): Fn; readonly [k: string]: any; method?(): void; get g(): number; set g(v: number) }
+type Ctor<T> = abstract new (...args: any[]) => T
+let cb: ((err: Error | null, data?: { a: 1 }[]) => void) | undefined = undefined
+let u: unique symbol | undefined
+export default [cb, u]
+
+=== types-advanced.ts
+type Mapped<T> = { -readonly [K in keyof T as `get${Capitalize<K & string>}`]-?: () => T[K] }
+type Cond<T> = T extends (infer U extends string)[] ? U : T extends { a: infer X; b: infer Y } ? [X, Y] : never
+type Tup = [first: string, second?: number, ...rest: boolean[]]
+type Tpl = `${'a' | 'b'}-${number}`
+type Imp = import('./dep').Thing<string>
+type Neg = -1 | 0x1f | 1n
+type TO = typeof import('./dep')
+export type { Mapped, Cond, Tup, Tpl, Imp, Neg, TO }
+export default 'types gone'
+--- dep.ts
+effect('must not load')
+export type Thing<T> = T
+
+=== types-with-strings-and-comments.ts
+interface S { "it's": '}'; 'a"b': "{"; /* } */ c: `\`${string}`; // }
+}
+type U = /* { */ { a: '//'; b: "/*" }
+const s: S | U | string = "/* not a comment */ // nor this"
+export default s
+
+=== interface-multiline-extends.ts
+export interface A<T>
+  extends Omit<Array<T>, 'length'>,
+    Record<string, unknown> {
+  <K>(x: K): void
+}
+export default interface Hidden { a: 1 }
+export const v = 1
+
+=== export-type-forms.ts
+export type { T1 } from './dep'
+export type * from './dep'
+export type * as ns from './dep'
+export { type T2, value } from './dep'
+type Local = 1
+export type { Local }
+export { type Local as L2 }
+--- dep.ts
+effect('dep')
+export type T1 = 1
+export type T2 = 2
+export const value = 'v'
+
+=== import-type-forms.ts
+import type D from './dep'
+import type { T1 } from './dep'
+import type * as NS from './dep'
+import { type T2, value } from './dep'
+import type from './dep'
+let a: D | T1 | NS.T1 | T2 | undefined
+export default [a, value, type]
+--- dep.ts
+effect('dep')
+export type T1 = 1
+export type T2 = 2
+export const value = 'v'
+export default 'default'
+
+=== import-named-type-as.ts
+import { type as as, type } from './dep'
+import { type as as gone } from './dep2'
+import { type T as as2, type as as type3 } from './dep3'
+export default [as, type]
+export type X = gone | as2 | type3
+--- dep.ts
+export const type = 'T'
+--- dep2.ts
+effect('dep2 is only a type')
+export type as = 1
+--- dep3.ts
+effect('dep3 is only types')
+export type T = 1
+export type as = 1
+
+=== import-elision-unused.ts
+import { value, unused } from './dep'
+import onlyType from './dep2'
+import * as nsType from './dep3'
+import './dep4'
+const x: onlyType = 1
+const y: nsType.T = 2
+export default [value, x, y]
+--- dep.ts
+export const value = 'v'
+--- dep2.ts
+effect('dep2 must be elided')
+type onlyType = number
+export default onlyType
+--- dep3.ts
+effect('dep3 must be elided')
+export type T = number
+--- dep4.ts
+effect('dep4 side effect stays')
+
+=== import-used-only-in-typeof.ts
+import { value } from './dep'
+import { fn } from './dep'
+type V = typeof value
+let v: V = 'a'
+export default [v, fn()]
+--- dep.ts
+export const value: string = 'v'
+export const fn = () => 1
+
+=== export-imported-type.ts
+import { T, value } from './dep'
+export { value }
+export type { T }
+--- dep.ts
+export type T = 1
+export const value = 2
+
+=== import-ts-extensions.ts fn
+import { a } from './a.ts'
+import { b } from './b.js'
+import { c } from './c'
+import { d } from './d.mjs'
+import e from './dir'
+export default [a, b, c, d, e]
+--- a.ts
+export const a: string = 'a'
+--- b.ts
+export const b: string = 'b'
+--- c.tsx
+export const c = <T,>(x: T) => x
+export { c as default }
+export const cc = c<number>(1)
+--- d.mts
+export const d: number = 4
+--- dir/index.ts
+export default 'dir index'
+
+=== mts-extension.mts
+import type { X } from './x'
+const a: X = 1
+export default a
+--- x.ts
+export type X = number
+
+=== verbatim-module-syntax.ts
+import { value } from './dep'
+import { type OnlyType } from './dep2'
+import type { T } from './dep3'
+export default 1 as T
+--- tsconfig.json
+{ "compilerOptions": { "verbatimModuleSyntax": true } }
+--- dep.ts
+effect('dep loads: unused imports stay')
+export const value = 1
+--- dep2.ts
+effect('dep2 loads: import {} from stays')
+export type OnlyType = 1
+--- dep3.ts
+effect('dep3 must not load')
+export type T = number
+
+=== preserve-value-imports-off.ts
+import { value } from './dep'
+import { type OnlyType } from './dep2'
+export default 1
+--- tsconfig.json
+{ "compilerOptions": { "verbatimModuleSyntax": false } }
+--- dep.ts
+effect('dep must be elided')
+export const value = 1
+--- dep2.ts
+effect('dep2 must be elided')
+export type OnlyType = 1
+
+=== use-define-false.ts
+const seen: string[] = []
+class A { set v(x: number) { seen.push('setter ' + x) } }
+class B extends (A as any) { v = 1; undeclared; static s = 2 }
+new B()
+export default [seen, Object.keys(new B())]
+--- tsconfig.json
+{ "compilerOptions": { "useDefineForClassFields": false } }
+
+=== use-define-true.ts
+const seen: string[] = []
+class A { set v(x: number) { seen.push('setter ' + x) } }
+class B extends (A as any) { v = 1; undeclared; static s = 2 }
+new B()
+export default [seen, Object.keys(new B())]
+--- tsconfig.json
+{ "compilerOptions": { "target": "ESNext", "useDefineForClassFields": true } }
+
+=== use-define-from-target.ts
+class A { set v(x: number) { effect('setter ' + x) } }
+class B extends (A as any) { v = 1; undeclared }
+export default Object.keys(new B())
+--- tsconfig.json
+{ "compilerOptions": { "target": "ES2020" } }
+
+=== tsconfig-extends.ts
+class A { set v(x: number) { effect('setter ' + x) } }
+class B extends (A as any) { v = 1 }
+export default Object.keys(new B())
+--- tsconfig.json
+{
+  // comments and trailing commas are allowed here
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "strict": true, },
+}
+--- tsconfig.base.json
+{ "compilerOptions": { "useDefineForClassFields": false } }
+
+=== using-declaration.ts ast
+export function f(open: () => Disposable) { using r: Disposable = open(); return r }
+export async function g(open: () => AsyncDisposable) { await using r = open(); }
+
+=== abstract-class-exported.ts fn
+export default abstract class Model { static table = 'm'; abstract save(): Promise<void>; protected constructor() {} }
+export const t = 1
+
+=== overloads-exported.ts fn
+export default function f(a: string): string
+export default function f(a: number): number
+export default function f(a: any) { return a }
+export function g(): void
+export function g(x?: 1) { return x }
+export declare function h(): void
+export const r = [f(1), g(1)].join()
+
+=== declare-in-block.ts
+export let r = 0
+{
+  type Local = number
+  interface I { a: Local }
+  const x: I = { a: 3 }
+  r = x.a
+}
+if (r) { enum Inner { A = 9 } r = Inner.A }
+
+=== object-method-types.ts
+const o = {
+  async m<T>(this: any, x: T): Promise<T> { return x },
+  *g(): Generator<number, void, unknown> { yield 1 },
+  get p(): number { return 2 },
+  set p(v: number) {},
+  ['c' as string](a?: number): void {},
+  type: 1, async: 2, get: 3, declare() { return 4 },
+}
+export default [await o.m(1), [...o.g()], o.p, o.type, o.async, o.get, o.declare()]
+
+=== label-and-colon.ts
+let n: number = 0
+outer: for (let i: number = 0; i < 3; i++) { inner: for (;;) { n++; if (n > 4) break outer; continue outer } }
+switch (n as number) { case (3 as number): n = 10; break; default: n = 20 }
+const o = n ? { a: n } : { b: n as number }
+export default [n, o]
+
+=== nested-functions-types.ts
+export default (function outer<T extends { [k: string]: (a: number) => { b: string } }>(t: T) {
+  const inner = function* <U>(u: U): Generator<U> { yield u }
+  return [...inner<ReturnType<T['x']>>(t.x(1))]
+})({ x: (a: number): { b: string } => ({ b: `${a}` }) })
+
+=== arrow-chain-generic-types.ts
+const pipe = <A, B>(a: A, f: (a: A) => B): B => f(a)
+const curry = (a: number) => (b: number): number => (a < b ? a : b)
+export default pipe<number, string>(curry(3)(2), (n): string => `${n}`)
+
+=== real-store.ts fn
+type Listener<S> = (state: S, prev: S) => void
+export interface StoreApi<S extends object> { get: () => S; set(p: Partial<S> | ((s: S) => Partial<S>)): void; subscribe(l: Listener<S>): () => boolean }
+export function createStore<S extends object>(init: (api: Omit<StoreApi<S>, 'subscribe'>) => S): StoreApi<S> {
+  let state!: S
+  const listeners = new Set<Listener<S>>()
+  const api: StoreApi<S> = {
+    get: () => state,
+    set(p) {
+      const prev = state
+      const next = typeof p === 'function' ? (p as (s: S) => Partial<S>)(state) : p
+      if (!Object.is(next, state)) { state = { ...state, ...next }; listeners.forEach((l) => l(state, prev)) }
+    },
+    subscribe(l) { listeners.add(l); return () => listeners.delete(l) },
+  }
+  state = init(api)
+  return api
+}
+const log: Array<[number, number]> = []
+const store = createStore<{ n: number; inc(): void }>(({ set }) => ({ n: 0, inc: () => set((s) => ({ n: s.n + 1 })) }))
+const off = store.subscribe(({ n }, { n: p }) => void log.push([p, n]))
+store.get().inc(); store.get().inc(); off(); store.get().inc()
+export const result = [store.get().n, log].flat()

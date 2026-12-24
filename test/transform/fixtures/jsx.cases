@@ -1,0 +1,302 @@
+=== text-entity.tsx
+const out=<p>a &amp; b &nbsp;&copy;</p>
+export default out
+
+=== apostrophe.tsx
+const out=<p>Don't stop, it's {1+1} o'clock</p>
+export default out
+
+=== multiline-text.tsx
+const out=<p>
+  hello
+  world
+</p>
+export default out
+
+=== cond-map.tsx
+const xs:number[]=[1,2]
+const out=<ul>{xs.length>0 && xs.map((x:number)=><li key={x}>{x}</li>)}</ul>
+export default out
+
+=== comment-attr.tsx
+const out=<a /* c */ href="x">y</a>
+export default out
+
+=== in-text-brace.tsx
+const out=<p title="a &quot;b&quot;">{/* c */}{'}'}</p>
+export default out
+
+=== generic-comp.tsx
+function C<T>(p:{v:T}){return p.v}
+const out=<C<number> v={1}/>
+export default out
+
+=== ns-attr.tsx
+const out=<use xlink:href="#a" />
+export default out
+
+=== return-paren.tsx
+function A():any{
+  return (
+    <div>
+      <b>x</b>{' '}
+      <i>y</i>
+    </div>
+  )
+}
+export default A()
+
+=== regex.tsx
+const r=/'/g
+const out=<p>{'a'.replace(r,'')}</p>
+export default out
+
+=== fragment.tsx
+export default <>a<b/>{'c'}</>
+
+=== fragment-keyed.jsx
+import { Fragment } from 'react'
+export default [1, 2].map((n) => <Fragment key={n}><i>{n}</i></Fragment>)
+
+=== empty-expression.jsx
+export default <p>{}{/* nothing */}
+  {
+    // line comment
+  }
+</p>
+
+=== spread-attrs.jsx
+const p = { a: 1, key: 'from-spread' }
+export default [<p {...p} b="2" />, <p b={1} {...p} {...{ c: 3 }} />, <p {...p}>child</p>]
+
+=== spread-then-key.jsx
+const p = { a: 1 }
+export default <p {...p} key="after">x</p>
+
+=== key-then-spread.jsx
+const p = { a: 1 }
+export default <p key="before" {...p}>x</p>
+
+=== spread-children.jsx
+const xs = [1, 2]
+export default <p>{...xs}</p>
+
+=== children-prop-and-single-child.jsx
+export default [<p children="x" />, <p>{1}</p>, <p>{1}{2}</p>, <p>text</p>, <p></p>, <p> </p>]
+
+=== boolean-and-string-attrs.jsx
+export default <input disabled checked={false} data-x="1" aria-label='say "hi"' value="a\nb" />
+
+=== attr-newline-and-entities.jsx
+export default <p title="one
+   two &lt;b&gt; &#39;q&#39; &#x1F600; &hellip; &notreal; & &amp;amp;" />
+
+=== text-entities.jsx
+export default <p>&lt;b&gt; &#123;x&#125; &nbsp;|&nbsp; &eacute; &bogus; &amp;lt; &mdash;&#x2603;</p>
+
+=== text-whitespace.jsx
+export default <p>
+  a   b
+  <b>c</b> d
+  {'e'} f	g
+
+  h
+</p>
+
+=== text-nbsp-kept.jsx
+export default <p>
+     x 
+</p>
+
+=== text-special-chars.jsx
+export default <p>// not a comment /* nor this */ `tick` 'q' "dq" $&#123;x&#125; \n é 😀 a=b; return</p>
+
+=== attr-jsx-value.jsx
+export default <a icon=<b>x</b> other={<i />} render={<>frag</>} />
+
+=== namespaced-names.jsx
+export default <svg:circle xlink:href="#a" xml:lang="en" />
+
+=== member-tags.jsx
+const UI = { Card: { Title: 'title-tag' }, lower: 'low' }
+export default [<UI.Card.Title />, <UI.lower a />]
+
+=== lowercase-vs-component.jsx
+const Foo = 'FooTag', foo = 'fooVar', $x = 'dollar', _y = 'under'
+export default [<Foo />, <foo />, <$x />, <_y />, <my-element some-attr="1" />]
+
+=== this-tag.jsx
+class A { Tag = 'this-tag'; render() { return <this.Tag x={this.Tag} /> } }
+export default new A().render()
+
+=== nested-conditional.jsx
+const on = true, list = [{ id: 1, n: 'a' }, { id: 2, n: 'b' }]
+export default (
+  <div className={`x ${on ? 'on' : 'off'}`} style={{ color: 'red', '--v': 1 }}>
+    {on ? <b>yes</b> : <i>no</i>}
+    {on && <ul>{list.map(({ id, n }) => <li key={id}>{n}: {id < 2 ? 'first' : `>${id}`}</li>)}</ul>}
+    {!on && <span />}
+  </div>
+)
+
+=== less-than-in-expression.jsx
+const a = 1, b = 2
+export default <p hidden={a < b} data-r={a > b ? 1 : 2}>{a < b ? 'lt' : 'ge'}{(a << 2) >> 1}</p>
+
+=== regex-in-children.jsx
+export default <p>{'a/b}c'.split(/[/}]/).map((s) => <i key={s}>{s.replace(/</g, '&lt;')}</i>)}</p>
+
+=== template-in-attr.jsx
+const x = 1
+export default <a href={`/p/${x}?q=${`${<b>{x}</b>.type}`}`}>{`}`}{'{'}</a>
+
+=== comments-everywhere.jsx
+export default (
+  // before
+  <a /* one */ b="1" // two
+    /* three */ c /* four */ = /* five */ {2}
+    {/* six */ ...{ d: 3 }}>
+    {/* seven */ 'x' /* eight */}
+  </a /* nine */>
+)
+
+=== generic-arrow-comma.tsx
+const id = <T,>(x: T) => <b>{x as any}</b>
+const ext = <T extends {}>(x: T): JSX.Element => <i>{String(x)}</i>
+const two = <A, B = A>(a: A, b: B) => [a, b]
+export default [id(1), ext('q'), two(1, 2)]
+
+=== as-inside-jsx.tsx
+const v: unknown = { a: 1 }
+export default <p a={(v as { a: number }).a} b={v! as any}>{(v as any).a satisfies number}{[1, 2].map<string>((n: number) => `${n}`)}</p>
+
+=== type-args-on-tag.tsx
+const Select = <T,>(p: { items: T[]; render: (t: T) => string }) => p.items.map(p.render).join()
+export default <Select<{ n: number }> items={[{ n: 1 }]} render={(t) => `#${t.n}`} />
+
+=== component-types.tsx
+interface Props<T extends string = 'a'> extends Partial<{ x: T }> { children?: unknown; onClick?: (e: { target: T }) => void }
+const Btn = ({ children, x = 'dflt' as any, ...rest }: Props & { [k: string]: any }): any => <button {...rest} data-x={x}>{children}</button>
+export default <Btn id="1" onClick={undefined}>go <b>now</b></Btn>
+
+=== hooks-component.tsx
+import { useState, type ReactNode } from 'react'
+function Counter({ start = 0, children }: { start?: number; children?: ReactNode }) {
+  const [n, setN] = useState<number>(() => start * 2)
+  const inc = () => setN((p) => p + 1)
+  inc()
+  return <button type="button" data-n={n}>count is {n}{children && <>: {children}</>}</button>
+}
+export default <Counter start={2}>kids</Counter>
+
+=== import-source-pragma.jsx
+/** @jsxImportSource custom-jsx */
+export default <p a="1">x</p>
+
+=== import-source-tsconfig.tsx
+export default <p a="1">x</p>
+--- tsconfig.json
+{ "compilerOptions": { "jsx": "react-jsx", "jsxImportSource": "custom-jsx" } }
+
+=== classic-pragma.jsx
+/** @jsxRuntime classic */
+/** @jsx h */
+/** @jsxFrag Frag */
+const h = (t, p, ...c) => ({ h: t, p, c }), Frag = 'frag'
+export default <><p a="1">x{1}</p></>
+
+=== classic-tsconfig.tsx
+const h = (t: any, p: any, ...c: any[]) => ({ h: t, p, c }), F = 'frag'
+export default <><p a="1">x{1}</p></>
+--- tsconfig.json
+{ "compilerOptions": { "jsx": "react", "jsxFactory": "h", "jsxFragmentFactory": "F" } }
+
+=== classic-tsconfig-react.tsx
+import React from 'react'
+export default <p {...{ a: 1 }} key="k">x</p>
+--- tsconfig.json
+{ "compilerOptions": { "jsx": "react" } }
+
+=== automatic-mixed-with-react-import.tsx
+import React from 'react'
+import * as Everything from 'react'
+const el: React.ReactNode = <p>x</p>
+export default [el, typeof Everything]
+
+=== dev-source-info.jsx
+/** @jsxImportSource source-jsx */
+export default (
+  <div>
+    <p>one</p>
+      <b>two</b>
+  </div>
+)
+
+=== config-classic.jsx config=classic
+const h = (t, p, ...c) => ({ h: t, p, c }), Frag = 'frag'
+export default <><p a="1">x{1}</p></>
+
+=== config-import-source.tsx config=importSource
+export default <p a="1">x</p>
+
+=== config-inject.jsx config=inject
+export default <p>{injected}</p>
+
+=== config-no-dev.jsx config=nodev
+export default <p key="k">{1}{2}</p>
+
+=== jsx-in-default-params.jsx
+const f = (a = <i>d</i>, { b = <b /> } = {}) => [a, b]
+export default f()
+
+=== jsx-after-return-and-operators.jsx
+const f = (x) => { if (x) return <a>1</a>
+  return !x && <b>2</b> }
+const g = () => <c />, t = typeof <d />
+export default [f(1), f(0), g(), t, void <e /> ?? <f />]
+
+=== crlf.jsx crlf
+export default <p title="a
+b">
+  hello
+  world {`t
+u`}
+</p>
+
+=== tag-name-newlines.jsx
+export default <
+  div
+  a = "1"
+><
+  b
+/></
+  div
+>
+
+=== children-with-closing-braces.jsx
+export default <style>{`
+  .a { color: red }
+  .b > .c { content: "</style>" }
+`}</style>
+
+=== large-list.tsx
+type Row = { id: number; cells: Array<string | number> }
+const rows: Row[] = [{ id: 1, cells: ['a', 1] }, { id: 2, cells: ['b', 2] }]
+export default (
+  <table>
+    <thead><tr>{['name', 'n'].map((h) => <th key={h} scope="col">{h.toUpperCase()}</th>)}</tr></thead>
+    <tbody>
+      {rows.filter((r): r is Row => r.id > 0).map((r) => (
+        <tr key={r.id} {...(r.id % 2 ? { 'data-odd': true } : null)}>
+          {r.cells.map((c, i) => <td key={`${r.id}-${i}`}>{typeof c === 'number' ? c.toFixed(1) : c}</td>)}
+        </tr>
+      ))}
+    </tbody>
+  </table>
+)
+
+=== js-extension-not-jsx.js error
+export default <p>x</p>
+--- ok.js
+export default 'plain js still works'
+

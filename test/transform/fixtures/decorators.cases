@@ -1,0 +1,105 @@
+=== legacy-class.ts
+const seal = (label: string) => (c: any) => { c.label = label }
+@seal('x')
+class A { v = 1 }
+export default [(A as any).label, new A()]
+--- tsconfig.json
+{ "compilerOptions": { "experimentalDecorators": true } }
+
+=== legacy-members.ts
+const calls: string[] = []
+const d = (name: string) => (target: any, key: any, desc?: any) => { calls.push(`${name}:${String(key)}:${typeof desc}`) }
+const p = (target: any, key: any, index: number) => { calls.push(`param:${String(key)}:${index}`) }
+class A {
+  @d('prop') a = 1
+  @d('static') static s = 2
+  @d('m1') @d('m2') method(@p x: number, y: string, @p z?: boolean) { return x }
+  @d('get') get g(): number { return 1 }
+  constructor(@p readonly dep?: unknown) {}
+}
+new A()
+export default calls
+--- tsconfig.json
+{ "compilerOptions": { "experimentalDecorators": true } }
+
+=== legacy-replaces-class.ts fn
+function wrap<T extends { new (...a: any[]): {} }>(c: T) { return class extends c { wrapped = true } }
+@wrap
+export class A { v = A.start; static start = 3 }
+export const got = { ...new A() }
+export { got as default }
+--- tsconfig.json
+{ "compilerOptions": { "experimentalDecorators": true } }
+
+=== legacy-export-default.ts fn
+const reg: string[] = []
+const r = (c: Function) => { reg.push(c.name) }
+@r export default class Main {}
+@r class Other {}
+export { reg }
+--- tsconfig.json
+{ "compilerOptions": { "experimentalDecorators": true } }
+
+=== legacy-use-define-false.ts
+function field(target: any, key: string) { Object.defineProperty(target, key, { get() { return this['_' + key] }, set(v) { this['_' + key] = v * 2 } }) }
+class A { @field n = 4 }
+export default [new A().n, Object.keys(new A())]
+--- tsconfig.json
+{ "compilerOptions": { "experimentalDecorators": true, "useDefineForClassFields": false } }
+
+=== metadata.ts
+const meta: Record<string, any> = {}
+;(Reflect as any).metadata = (k: string, v: any) => (t: any, key?: string) => { meta[`${key ?? 'class'} ${k}`] = Array.isArray(v) ? v.map((x) => x?.name) : v?.name }
+const inject = (t: any, key?: any, i?: any) => {}
+class Service {}
+interface Iface {}
+@inject
+class Ctl {
+  @inject name!: string
+  @inject opt?: number
+  @inject list!: string[]
+  @inject svc!: Service
+  @inject un!: string | number
+  constructor(s: Service, n: number, i: Iface) {}
+  @inject async run(@inject a: boolean, b: Map<string, Date>): Promise<void> {}
+}
+export default meta
+--- tsconfig.json
+{ "compilerOptions": { "experimentalDecorators": true, "emitDecoratorMetadata": true } }
+
+=== metadata-imported-type.ts
+import { Service } from './service'
+;(Reflect as any).metadata = (k: string, v: any) => () => { effect(k, Array.isArray(v) ? v.map((x: any) => x.name) : v.name) }
+const inject = (c: any) => c
+@inject
+class Ctl { constructor(private s: Service) {} }
+export default Ctl.name
+--- service.ts
+export class Service {}
+--- tsconfig.json
+{ "compilerOptions": { "experimentalDecorators": true, "emitDecoratorMetadata": true } }
+
+=== standard-kept.ts ast
+const d = (v: any, c: ClassDecoratorContext) => v
+const m = <T,>(v: T, c: any): T => v
+@d
+export class A { @m method(): void {} @m field: number = 1; @m accessor x = 2 }
+
+=== standard-in-js.js ast
+const d = (v) => v
+export @d class A { @d static m() {} }
+
+=== decorator-expressions.ts
+const log: any[] = []
+const ns = { deep: { dec: (n: number) => (...a: any[]) => { log.push(n) } }, plain: (...a: any[]) => { log.push('plain') } }
+class A {
+  @ns.deep.dec(1) a: number = 1
+  @(ns.deep['dec'](2)) b: number = 2
+  @ns.plain
+  c: number = 3
+  @ns.deep.dec(4) private readonly d?: string
+}
+export default log
+--- tsconfig.json
+{ "compilerOptions": { "experimentalDecorators": true } }
+

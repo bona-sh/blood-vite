@@ -1,0 +1,195 @@
+=== env-members.ts
+export default [import.meta.env.MODE, import.meta.env.DEV, import.meta.env.PROD, import.meta.env.SSR, import.meta.env.BASE_URL, import.meta.env.VITE_NAME, import.meta.env.VITE_QUOTED]
+
+=== env-secret-hidden.js
+export default [import.meta.env.SECRET_KEY, 'SECRET_KEY' in import.meta.env]
+
+=== env-whole-object.js
+export default Object.entries({ ...import.meta.env }).sort()
+
+=== env-optional-and-computed.js
+const k = 'MODE'
+export default [import.meta?.env?.MODE, import.meta.env[k], import.meta.env?.VITE_NAME, 'import.meta.env.MODE', `${import.meta.env.MODE}`]
+
+=== hot-self-accept.ts
+if (import.meta.hot) {
+  import.meta.hot.accept((mod: any) => { effect('never') })
+  import.meta.hot.dispose((data) => {})
+}
+export default 'hot'
+
+=== hot-accept-deps.ts
+import { a } from './a'
+import { b } from './b'
+import.meta.hot?.accept('./a', () => {})
+import.meta.hot?.accept(['./a', './b.ts'], ([x, y]) => {})
+export default [a, b]
+--- a.ts
+export const a = 1
+--- b.ts
+export const b = 2
+
+=== hot-only-in-string.js
+export default 'import.meta.hot is not used here'
+
+=== define-values.ts config=define
+declare const __VERSION__: string, __FLAG__: boolean, __OBJ__: { a: number }
+export default [__VERSION__, __FLAG__ ? 'on' : 'off', __OBJ__.a, typeof process.env.NODE_ENV, 'text __VERSION__', { __FLAG__: 1 }]
+
+=== define-shadowed.js config=define
+const f = (__FLAG__) => __FLAG__
+export default [f('local'), ({ __VERSION__: 1 }).__VERSION__]
+
+=== alias-object.ts config=alias
+import a from '@/value.js'
+import b from '~regex/value.js'
+export default [a, b]
+
+=== target-lowered.ts config=target exact
+const o: any = { a: { b: 1 } }
+class A { x = o?.a?.b ?? 2; #p = 1; static { o.s = 1 } p() { return this.#p } }
+o.c ??= 3
+export default [new A().x, new A().p(), o]
+
+=== glob-lazy.ts
+const mods = import.meta.glob('./pages/*.ts')
+export default [Object.keys(mods), ((await mods['./pages/a.ts']()) as any).default]
+--- pages/a.ts
+export default 'a' as string
+--- pages/b.ts
+export default 'b'
+
+=== glob-eager.ts
+const mods = import.meta.glob<{ default: string }>(['./pages/*.ts', '!**/b.ts'], { eager: true })
+const names = import.meta.glob('./pages/*.ts', { eager: true, import: 'name' })
+const raws = import.meta.glob('./pages/*.txt', { eager: true, query: '?raw', import: 'default' })
+export default [Object.entries(mods).map(([k, m]) => [k, m.default]), names, raws]
+--- pages/a.ts
+export default 'a'
+export const name = 'na'
+--- pages/b.ts
+export default 'b'
+export const name = 'nb'
+--- pages/t.txt
+text
+
+=== asset-imports.ts
+import png from './pic.png'
+import svg from './icon.svg'
+import txt from './note.txt?raw'
+import forced from './data.bin?url'
+export default [png, svg, txt, forced]
+--- pic.png
+png
+--- icon.svg
+<svg xmlns="http://www.w3.org/2000/svg"/>
+--- note.txt
+`note` ${x} \n end
+--- data.bin
+bin
+
+=== asset-new-url.js
+export default new URL('./pic.png', import.meta.url).pathname
+--- pic.png
+png
+
+=== public-asset.js
+import logo from '/logo.svg'
+export default logo
+
+=== worker-query.ts ast
+import Worker from './w?worker'
+export const make = () => new Worker()
+--- w.ts
+self.onmessage = (e: MessageEvent) => {}
+
+=== worker-new-url.ts ast
+export const make = () => new Worker(new URL('./w.ts', import.meta.url), { type: 'module' })
+--- w.ts
+self.onmessage = (e: MessageEvent) => {}
+
+=== cjs-default-interop.ts config=deps
+import cjs from 'cjs-pkg'
+import { named } from 'cjs-pkg'
+import * as ns from 'cjs-pkg'
+export default [cjs.named, named, ns.named, typeof ns.default]
+
+=== cjs-react-style.tsx config=deps
+import React, { useState, type FC } from 'cjs-react'
+const X: FC = () => useState(1)
+export default [React.version, (X as any)()]
+
+=== cjs-reexport.js config=deps
+export { named as again } from 'cjs-pkg'
+export { default } from 'cjs-pkg'
+
+=== cjs-dynamic-import.js config=deps
+const m = await import('cjs-pkg')
+export default [m.default.named]
+
+=== cjs-esm-default-flag.js config=deps
+import d, { other } from 'cjs-esmodule-pkg'
+export default [d, other]
+
+=== plugin-transform.ts config=plugin
+const a: string = PLUGIN_TOKEN
+export default a
+
+=== plugin-pre-custom-file.ts config=plugin
+import x from './thing.custom'
+export default x
+--- thing.custom
+custom content
+
+=== plugin-virtual-module.ts config=plugin
+import x from 'virtual:thing'
+export default x as string
+
+=== api-transform-request-ts.ts via=transformRequest
+import { b } from './b'
+enum A { X = 1 }
+export default [A.X, b] satisfies unknown[]
+--- b.ts
+export const b: number = 2
+
+=== api-transform-request-tsx.tsx via=transformRequest
+export default <p title="&amp;">it's {1 as number}</p>
+
+=== api-transform-request-css.css via=transformRequest
+.a { color: red }
+
+=== api-transform-request-json.json via=transformRequest
+{ "a": 1 }
+
+=== ssr-transform.ts via=ssrTransform
+import d, { a, type T } from './dep'
+import * as ns from './dep'
+export * from './dep'
+export { a as b } from './dep'
+export default class Foo { v: T = a }
+export const f = async () => [d, ns, await import('./dep'), import.meta.url]
+--- dep.ts
+export type T = number
+export const a = 1
+export default 2
+
+=== ssr-load-ts.ts via=ssrLoad
+import { a } from './dep'
+enum E { X = 4 }
+export const env = [import.meta.env.SSR, typeof window]
+export default [a, E.X]
+--- dep.ts
+export const a: number = 1
+
+=== ssr-load-tsx.tsx via=ssrLoad
+export default <p>x</p>
+
+=== ssr-load-json-css.ts via=ssrLoad
+import data from './d.json'
+import styles from './s.module.css'
+export default [data, Object.keys(styles)]
+--- d.json
+{ "a": 1 }
+--- s.module.css
+.x { color: red }
+
