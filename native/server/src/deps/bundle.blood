@@ -210,7 +210,7 @@ pub fn bundle(c: conf.Config, t: tools.Transformer, known: Vec<Dep>, hashes: Boo
     let dir = "${final_dir}_temp_${text.hash("$salt")}"
     try {
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.Fs.write("$dir/package.json", std.bytes.of_str("{\n  \"type\": \"module\"\n}\n"))?
+        std.sys.Fs.write_atomic("$dir/package.json", std.bytes.of_str("{\n  \"type\": \"module\"\n}\n"))?
     } catch { e => fail Refused { why: "$e" } }
     let book = Book { hash: hashes.hash.clone(), config: hashes.config.clone(), lock: hashes.lock.clone(), version: text.hash("${hashes.hash}${to_json(known)}") }
     if known.is_empty() { return Result { book, dir } }
@@ -269,7 +269,7 @@ pub fn drop(dir: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(
 pub fn commit(r: Result, c: conf.Config, salt: u64) needs { std.sys.Fs } fails { Refused } {
     let to = dir_of(c)
     try {
-        std.sys.Fs.write("${r.dir}/_metadata.json", std.bytes.of_str(r.book.write(to)))?
+        std.sys.Fs.write_atomic("${r.dir}/_metadata.json", std.bytes.of_str(r.book.write(to)))?
         let old = "${to}_temp_${text.hash("old $salt")}"
         let had = std.sys.Fs.exists(to)?
         if had { std.sys.Fs.rename(to, old)? }
