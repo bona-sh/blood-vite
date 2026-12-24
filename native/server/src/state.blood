@@ -139,6 +139,8 @@ pub shareable service State {
     fn register_tailwind(id: str, file: str, deps: Vec<str>, scanned: Vec<str>)
     /// Records a Tailwind stylesheet that failed to compile so fixing it triggers HMR / reload recovery.
     fn failed_tailwind(id: str, file: str)
+    /// Records a Svelte component that failed to compile so fixing it triggers HMR / reload recovery.
+    fn failed_svelte(id: str)
     /// Invalidates all registered Tailwind stylesheets in memory.
     fn invalidate_tailwind()
     /// Marks a module as analyzed after a first-load compile failure so fixing the file triggers recovery.
@@ -483,6 +485,9 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
             }
             d.graph.mark_analyzed(id)
         } }
+    }
+    fn failed_svelte(id: str) {
+        std.sync.Shared.with_mutex(data) { mut d => d.graph.mark_analyzed(id) }
     }
     fn invalidate_tailwind() {
         std.sync.Shared.with_mutex(data) { mut d => {

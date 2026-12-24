@@ -59,15 +59,16 @@ export async function startCommand(file, root, { args = [], env = {}, native, on
   return {
     child, url, origin, port: Number(port), events: () => readLines(log),
     /** Who has served until now: `node` is the reason why it is Node, or null. `wrong` when not everything says the same. */
-    who({ allowCssWorker = false, allowSolidWorker = false, allowVueWorker = false, allowTanstackSsrWorker = false } = {}) {
+    who({ allowCssWorker = false, allowSolidWorker = false, allowVueWorker = false, allowSvelteWorker = false, allowTanstackSsrWorker = false } = {}) {
       const events = readLines(log);
       const node = events.find((e) => e.event === "fallback")?.reason ?? null;
       const is = program(child.pid, port);
-      const extraChildren = (allowCssWorker || allowSolidWorker || allowVueWorker || allowTanstackSsrWorker)
+      const extraChildren = (allowCssWorker || allowSolidWorker || allowVueWorker || allowSvelteWorker || allowTanstackSsrWorker)
         ? is.startedArgs.filter((a) =>
             !(allowCssWorker && a.includes("blood/css-worker.mjs")) &&
             !(allowSolidWorker && a.includes("blood/solid-worker.mjs")) &&
             !(allowVueWorker && a.includes("blood/vue-worker.mjs")) &&
+            !(allowSvelteWorker && a.includes("blood/svelte-worker.mjs")) &&
             !(allowTanstackSsrWorker && a.includes("blood/tanstack-ssr-worker.mjs")))
         : is.started;
       const wrong = child.exitCode !== null ? `it had ended with ${child.exitCode}`
@@ -99,6 +100,7 @@ export async function valuesOf(vite, inline = {}) {
   return {
     root: c.root, base: c.base, mode: c.mode, nodeEnv: process.env.NODE_ENV, configFile: c.configFile ?? "", publicDir: c.publicDir, cacheDir: c.cacheDir,
     outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"), preact: c.plugins.some((p) => p.name === "vite:preact-jsx"), vue: c.plugins.some((p) => p.name === "vite:vue"), tailwind: c.plugins.some((p) => p.name === "@tailwindcss/vite:scan"),
+    svelte: c.plugins.some((p) => p.name === "vite-plugin-svelte"),
     tsconfigPathsPlugin: c.plugins.some((p) => p.name === "vite-tsconfig-paths"),
     tanstackStart: c.plugins.some((p) => p.name === "tanstack-react-start:config"),
     solid: c.plugins.some((p) => p.name === "solid"),
@@ -140,6 +142,7 @@ export function differences(ours, theirs) {
   mine.preact = !!mine.preact;
   mine.vue = !!mine.vue;
   mine.tailwind = !!mine.tailwind;
+  mine.svelte = !!mine.svelte;
   mine.tsconfigPathsPlugin = !!mine.tsconfigPathsPlugin;
   mine.tanstackStart = !!mine.tanstackStart;
   mine.solid = !!mine.solid;

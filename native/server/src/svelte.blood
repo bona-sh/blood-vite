@@ -1,0 +1,630 @@
+/// Svelte 5 (`@sveltejs/vite-plugin-svelte`) integration: disk-cached compiled `.svelte`
+/// components and `.svelte.{js,ts}` rune modules with an on-demand persistent Node compiler
+/// worker (`svelte-worker.mjs`) that is only spawned on cache miss or live edit, keeping warm
+/// boots at zero Node processes.
+namespace svelte
+
+priv const CACHE_VERSION: u64 = 1
+
+/// Compiled output of a `.svelte` component or `.svelte.{js,ts}` rune module.
+pub struct Compiled {
+    js: str
+    js_map: str
+    css: str
+    css_map: str
+    has_css: bool
+    deps: Vec<str>
+}
+
+/// On-disk stamp of one input file (or an absent file that would invalidate the cache if created).
+@derive(Eq, std.Json)
+pub struct FileStamp {
+    path: str
+    exists: bool
+    len: u64
+    mtime_ns: i64
+    hash: str
+}
+
+/// Metadata written next to a cached compiled Svelte module in `<cache_dir>/blood-svelte/`.
+@derive(std.Json)
+pub struct CacheMeta {
+    version: u64
+    file: str
+    root: str
+    svelte_dir: str
+    svelte_config: str
+    is_module: bool
+    source_hash: str
+    has_css: bool
+    has_js_map: bool
+    has_css_map: bool
+    deps: Vec<str>
+    files: Vec<FileStamp>
+}
+
+/// Raw JSON response returned by `svelte-worker.mjs` for one compile request.
+pub struct WorkerReply {
+    ok: bool
+    js: str
+    js_map: str
+    css: str
+    css_map: str
+    has_css: bool
+    message: str
+    file: str
+    line: u64
+    column: u64
+    frame: str
+}
+
+/// Service owning the lazy persistent Node Svelte compiler worker process so it stays alive
+/// across live edits and is guaranteed to terminate cleanly when the server exits or restarts.
+pub shareable service Worker default Off {
+    fn compile(c: conf.Config, file: str, source: str, is_module: bool) -> WorkerReply fails { state.Broken }
+}
+
+priv linear struct WorkerSlot {
+    children: Vec<std.sys.IoChild>
+    next_id: u64
+    pending: std.bytes.Bytes
+}
+
+priv fn shutdown_slot(move s: WorkerSlot) needs { std.sys.Process } {
+    let WorkerSlot { children, next_id: _, pending: _ } = move s
+    Vec.drain_with(move children) { move child => {
+        let c = move child
+        c.close_stdin()
+        let _ = try c.wait_within(500000000)
+        c.abort()
+    } }
+}
+
+priv fn close_slot(move slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>>) needs { std.sys.Process } {
+    std.sync.Shared.release_mutex_with(move slot) { move s => shutdown_slot(move s) }
+}
+
+/// Resolves the `node` executable and `svelte-worker.mjs` path once from the environment before
+/// spawning worker threads (since `std.sys.Env` is single-threaded).
+pub fn resolve_worker(c: conf.Config) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
+    let node = std.sys.Env.var("BLOOD_VITE_NODE") ?? "node"
+    let script = if std.sys.Env.var("BLOOD_VITE_SVELTE_WORKER") is .Some(p) && !p.is_empty() && conf.is_file(p) {
+        p
+    } else if conf.is_file("${c.package}/blood/svelte-worker.mjs") {
+        "${c.package}/blood/svelte-worker.mjs"
+    } else {
+        ""
+    }
+    (node, script)
+}
+
+/// Live worker layer: starts zero child processes until `compile` is called on a cache miss, then
+/// reuses one persistent `node svelte-worker.mjs` child and tears it down in `defer`.
+pub layer Live(node: str, script: str): Worker needs { std.sys.Process } {
+    let slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>> = std.sync.Shared.new_mutex<WorkerSlot>(WorkerSlot {
+        children: Vec.new_linear<std.sys.IoChild>()
+        next_id: 1
+        pending: std.bytes.Bytes.new()
+    })
+    defer close_slot(move slot)
+
+    fn compile(c: conf.Config, file: str, source: str, is_module: bool) -> WorkerReply fails { state.Broken } {
+        std.sync.Shared.with_mutex(slot) { mut s => run_compile(mut s, node, script, c, file, source, is_module)? }
+    }
+}
+
+/// No-op worker layer used when Svelte is disabled or in unit tests that do not spawn Node.
+pub layer Off: Worker {
+    fn compile(_c: conf.Config, file: str, source: str, _is_module: bool) -> WorkerReply fails { state.Broken } {
+        fail broken_svelte(file, source, "Svelte compiler worker is not available", .None, "")
+    }
+}
+
+/// Whether `id` is a `.svelte` component file (excluding virtual style sub-modules).
+pub fn is_component(id: str) -> bool {
+    !url.is_svelte_style(id) && url.clean(id).ends_with(".svelte")
+}
+
+/// Whether `id` is a Svelte 5 rune module (`*.svelte.js` or `*.svelte.ts`).
+pub fn is_module(id: str) -> bool {
+    let clean = url.clean(id)
+    clean.ends_with(".svelte.js") || clean.ends_with(".svelte.ts")
+}
+
+/// Virtual CSS sub-module id emitted for a `.svelte` component's scoped `<style>` block.
+pub fn style_id(file: str) -> str { "$file?svelte&type=style&lang.css" }
+
+priv fn spawn_worker(node: str, script: str, c: conf.Config, file: str, source: str) -> std.sys.IoChild needs { std.sys.Process } fails { state.Broken } {
+    if script.is_empty() {
+        fail broken_svelte(file, source, "Svelte compiler worker script (blood/svelte-worker.mjs) was not found", .None, "")
+    }
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = [node.clone(), script.clone()]
+    cmd.cwd = c.root.clone()
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+        detached: false
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch { e =>
+        fail broken_svelte(file, source, "Failed to start Svelte compiler worker: $e", .None, "")
+    }
+    child
+}
+
+priv fn encode_request(id: u64, c: conf.Config, file: str, source: str, is_module: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(source.len() + 256)
+    let cmd_name = if is_module { "compileModule" } else { "compile" }
+    out.push_str("{\"id\":$id,\"cmd\":\"$cmd_name\",\"file\":")
+    text.push_quoted(mut out, file)
+    out.push_str(",\"source\":")
+    text.push_quoted(mut out, source)
+    out.push_str(",\"root\":")
+    text.push_quoted(mut out, c.root)
+    out.push_str(",\"svelteDir\":")
+    text.push_quoted(mut out, c.svelte)
+    out.push_str(",\"emitCss\":true}\n")
+    text.of(move out)
+}
+
+/// Reads one newline-terminated JSON line from `child`, buffering any trailing bytes in `pending`.
+priv fn read_line(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes) -> Option<str> {
+    let timeout_ns: u64 = 60000000000
+    loop {
+        let view = pending.view_of()
+        let nl: Option<u64> = .None
+        for i in 0..view.len() {
+            if view[i] == '\n' { nl = .Some(i); break }
+        }
+        if nl is .Some(at) {
+            let line = std.text.from_utf8_lossy(view[0..at])
+            let rest = std.bytes.Bytes.with_capacity(view.len() - at - 1)
+            if at + 1 < view.len() { rest.push_bytes(view[at + 1..view.len()]) }
+            pending = move rest
+            return .Some(line)
+        }
+        let got = child.read_stdout_within(mut pending, timeout_ns) catch { std.sys.IoError { .. } => return .None }
+        if got == 0 { return .None }
+    }
+}
+
+priv fn parse_reply(line: str, file: str, source: str) -> WorkerReply fails { state.Broken } {
+    let v = std.json.Value.parse(line) catch { _ =>
+        fail broken_svelte(file, source, "Invalid JSON from Svelte compiler worker", .None, "")
+    }
+    let ok = if v.get_view("ok") is .Some(x) { x.as_bool() ?? false } else { false }
+    if !ok {
+        let message = if v.get_view("message") is .Some(x) { x.as_str() ?? "Svelte compilation failed" } else { "Svelte compilation failed" }
+        let err_file = if v.get_view("file") is .Some(x) { x.as_str() ?? file.clone() } else { file.clone() }
+        let line_num = if v.get_view("line") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+        let col_num = if v.get_view("column") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+        let frame = if v.get_view("frame") is .Some(x) { x.as_str() ?? "" } else { "" }
+        return WorkerReply {
+            ok: false, js: "", js_map: "", css: "", css_map: "", has_css: false
+            message, file: if err_file.is_empty() { file.clone() } else { err_file }, line: line_num, column: col_num, frame
+        }
+    }
+    let js_code = if v.get_view("js") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let js_map = if v.get_view("jsMap") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let css_code = if v.get_view("css") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let css_map = if v.get_view("cssMap") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let has_css = if v.get_view("hasCss") is .Some(x) { x.as_bool() ?? false } else { false }
+    WorkerReply { ok: true, js: js_code, js_map, css: css_code, css_map, has_css, message: "", file: "", line: 0, column: 0, frame: "" }
+}
+
+priv fn run_compile(mut slot: WorkerSlot, node: str, script: str, c: conf.Config, file: str, source: str, is_module: bool) -> WorkerReply needs { std.sys.Process } fails { state.Broken } {
+    for attempt in 0..2 {
+        let child = if !Vec.is_empty_linear(slot.children) {
+            Vec.pop_linear(mut slot.children) catch { _ => spawn_worker(node, script, c, file, source)? }
+        } else {
+            slot.pending.clear()
+            spawn_worker(node, script, c, file, source)?
+        }
+        let id = slot.next_id
+        slot.next_id += 1
+        let req = encode_request(id, c, file, source, is_module)
+        let write_ok = (try child.write_all(std.bytes.of_str(req))).is_ok()
+        let line_opt: Option<str> = if write_ok { read_line(mut child, mut slot.pending) } else { .None }
+        if line_opt is .Some(line) {
+            Vec.push_linear(mut slot.children, move child)
+            return parse_reply(line, file, source)?
+        }
+        child.abort()
+        slot.pending.clear()
+        if attempt == 1 {
+            fail broken_svelte(file, source, "Svelte compiler worker exited unexpectedly while compiling ${url.base_name(file)}", .None, "")
+        }
+    }
+    fail broken_svelte(file, source, "Svelte compiler worker failed", .None, "")
+}
+
+/// Builds a `state.Broken` with `plugin: "vite-plugin-svelte"` so Vite renders the error overlay
+/// and returns HTTP 500.
+pub fn broken_svelte(file: str, source: str, message: str, loc: Option<state.Loc>, given_frame: str) -> state.Broken {
+    let frame = given_frame.clone()
+    if frame.is_empty() && loc is .Some(l) && l.line > 0 && !source.is_empty() {
+        let offset = offset_of(source, l.line, l.column)
+        frame = text.frame(source, offset)
+    }
+    state.Broken { message: message.clone(), id: file.clone(), frame, plugin: "vite-plugin-svelte", code: source.clone(), loc: loc.clone() }
+}
+
+priv fn offset_of(source: str, line: u64, column: u64) -> u64 {
+    let cur: u64 = 1
+    let i: u64 = 0
+    while i < source.len() && cur < line {
+        if source.byte(i) == '\n' { cur += 1 }
+        i += 1
+    }
+    let col: u64 = 0
+    while i < source.len() && source.byte(i) != '\n' && col < column {
+        i += 1
+        col += 1
+    }
+    i
+}
+
+/// Cache directory inside Vite's cache folder (`node_modules/.vite/blood-svelte`).
+pub fn cache_dir(c: conf.Config) -> str { "${c.cache_dir}/blood-svelte" }
+
+/// Deterministic key for a `.svelte` component or `.svelte.{js,ts}` module under `root`.
+pub fn cache_key(root: str, file: str, is_module: bool) -> str {
+    text.hash("$root\0$file\0${if is_module { "m" } else { "c" }}", 16)
+}
+
+priv fn sha256_str(s: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(s).view_of()))
+}
+
+/// Computes an on-disk stamp for `path` (recording missing files as `exists: false`).
+pub fn stamp_file(path: str) -> FileStamp needs { std.sys.Fs } {
+    let os = std.path.OsPath.from_str(path)
+    if (try std.sys.Fs.stat_follow_os(os)).ok() is .Some(s) && s.kind == .File {
+        let bytes = (try std.sys.Fs.read(path)).ok() ?? []
+        let h = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+        return FileStamp { path: path.clone(), exists: true, len: s.len, mtime_ns: s.modified.ns, hash: h }
+    }
+    FileStamp { path: path.clone(), exists: false, len: 0, mtime_ns: 0, hash: "" }
+}
+
+/// Validates a file stamp: checks existence, then `(len, mtime_ns)` fast path, then SHA-256 content
+/// fallback when mtime moved without content changing.
+pub fn file_stamp_valid(stamp: FileStamp) -> bool needs { std.sys.Fs } {
+    let os = std.path.OsPath.from_str(stamp.path)
+    let stat_opt = (try std.sys.Fs.stat_follow_os(os)).ok()
+    if !stamp.exists {
+        if stat_opt is .Some(s) && s.kind == .File { return false }
+        return true
+    }
+    let .Some(s) = stat_opt else { return false }
+    if s.kind != .File { return false }
+    if s.len == stamp.len && s.modified.ns == stamp.mtime_ns { return true }
+    let bytes = (try std.sys.Fs.read(stamp.path)).ok() ?? { return false }
+    let h = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    h == stamp.hash
+}
+
+/// Finds the nearest ancestor `node_modules/<pkg>/package.json` starting from `from`.
+priv fn package_manifest(from: str, pkg: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = from.clone()
+    loop {
+        let p = "$dir/node_modules/$pkg/package.json"
+        if conf.is_file(p) { return .Some(p) }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+/// Collects all implicit toolchain, lockfile, and `svelte.config.*` paths that can affect Svelte
+/// compilation output (even when absent so creating one invalidates the cache).
+pub fn implicit_inputs(c: conf.Config) -> Vec<str> needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    let roots: Vec<str> = [c.root.clone()]
+    if !c.workspace.is_empty() && c.workspace != c.root { roots.push(c.workspace.clone()) }
+    let names: Vec<str> = [
+        "package.json"
+        "package-lock.json"
+        "pnpm-lock.yaml"
+        "yarn.lock"
+        "bun.lock"
+        "bun.lockb"
+        "node_modules/.package-lock.json"
+        "node_modules/.pnpm/lock.yaml"
+        "node_modules/.yarn-state.yml"
+    ]
+    for base in roots {
+        for name in names {
+            let p = "$base/$name"
+            if seen.insert(p.clone()) { out.push(p) }
+        }
+    }
+    for cfg in ["svelte.config.js", "svelte.config.ts", "svelte.config.mjs", "svelte.config.mts"] {
+        let p = "${c.root}/$cfg"
+        if seen.insert(p.clone()) { out.push(p) }
+    }
+    if !c.svelte.is_empty() {
+        let vps_pkg = "${c.svelte}/package.json"
+        if seen.insert(vps_pkg.clone()) { out.push(vps_pkg) }
+        if package_manifest(c.svelte, "svelte") is .Some(p) && seen.insert(p.clone()) { out.push(p) }
+    }
+    if package_manifest(c.root, "svelte") is .Some(p) && seen.insert(p.clone()) { out.push(p) }
+    out
+}
+
+/// Probes the filesystem clock inside `dir` so cache-write race checks compare against the
+/// filesystem's clock, not the system clock (OJ §4 / trap #12).
+pub fn fs_clock_ns(dir: str) -> i64 needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let probe = "$dir/.clock.${std.sys.Process.pid()}.${std.sys.Clock.now()}"
+    let ok = (try std.sys.Fs.write(probe, [])).is_ok()
+    if ok {
+        let mtime: Option<i64> = if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(probe))).ok() is .Some(s) {
+            .Some(s.modified.ns)
+        } else {
+            .None
+        }
+        let _ = try std.sys.Fs.remove(probe)
+        if mtime is .Some(ns) { return ns }
+    }
+    std.sys.Clock.wall().ns
+}
+
+/// Reads and validates a cached Svelte compilation from disk. Returns `.Some(Compiled)` on a
+/// valid hit, with zero Node processes spawned.
+pub fn load_cache(c: conf.Config, file: str, source: str, is_module: bool) -> Option<Compiled> needs { std.sys.Fs } {
+    let dir = cache_dir(c)
+    let key = cache_key(c.root, file, is_module)
+    let meta_text = (try std.sys.Fs.read_text("$dir/$key.meta.json")).ok() ?? { return .None }
+    let meta = (try std.json.decode<CacheMeta>(meta_text)).ok() ?? { return .None }
+    if meta.version != CACHE_VERSION { return .None }
+    if meta.file != file || meta.root != c.root || meta.svelte_dir != c.svelte || meta.svelte_config != c.svelte_config || meta.is_module != is_module { return .None }
+    if meta.source_hash != sha256_str(source) { return .None }
+    for f in meta.files {
+        if !file_stamp_valid(f) { return .None }
+    }
+    let js_code = (try std.sys.Fs.read_text("$dir/$key.js")).ok() ?? { return .None }
+    let js_map = if meta.has_js_map { (try std.sys.Fs.read_text("$dir/$key.js.map")).ok() ?? { return .None } } else { "" }
+    let css_code = if meta.has_css { (try std.sys.Fs.read_text("$dir/$key.css")).ok() ?? { return .None } } else { "" }
+    let css_map = if meta.has_css_map { (try std.sys.Fs.read_text("$dir/$key.css.map")).ok() ?? { return .None } } else { "" }
+    .Some(Compiled { js: js_code, js_map, css: css_code, css_map, has_css: meta.has_css, deps: meta.deps })
+}
+
+/// Stamps all inputs and writes the cache entry atomically unless any input file was modified at
+/// or after `compile_start_ns` (preventing concurrent-save cache poisoning).
+/// Returns `true` if written to disk.
+pub fn save_cache(
+    c: conf.Config,
+    file: str,
+    source: str,
+    is_module: bool,
+    compiled: Compiled,
+    compile_start_ns: i64,
+) -> bool needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    let all_files: Vec<str> = []
+    if seen.insert(file.clone()) { all_files.push(file.clone()) }
+    for d in compiled.deps { if seen.insert(d.clone()) { all_files.push(d.clone()) } }
+    for imp in implicit_inputs(c) { if seen.insert(imp.clone()) { all_files.push(imp.clone()) } }
+
+    let stamps: Vec<FileStamp> = []
+    for p in all_files {
+        let st = stamp_file(p)
+        if st.exists && st.mtime_ns >= compile_start_ns {
+            return false
+        }
+        stamps.push(st)
+    }
+
+    let dir = cache_dir(c)
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    let key = cache_key(c.root, file, is_module)
+    let has_js_map = !compiled.js_map.is_empty()
+    let has_css_map = !compiled.css_map.is_empty()
+    let meta = CacheMeta {
+        version: CACHE_VERSION
+        file: file.clone()
+        root: c.root.clone()
+        svelte_dir: c.svelte.clone()
+        svelte_config: c.svelte_config.clone()
+        is_module
+        source_hash: sha256_str(source)
+        has_css: compiled.has_css
+        has_js_map
+        has_css_map
+        deps: compiled.deps.clone()
+        files: stamps
+    }
+    let meta_json = std.json.encode<CacheMeta>(meta)
+    if (try std.sys.Fs.write_atomic("$dir/$key.js", std.bytes.of_str(compiled.js))).is_err() { return false }
+    if has_js_map {
+        if (try std.sys.Fs.write_atomic("$dir/$key.js.map", std.bytes.of_str(compiled.js_map))).is_err() { return false }
+    }
+    if compiled.has_css {
+        if (try std.sys.Fs.write_atomic("$dir/$key.css", std.bytes.of_str(compiled.css))).is_err() { return false }
+    }
+    if has_css_map {
+        if (try std.sys.Fs.write_atomic("$dir/$key.css.map", std.bytes.of_str(compiled.css_map))).is_err() { return false }
+    }
+    if (try std.sys.Fs.write_atomic("$dir/$key.meta.json", std.bytes.of_str(meta_json))).is_err() { return false }
+    true
+}
+
+/// Extracts `lang="..."` / `lang='...'` / `lang=...` from an HTML opening tag (case-insensitive).
+priv fn tag_attr(tag: str, name: str) -> Option<str> {
+    let low = text.lower(tag)
+    let from: u64 = 0
+    while text.find(low, name, from) is .Some(at) {
+        from = at + 1
+        if at > 0 && text.is_word(tag.byte(at - 1)) { continue }
+        let i = at + name.len()
+        while i < tag.len() && text.space_at(tag, i) > 0 { i += text.space_at(tag, i) }
+        if i >= tag.len() || tag.byte(i) != '=' { continue }
+        i += 1
+        while i < tag.len() && text.space_at(tag, i) > 0 { i += text.space_at(tag, i) }
+        if i >= tag.len() { return .None }
+        let q = tag.byte(i)
+        let quoted = q == '"' || q == '\''
+        let start = if quoted { i + 1 } else { i }
+        let end = start
+        while end < tag.len() && (if quoted { tag.byte(end) != q } else { text.space_at(tag, end) == 0 && tag.byte(end) != '\'' && tag.byte(end) != '"' && tag.byte(end) != '>' }) { end += 1 }
+        if end > start && end < tag.len() { return .Some(tag[start..end].clone()) }
+    }
+    .None
+}
+
+/// Preprocesses `<style lang="scss">` and `<style lang="sass">` blocks inside a `.svelte` file
+/// using Blood's native Sass compiler, recording any `@use`/`@import` file dependencies.
+/// Declines unsupported `<style lang="...">` preprocessors (e.g. `less`, `stylus`) cleanly.
+pub fn preprocess_styles(site: state.Site, file: str, source: str, mut files: Vec<graph.Stamp>, mut deps: Vec<str>) -> str needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+    if !source.contains("<style") && !source.contains("<STYLE") { return source.clone() }
+    let low = text.lower(source)
+    let out = std.bytes.Bytes.with_capacity(source.len())
+    let cursor: u64 = 0
+    let changed = false
+    let i: u64 = 0
+    let n = source.len()
+    while i < n {
+        if low[i..].starts_with("<!--") {
+            let end = text.find(low, "-->", i + 4) ?? n
+            i = if end < n { end + 3 } else { n }
+            continue
+        }
+        if low[i..].starts_with("<style") {
+            let after = i + 6
+            if after < n && (source.byte(after) == '>' || text.space_at(source, after) > 0) {
+                let tag_end = after
+                let q: u8 = 0
+                while tag_end < n {
+                    let b = source.byte(tag_end)
+                    if q != 0 { if b == q { q = 0 } }
+                    else if b == '"' || b == '\'' { q = b }
+                    else if b == '>' { break }
+                    tag_end += 1
+                }
+                if tag_end < n {
+                    let close_opt = text.find(low, "</style>", tag_end + 1)
+                    if close_opt is .Some(close) {
+                        let open_tag = source[i..tag_end + 1].clone()
+                        if tag_attr(open_tag, "lang") is .Some(raw_lang) {
+                            let lang = text.lower(raw_lang)
+                            if lang == "scss" || lang == "sass" {
+                                let inner = source[tag_end + 1..close].clone()
+                                let virtual_css = "$file.__svelte_style.$lang"
+                                let compiled = css.compile(site, virtual_css, inner, mut files)?
+                                for d in compiled.deps {
+                                    if !deps.contains(d) { deps.push(d.clone()) }
+                                }
+                                out.push_str(source[cursor..i])
+                                out.push_str("<style>")
+                                out.push_str(compiled.code)
+                                out.push_str("</style>")
+                                cursor = close + 8
+                                i = close + 8
+                                changed = true
+                                continue
+                            } else if lang != "css" {
+                                fail state.Unsupported { why: "a .$lang style in ${url.base_name(file)}" }
+                            }
+                        }
+                        i = close + 8
+                        continue
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    if !changed { return source.clone() }
+    out.push_str(source[cursor..])
+    text.of(move out)
+}
+
+/// Compiles a `.svelte` component file. Checks the disk cache first (zero Node processes on warm
+/// hit), falling back to the lazy persistent `svelte-worker.mjs` on cache miss or live edit.
+pub fn compile_component(site: state.Site, file: str, source: str, mut files: Vec<graph.Stamp>) -> Compiled needs { Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+    let c = site.config
+    let clean = url.clean(file).to_owned()
+
+    // Warm path: serve from disk cache with zero Node processes.
+    if load_cache(c, clean, source, false) is .Some(hit) {
+        record_deps(mut files, hit.deps)
+        return hit
+    }
+
+    // Cold / invalidated path: probe filesystem clock before preprocessing & compiling.
+    let start_ns = fs_clock_ns(cache_dir(c))
+    let style_deps: Vec<str> = []
+    let prepared = preprocess_styles(site, clean, source, mut files, mut style_deps)?
+    let reply = Worker.compile(c, clean, prepared, false)?
+    if !reply.ok {
+        let loc: Option<state.Loc> = if reply.line > 0 {
+            .Some(state.Loc { file: reply.file.clone(), line: reply.line, column: reply.column })
+        } else {
+            .None
+        }
+        let err_source = if reply.file == clean { source.clone() } else { (try std.sys.Fs.read_text(reply.file)).ok() ?? source.clone() }
+        fail broken_svelte(reply.file, err_source, reply.message, loc, reply.frame)
+    }
+
+    let js_code = reply.js.clone()
+    if reply.has_css {
+        js_code.push("\nimport ${text.quote(style_id(clean))};\n")
+    }
+    let compiled = Compiled {
+        js: js_code
+        js_map: reply.js_map
+        css: reply.css
+        css_map: reply.css_map
+        has_css: reply.has_css
+        deps: style_deps
+    }
+    let _ = save_cache(c, clean, source, false, compiled, start_ns)
+    record_deps(mut files, compiled.deps)
+    compiled
+}
+
+/// Compiles a `.svelte.js` / `.svelte.ts` rune module (after Oxc TypeScript stripping).
+/// Checks the disk cache first (zero Node processes on warm hit).
+pub fn compile_rune_module(site: state.Site, file: str, js_source: str) -> Compiled needs { Worker, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { state.Broken } {
+    let c = site.config
+    let clean = url.clean(file).to_owned()
+
+    if load_cache(c, clean, js_source, true) is .Some(hit) {
+        return hit
+    }
+
+    let start_ns = fs_clock_ns(cache_dir(c))
+    let reply = Worker.compile(c, clean, js_source, true)?
+    if !reply.ok {
+        let loc: Option<state.Loc> = if reply.line > 0 {
+            .Some(state.Loc { file: reply.file.clone(), line: reply.line, column: reply.column })
+        } else {
+            .None
+        }
+        fail broken_svelte(reply.file, js_source, reply.message, loc, reply.frame)
+    }
+    let compiled = Compiled {
+        js: reply.js
+        js_map: reply.js_map
+        css: ""
+        css_map: ""
+        has_css: false
+        deps: []
+    }
+    let _ = save_cache(c, clean, js_source, true, compiled, start_ns)
+    compiled
+}
+
+priv fn record_deps(mut files: Vec<graph.Stamp>, deps: Vec<str>) needs { state.State, std.sys.Fs } {
+    for d in deps {
+        state.State.allow(d)
+        if serve.stamp_of(d) is .Some(s) {
+            let have = for existing in files { if existing.path == s.path { break true } } else { false }
+            if !have { files.push(s) }
+        }
+    }
+}

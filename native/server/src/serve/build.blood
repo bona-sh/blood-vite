@@ -258,7 +258,7 @@ priv fn dependency(id: str, file: str, waited: bool) -> Dependency needs { state
 
 /// `asked` is the URL, `id` what it was resolved to. `for_page` when a page asks, and not Vite itself.
 /// `waited` when it waited for a bundle: then it gets what is in there, whatever version it asked for.
-priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { tailwind.Worker, solid.Worker, vue.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { tailwind.Worker, solid.Worker, vue.Worker, svelte.Worker, state.State, tools.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
     if for_page && !id.starts_with("\0") { check_id(site, id)? }
     let file = url.clean(id).to_owned()
     let files: Vec<graph.Stamp> = []
@@ -351,6 +351,16 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     }
 
     let special = !is_code && (url.has_word(id, "raw") || url.has_word(id, "url"))
+    if !site.config.svelte.is_empty() && url.is_svelte_style(id) && !special {
+        let compiled = svelte.compile_component(site, file, source, mut files) catch {
+            state.Broken { message, id: bid, frame, plugin, code: bcode, loc } => {
+                state.State.failed_svelte(id)
+                fail state.Broken { message, id: bid, frame, plugin, code: bcode, loc }
+            }
+            state.Unsupported { why } => fail state.Unsupported { why }
+        }
+        return style(site, id, compiled.css, files)?
+    }
     if url.is_css(id) && !special { return style(site, id, source, files)? }
     if is_code && !is_dep && file.ends_with(".json") {
         let code = js.json_to_esm(id, source)?
@@ -394,6 +404,19 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         vue_lang = vc.lang
         is_vue_main = true
     }
+    let is_svelte_comp = false
+    if is_code && !is_dep && !is_wasm_mod && !site.config.svelte.is_empty() && svelte.is_component(id) {
+        let compiled = svelte.compile_component(site, file, source, mut files) catch {
+            state.Broken { message, id: bid, frame, plugin, code: bcode, loc } => {
+                state.State.failed_svelte(id)
+                fail state.Broken { message, id: bid, frame, plugin, code: bcode, loc }
+            }
+            state.Unsupported { why } => fail state.Unsupported { why }
+        }
+        source = compiled.js
+        if !compiled.js_map.is_empty() { mapped = .Json(compiled.js_map) }
+        is_svelte_comp = true
+    }
     if is_code && !is_dep && !is_wasm_mod {
         if js.transform_wasm_source_phase(source) is .Some(next) { source = next }
     }
@@ -413,10 +436,10 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         }
     }
     // Its name is enough: oxc also gets what `?raw` made of a `.ts` file.
-    // Skip oxc for `?worker` / `?sharedworker` wrapper modules and virtual oxc runtime helpers.
+    // Skip oxc for `?worker` / `?sharedworker` wrapper modules, Svelte components, and virtual oxc runtime helpers.
     let lang: Option<tools.Lang> = if is_vue_main {
         vue_lang
-    } else if js.is_worker_wrapper(id) || js.is_oxc_helper(id) || id == js.WASM_HELPER_ID || is_wasm_mod {
+    } else if is_svelte_comp || js.is_worker_wrapper(id) || js.is_oxc_helper(id) || id == js.WASM_HELPER_ID || is_wasm_mod {
         .None
     } else if solid_done {
         if !solid_stripped_ts && (file.ends_with(".tsx") || file.ends_with(".mtsx") || file.ends_with(".ctsx")) {
@@ -449,6 +472,22 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         got = .Some(move m)
         if !is_vue_main && !is_worker && react.is_for(site.config, id) && react.has_jsx(id, source) { react_wrap = react.needs_wrap(source) }
         if !is_vue_main && !is_worker && preact.is_for(site.config, id) { preact_wrap = preact.needs_wrap(source) }
+    }
+    if is_code && !is_dep && !is_wasm_mod && !site.config.svelte.is_empty() && svelte.is_module(id) {
+        let compiled = svelte.compile_rune_module(site, file, source) catch {
+            state.Broken { message, id: bid, frame, plugin, code: bcode, loc } => {
+                state.State.failed_svelte(id)
+                fail state.Broken { message, id: bid, frame, plugin, code: bcode, loc }
+            }
+        }
+        source = compiled.js
+        if !compiled.js_map.is_empty() && !(mapped is .Empty) {
+            mapped = match mapped {
+                .Json(before) => .Json(maps.combine(compiled.js_map, before) catch { std.json.Bad { .. } => compiled.js_map.clone() })
+                _ => .Json(compiled.js_map)
+            }
+        }
+        got = .None
     }
     if js.worker_file_type(id) is .Some(wtype) {
         let env_code: str = if wtype == "ignore" {

@@ -1,0 +1,89 @@
+namespace svelte
+
+priv fn test_config(root: str) -> conf.Config {
+    conf.Config {
+        root: root.clone(), base: "/", raw_base: "/", mode: "development", node_env: "development", config_file: ""
+        public_dir: "", cache_dir: "$root/node_modules/.vite", workspace: root.clone()
+        env: conf.Vars {}, env_prefixes: [], define: conf.Vars {}, host: conf.Host.Default, port: 5173, strict_port: false, cors: true, cors_any: false
+        all_hosts: false, allowed_hosts: [], headers: conf.Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
+        package: "", token: "", forward_console: false, log_level: term.Level.Silent, clear_screen: false
+        lock: false, cli_mode: .None, sources: [], seen: "", out_dir: "$root/dist"
+        react: "", tailwind: "", svelte: "$root/node_modules/@sveltejs/vite-plugin-svelte", force: false, input: [], optimize_include: [], optimize_exclude: [], proxy: [], product: "VITE", version: conf.VERSION
+    }
+}
+
+test "svelte disk cache hits when unchanged and invalidates on edits, svelte.config creation, and toolchain updates" {
+    provide { std.sys.Host } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("bv-svelte-cache-") else { assert false; return }
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path()) catch { std.sys.IoError { .. } => dir.path() }
+        let _ = try std.sys.Fs.make_dir_all("$root/src")
+        let _ = try std.sys.Fs.make_dir_all("$root/node_modules/@sveltejs/vite-plugin-svelte")
+        let _ = try std.sys.Fs.make_dir_all("$root/node_modules/svelte")
+        let _ = try std.sys.Fs.write("$root/package.json", std.bytes.of_str("{\"name\":\"app\"}\n"))
+        let _ = try std.sys.Fs.write("$root/node_modules/@sveltejs/vite-plugin-svelte/package.json", std.bytes.of_str("{\"name\":\"@sveltejs/vite-plugin-svelte\",\"version\":\"7.3.3\"}\n"))
+        let _ = try std.sys.Fs.write("$root/node_modules/svelte/package.json", std.bytes.of_str("{\"name\":\"svelte\",\"version\":\"5.62.0\"}\n"))
+        let comp = "$root/src/App.svelte"
+        let src1 = "<script>let n = $$state(0)</script><h1>{n}</h1><style>h1{color:red}</style>\n"
+        let _ = try std.sys.Fs.write(comp, std.bytes.of_str(src1))
+
+        let c = test_config(root)
+        let future_ns: i64 = std.sys.Clock.wall().ns + 60000000000
+        let compiled = Compiled {
+            js: "export default function App() {}\nimport \"$comp?svelte&type=style&lang.css\";\n"
+            js_map: "{\"version\":3,\"sources\":[\"App.svelte\"],\"mappings\":\"\"}"
+            css: "h1.svelte-abc{color:red}"
+            css_map: ""
+            has_css: true
+            deps: []
+        }
+        assert save_cache(c, comp, src1, false, compiled, future_ns)
+
+        // Warm hit without spawning Node.
+        let hit = load_cache(c, comp, src1, false)
+        assert hit is .Some(h) && h.has_css && h.css == "h1.svelte-abc{color:red}" && h.js.contains("?svelte&type=style&lang.css")
+
+        // Changing content invalidates cache immediately.
+        let src2 = "<script>let n = $$state(1)</script><h1>{n}</h1>\n"
+        assert load_cache(c, comp, src2, false).is_none()
+
+        // Creating a previously missing svelte.config.js invalidates the cache.
+        let _ = try std.sys.Fs.write("$root/svelte.config.js", std.bytes.of_str("export default {}\n"))
+        assert load_cache(c, comp, src1, false).is_none()
+        let _ = try std.sys.Fs.remove("$root/svelte.config.js")
+        assert load_cache(c, comp, src1, false).is_some()
+
+        // Updating svelte/package.json invalidates the cache.
+        let _ = try std.sys.Fs.write("$root/node_modules/svelte/package.json", std.bytes.of_str("{\"name\":\"svelte\",\"version\":\"5.63.0\"}\n"))
+        assert load_cache(c, comp, src1, false).is_none()
+    }
+}
+
+test "svelte disk cache refuses to write when any input mtime >= compile start" {
+    provide { std.sys.Host } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("bv-svelte-race-") else { assert false; return }
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path()) catch { std.sys.IoError { .. } => dir.path() }
+        let _ = try std.sys.Fs.make_dir_all("$root/src")
+        let comp = "$root/src/App.svelte"
+        let src = "<h1>hi</h1>\n"
+        let _ = try std.sys.Fs.write(comp, std.bytes.of_str(src))
+        let c = test_config(root)
+
+        let compiled = Compiled { js: "export default function App(){}", js_map: "", css: "", css_map: "", has_css: false, deps: [] }
+        assert !save_cache(c, comp, src, false, compiled, 0)
+        assert load_cache(c, comp, src, false).is_none()
+    }
+}
+
+test "svelte path classification helpers" {
+    assert is_component("/root/src/App.svelte")
+    assert !is_component("/root/src/App.svelte?svelte&type=style&lang.css")
+    assert url.is_svelte_style("/root/src/App.svelte?svelte&type=style&lang.css")
+    assert url.is_css("/root/src/App.svelte?svelte&type=style&lang.css")
+    assert !url.is_css_module("/root/src/App.svelte?svelte&type=style&lang.css")
+    assert is_module("/root/src/counter.svelte.ts")
+    assert is_module("/root/src/counter.svelte.js")
+    assert !is_module("/root/src/App.svelte")
+    assert !is_module("/root/src/main.ts")
+}
