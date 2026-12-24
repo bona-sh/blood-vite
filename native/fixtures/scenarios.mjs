@@ -18,7 +18,7 @@ async function reload(t, urls) {
 }
 const write = (file, text) => (root) => fs.writeFileSync(path.join(root, file), text);
 const remove = (file) => (root) => fs.rmSync(path.join(root, file));
-const stamp = (messages) => messages[0]?.updates?.[0]?.timestamp;
+const stamp = (messages) => messages.findLast((m) => m.updates)?.updates[0].timestamp;
 
 export const scenarios = {
   "vanilla-ts load": {
