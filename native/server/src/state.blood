@@ -59,11 +59,27 @@ pub enum Job {
     Waited(str)
 }
 
+/// Lightweight slice of `graph.Built` needed to serve an HTTP response without cloning sourcemap JSON or links.
+pub struct Served {
+    code: str
+    map_comment: str
+    map_missing: bool
+    etag: str
+    files: Vec<graph.Stamp>
+}
+
+pub enum TryBegin {
+    Found(Begin)
+    Missing(Job)
+}
+
 pub enum Begin {
     /// Nobody builds it: the caller has to, and then has to say `done`.
-    Go { turn: u64 }
+    Go { id: str, turn: u64 }
     /// `warm` are modules that a page asks for with it, when its imports got a new time.
-    Ready { built: graph.Built, warm: Vec<str> }
+    Ready { id: str, served: Served, warm: Vec<str> }
+    /// Already built, for a background `Warm` job that does not need the body.
+    Done { warm: Vec<str> }
     /// Another worker builds it. The job is done again after that.
     Wait
 }
@@ -80,10 +96,14 @@ pub shareable service State {
     fn next() -> Option<Job>
     fn close()
     fn later(move job: Job)
+    /// Deduplicated batch enqueue of background warm jobs (always lower priority than urgent HTTP work).
+    fn warm_many(urls: Vec<str>)
 
     fn id_of(asked: str) -> Option<str>
     /// What was built for a URL.
     fn built(asked: str) -> Option<graph.Built>
+    /// Single-lock fast path when `asked` is already registered in the module graph.
+    fn try_begin(asked: str, move job: Job) -> TryBegin
     fn begin(asked: str, id: str, known: bool, move job: Job) -> Begin
     fn done(id: str, turn: u64, move built: Option<graph.Built>)
     /// The files of a module changed.
@@ -210,6 +230,7 @@ priv struct Data {
     waiting: Map<str, Vec<Job>>
     urgent: Vec<Job>
     warm: Vec<Job>
+    warm_queued: Set<str>
     /// How many of `urgent` and `warm` are taken already
     urgent_at: u64
     warm_at: u64
@@ -255,9 +276,38 @@ priv fn take_job(mut list: Vec<Job>, mut at: u64) -> Option<Job> {
     .Some(move job)
 }
 
+priv fn served_of(b: graph.Built) -> Served {
+    Served { code: b.code.clone(), map_comment: b.map_comment.clone(), map_missing: b.map is .Missing, etag: b.etag.clone(), files: b.files.clone() }
+}
+
+priv fn begin_at(mut d: Data, i: u64, is_warm: bool, move job: Job) -> Begin {
+    let id = d.graph.modules[i].id.clone()
+    if d.graph.modules[i].building {
+        if !is_warm {
+            let list = d.waiting.remove(id) ?? []
+            list.push(move job)
+            d.waiting.insert(id, move list)
+        }
+        return Begin.Wait
+    }
+    let warm: Vec<str> = []
+    if d.graph.modules[i].left == .Soft {
+        d.graph.touch_up(i)
+        if d.graph.modules[i].built is .Some(b) { for l in b.links { if l.direct { warm.push(l.module.clone()) } } }
+    }
+    if d.graph.modules[i].built is .Some(b) {
+        if is_warm { Begin.Done { warm } } else { Begin.Ready { id, served: served_of(b), warm } }
+    } else {
+        d.graph.modules[i].building = true
+        d.graph.modules[i].left = .All
+        if !d.is_dep(id) { d.building += 1; d.stirs += 1 }
+        Begin.Go { id, turn: d.graph.modules[i].turn }
+    }
+}
+
 priv fn nothing_yet() -> Data {
     Data {
-        graph: graph.Graph.new(), tailwind_sheets: Map.new(), waiting: Map.new(), urgent: [], warm: [], urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
+        graph: graph.Graph.new(), tailwind_sheets: Map.new(), waiting: Map.new(), urgent: [], warm: [], warm_queued: Set.new(), urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
         replies: [], sockets: 0, kept: .None, error: .None, error_at: 0, publics: Set.new(), outside: Set.new(), to_watch: [], line: "", lines: 0, config: .None, over: false, leaving: false
         book: deps.Book {}, deps_dir: "", stamp: "", batch: 1, parked: [], found_at: .None, scanned: false, building: 0, stirs: 0
     }
@@ -280,7 +330,11 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
             if over { return .None }
             let job = std.sync.Shared.with_mutex(data) { mut d => {
                 let first = take_job(mut d.urgent, mut d.urgent_at)
-                if first.is_some() { first } else { take_job(mut d.warm, mut d.warm_at) }
+                if first.is_some() { first } else {
+                    let next = take_job(mut d.warm, mut d.warm_at)
+                    if next is .Some(Job.Warm(u)) { let _ = d.warm_queued.remove(graph.plain(u)) }
+                    next
+                }
             } }
             if job.is_some() { return job }
         }
@@ -296,31 +350,37 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         std.sync.Shared.with_mutex(data) { mut d => if job is .Warm(_) { d.warm.push(move job) } else { d.urgent.push(move job) } }
         let _ = ticks.try_send(1)
     }
+    fn warm_many(urls: Vec<str>) {
+        if urls.is_empty() { return }
+        let added: u64 = 0
+        std.sync.Shared.with_mutex(data) { mut d => {
+            for u in urls {
+                let raw = graph.plain(u)
+                if d.graph.of_url(raw) is .Some(i) {
+                    if d.graph.modules[i].building || (d.graph.modules[i].built.is_some() && d.graph.modules[i].left != .Soft) { continue }
+                }
+                if d.warm_queued.insert(raw) {
+                    d.warm.push(Job.Warm(u.clone()))
+                    added += 1
+                }
+            }
+        } }
+        for _ in 0..added { let _ = ticks.try_send(1) }
+    }
 
     fn id_of(asked: str) -> Option<str> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_url(asked) is .Some(i) { Option.Some(d.graph.modules[i].id.clone()) } else { Option.None } } }
     fn built(asked: str) -> Option<graph.Built> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_url(asked) is .Some(i) { d.graph.modules[i].built.clone() } else { Option.None } } }
+    fn try_begin(asked: str, move job: Job) -> TryBegin {
+        let is_warm = job is .Warm(_)
+        std.sync.Shared.with_mutex(data) { mut d => {
+            if d.graph.of_url(asked) is .Some(i) { TryBegin.Found(begin_at(mut d, i, is_warm, move job)) } else { TryBegin.Missing(move job) }
+        } }
+    }
     fn begin(asked: str, id: str, known: bool, move job: Job) -> Begin {
+        let is_warm = job is .Warm(_)
         std.sync.Shared.with_mutex(data) { mut d => {
             let i = d.graph.enter(asked, id, known)
-            if d.graph.modules[i].building {
-                let list = d.waiting.remove(id) ?? []
-                list.push(move job)
-                d.waiting.insert(id.clone(), move list)
-                Begin.Wait
-            } else {
-                let warm: Vec<str> = []
-                if d.graph.modules[i].left == .Soft {
-                    d.graph.touch_up(i)
-                    if d.graph.modules[i].built is .Some(b) { for l in b.links { if l.direct { warm.push(l.module.clone()) } } }
-                }
-                if d.graph.modules[i].built is .Some(b) { Begin.Ready { built: b.clone(), warm } }
-                else {
-                    d.graph.modules[i].building = true
-                    d.graph.modules[i].left = .All
-                    if !d.is_dep(id) { d.building += 1; d.stirs += 1 }
-                    Begin.Go { turn: d.graph.modules[i].turn }
-                }
-            }
+            begin_at(mut d, i, is_warm, move job)
         } }
     }
     fn done(id: str, turn: u64, move built: Option<graph.Built>) {

@@ -23,6 +23,8 @@ pub enum Mapped {
 pub struct Built {
     code: str
     map: Mapped
+    /// Pre-encoded inline sourcemap comment for `Mapped.Json`, computed once off the request path.
+    map_comment: str = ""
     /// Of the code without the map
     etag: str
     is_css: bool
@@ -262,7 +264,7 @@ pub fn Graph.touch_up(mut g: Graph, i: u64) {
     }
     code.push_str(old.code[at..])
     let new = text.of(move code)
-    g.modules[i].built = .Some(Built { etag: text.etag(std.bytes.of_str(new)), code: new, map: old.map.clone(), is_css: old.is_css, files: old.files.clone(), links })
+    g.modules[i].built = .Some(Built { etag: text.etag(std.bytes.of_str(new)), code: new, map: old.map.clone(), map_comment: old.map_comment.clone(), is_css: old.is_css, files: old.files.clone(), links })
 }
 
 /// What a change is for the pages.

@@ -13,11 +13,19 @@ priv fn pages(dir: str, under: str, out_dir: str, depth: u64, mut into: Vec<str>
     let below: Vec<str> = []
     for e in list {
         if e.name.starts_with(".") || e.name == "node_modules" || e.name == "__tests__" || e.name == "coverage" { continue }
+        let kind = e.kind
+        if kind == .File {
+            if e.name.ends_with(".html") { into.push(if under.is_empty() { "$dir/${e.name}" } else { "$dir/$under/${e.name}" }) }
+            continue
+        }
         let name = if under.is_empty() { e.name.clone() } else { "$under/${e.name}" }
-        let s = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir/$name"))).ok() ?? { continue }
-        if s.kind == .File { if name.ends_with(".html") { into.push("$dir/$name") } }
+        if kind != .Dir {
+            let s = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir/$name"))).ok() ?? { continue }
+            kind = s.kind
+        }
+        if kind == .File { if name.ends_with(".html") { into.push("$dir/$name") } }
         // A link to a folder above it has no end.
-        else if s.kind == .Dir && depth < 32 && name != out_dir && !name.ends_with("/$out_dir") { below.push(name) }
+        else if kind == .Dir && depth < 32 && name != out_dir && !name.ends_with("/$out_dir") { below.push(name) }
     }
     for name in below { pages(dir, name, out_dir, depth + 1, mut into) }
 }
@@ -212,18 +220,19 @@ priv fn Scan.look_in(mut s: Scan, name: str, code: str, records: tools.Records) 
     if code.contains("sourceMappingURL=") { s.strange = "a source map in $file" }
 }
 
-/// Follows the imports of the pages as `scan` does, but not for longer than `ns`, and looks for what this
-/// server does not have. What it does not find is found when a page asks for it.
-pub fn survey(site: state.Site, ns: u64) -> Survey needs { tools.Native, std.sys.Fs, std.sys.Clock } {
+/// Follows the imports of the pages as `scan` does, but not for longer than `ns` (and at most `max_files`
+/// discovered files), looking for what this server does not have. What it does not find is found when a page asks for it.
+pub fn survey(site: state.Site, ns: u64, max_files: u64 = std.u64.MAX) -> Survey needs { tools.Native, std.sys.Fs, std.sys.Clock } {
     let s = Scan { site: site.clone(), deps: [], missing: [], seen: Set.new(), asked: Map.new(), next: [], looks: true, strange: "" }
     let until = std.sys.Clock.now() + ns
     let entries = entries_of(site)
     for e in entries { s.follow(e) }
+    let batch_size = std.num.min(max_files, 64)
     let found: Option<Vec<Found>> = .None
     try {
         while !s.next.is_empty() && s.strange.is_empty() {
-            if std.sys.Clock.now() > until { return Survey { strange: "", found: .None } }
-            s.round(entries, 64)?
+            if std.sys.Clock.now() > until || s.seen.len() > max_files { return Survey { strange: "", found: .None } }
+            s.round(entries, batch_size)?
         }
         // With nothing to find there is something to say about it, and `scan` does.
         if s.missing.is_empty() && !s.deps.is_empty() { found = .Some(s.sorted()) }
@@ -263,19 +272,26 @@ priv fn Scan.round(mut s: Scan, entries: Vec<str>, most: u64) needs { tools.Nati
         let lang = if f.ends_with(".tsx") { tools.Lang.Tsx } else if f.ends_with(".ts") { tools.Lang.Ts } else if f.ends_with(".jsx") { tools.Lang.Jsx } else { tools.Lang.Js }
         items.push(Item { name: f.clone(), source, lang, importer: f.clone() })
     }
+    let need_transform = s.looks || site.config.react.is_empty()
     let batch = tools.Batch.new()
-    for i in items { batch.add(i.importer, i.source, tools.How { transform: i.lang != .Js, read: true, sourcemap: false, refresh: false, lang: i.lang }) }
+    for i in items { batch.add(i.importer, i.source, tools.How { transform: need_transform && i.lang != .Js, read: true, sourcemap: false, refresh: false, lang: i.lang }) }
     if batch.len() == 0 { return }
     let got = site.transformer.modules(batch)
+    let recheck: Vec<u64> = []
     for k in 0..items.len() {
         let importer = items[k].importer.clone()
         match got[k] {
             .Err(e) => fail NotScanned { message: "Failed to scan for dependencies from entries:\n  ${std.text.join(entries, "\n")}\n\n  $importer: ${said(e.problems)}" }
             .Ok(m) => {
                 if s.looks { s.look_in(importer, if items[k].lang == .Js { items[k].source.clone() } else { m.code.clone() }, m.records) }
+                if !need_transform && items[k].lang != .Js && has_unseen_package(s, m.records) {
+                    recheck.push(k)
+                    continue
+                }
                 for n in 0..m.records.imports_len() {
                     let i = m.records.import_at(n)
                     if i.kind == .Meta || i.type_only || i.glob || !i.specifier.is_there() { continue }
+                    if !need_transform && all_names_type_only(m.records, i) { continue }
                     let spec = m.records.text(i.specifier).to_owned()
                     let kind = if i.kind == .Dynamic { tools.Asked.DynamicImport } else { tools.Asked.Import }
                     if s.looks { s.look_at(spec, importer, kind)? }
@@ -285,6 +301,48 @@ priv fn Scan.round(mut s: Scan, entries: Vec<str>, most: u64) needs { tools.Nati
             }
         }
     }
+    if recheck.is_empty() { return }
+    let verify = tools.Batch.new()
+    for k in recheck { verify.add(items[k].importer, items[k].source, tools.How { transform: true, read: true, sourcemap: false, refresh: false, lang: items[k].lang }) }
+    let verified = site.transformer.modules(verify)
+    for r in 0..recheck.len() {
+        let importer = items[recheck[r]].importer.clone()
+        match verified[r] {
+            .Err(e) => fail NotScanned { message: "Failed to scan for dependencies from entries:\n  ${std.text.join(entries, "\n")}\n\n  $importer: ${said(e.problems)}" }
+            .Ok(m) => {
+                for n in 0..m.records.imports_len() {
+                    let i = m.records.import_at(n)
+                    if i.kind == .Meta || i.type_only || i.glob || !i.specifier.is_there() { continue }
+                    let spec = m.records.text(i.specifier).to_owned()
+                    let kind = if i.kind == .Dynamic { tools.Asked.DynamicImport } else { tools.Asked.Import }
+                    s.visit(spec, importer, kind)?
+                }
+            }
+        }
+    }
+}
+
+priv fn all_names_type_only(records: tools.Records, i: tools.Import) -> bool {
+    if i.names_len == 0 { return false }
+    for j in 0..i.names_len {
+        if !records.name(i, j).type_only { return false }
+    }
+    true
+}
+
+priv fn has_unseen_package(s: Scan, records: tools.Records) -> bool {
+    for n in 0..records.imports_len() {
+        let i = records.import_at(n)
+        if i.kind == .Meta || i.type_only || i.glob || !i.specifier.is_there() { continue }
+        if all_names_type_only(records, i) { continue }
+        let spec = records.text(i.specifier).to_owned()
+        if !is_package(spec) || spec.byte(0) == '#' || url.is_external(spec) || url.is_data(spec) { continue }
+        if spec == "@vite/client" || spec == "@vite/env" || spec.starts_with("@vite/client/") || spec.starts_with("@vite/env/") { continue }
+        if resolve.is_excluded(s.site.config, spec) { continue }
+        let known = for d in s.deps { if d.id == spec { break true } } else { false }
+        if !known { return true }
+    }
+    false
 }
 
 /// `discoverProjectDependencies`

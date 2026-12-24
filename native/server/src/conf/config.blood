@@ -193,8 +193,7 @@ priv struct File {
 }
 
 priv fn stat_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
-    let real = (try std.sys.Fs.resolve(path)).ok() ?? { return .None }
-    let s = (try std.sys.Fs.stat(real)).ok() ?? { return .None }
+    let s = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok() ?? { return .None }
     .Some(s.kind)
 }
 

@@ -434,7 +434,7 @@ priv fn state.Site.visit(site: state.Site, a: Attr, path: str, original: str, fa
             let wanted = if kind == "style" && url.is_css(module) && !url.is_direct(module) { url.inject(module, "direct") } else { module }
             if kind == "module" || kind == "script" || url.is_js(decoded) || url.is_import(decoded) || url.is_css(decoded) {
                 let found = try { resolve.find(site, wanted, "${site.config.root}/index.html")? } catch { state.Unsupported { .. } => .None }
-                if found is .Some(id) { state.State.allow(id); state.State.allow(url.clean(id).to_owned()) }
+                if found is .Some(id) { serve.allow_if_outside(site, id) }
             }
         }
     }
