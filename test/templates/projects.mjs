@@ -1,12 +1,12 @@
-// Creates and caches the projects the suite runs: for every template one copy with only
-// Vite, and one where the packed blood-vite tarball is installed beside it.
+// Creates and caches the projects the suite runs: for every template one copy with Vite, and
+// one where the packed blood-vite is installed under the name `vite` instead.
 import { execFile } from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { checkoutDir, VITE_TAG } from "../conformance/setup.mjs";
+import { assertOurs, realVites } from "../package.mjs";
 
 const CREATE_VITE = "9.4.2";
 // npm ignores anything published after this, so template dependencies never drift.
@@ -25,31 +25,6 @@ const remove = (p) => fs.rmSync(p, { recursive: true, force: true, maxRetries: 5
 const copy = (from, to) => fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 
-async function pack(dir) {
-  const out = path.join(cacheDir, "tarballs");
-  fs.mkdirSync(out, { recursive: true });
-  const tmp = fs.mkdtempSync(path.join(out, "pack-"));
-  try {
-    await npm(["pack", dir, "--pack-destination", tmp], tmp);
-    const [name] = fs.readdirSync(tmp);
-    const hash = crypto.createHash("sha256").update(fs.readFileSync(path.join(tmp, name))).digest("hex").slice(0, 12);
-    const file = path.join(out, name.replace(/\.tgz$/, `-${hash}.tgz`));
-    fs.renameSync(path.join(tmp, name), file);
-    return file;
-  } finally {
-    remove(tmp);
-  }
-}
-
-// blood-vite, plus its platform binary when this repo has one built for this machine:
-// npm would otherwise fetch the last published binary instead of the one under test.
-export async function packBloodVite() {
-  const native = path.join(repoRoot, "packages", `${process.platform}-${process.arch}`);
-  const dirs = [path.join(repoRoot, "packages/blood-vite")];
-  if (fs.existsSync(path.join(native, "bin/blood-vite"))) dirs.push(native);
-  return Promise.all(dirs.map(pack));
-}
-
 // Puts the scaffolded files back and drops dev-server caches, so each run is a first start.
 function reset(scaffold, project) {
   for (const name of fs.readdirSync(project)) if (!INSTALLED.has(name)) remove(path.join(project, name));
@@ -57,7 +32,7 @@ function reset(scaffold, project) {
   for (const name of [".vite", ".vite-temp", ".blood-vite", ".tmp"]) remove(path.join(project, "node_modules", name));
 }
 
-export async function prepare(template, tarballs) {
+export async function prepare(template, tarball) {
   const dir = path.join(pinned, template);
   const scaffold = path.join(dir, "scaffold");
   const vite = path.join(dir, "vite");
@@ -73,17 +48,20 @@ export async function prepare(template, tarballs) {
     fs.writeFileSync(path.join(dir, "ready"), "");
   }
   reset(scaffold, vite);
-  if (!tarballs) return { vite };
+  if (!tarball) return { vite };
   const stamp = path.join(dir, "blood-installed");
-  const wanted = tarballs.map((t) => path.basename(t)).join("\n");
+  const wanted = path.basename(tarball);
   if (!fs.existsSync(stamp) || fs.readFileSync(stamp, "utf8") !== wanted) {
     remove(stamp);
     remove(blood);
     copy(vite, blood);
-    await npm(["install", "-D", ...tarballs], blood);
+    await npm(["install", "-D", `vite@file:${tarball}`], blood);
     fs.writeFileSync(stamp, wanted);
   }
   reset(scaffold, blood);
+  assertOurs(path.join(blood, "node_modules/vite"));
+  const others = realVites(path.join(blood, "node_modules"));
+  if (others.length) throw new Error(`real Vite is still installed: ${others.join(", ")}`);
   return { vite, blood };
 }
 

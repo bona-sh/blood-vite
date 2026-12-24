@@ -1,0 +1,44 @@
+// URL parsing and MIME type helpers for Blood Vite.
+
+pub fn content_type(path: str) -> str {
+    if path.ends_with(".html") || path.ends_with(".htm") {
+        return "text/html; charset=utf-8"
+    }
+    if path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs")
+        || path.ends_with(".ts") || path.ends_with(".mts")
+        || path.ends_with(".jsx") || path.ends_with(".tsx")
+    {
+        return "text/javascript; charset=utf-8"
+    }
+    if path.ends_with(".css") {
+        return "text/css; charset=utf-8"
+    }
+    if path.ends_with(".json") || path.ends_with(".map") {
+        return "application/json; charset=utf-8"
+    }
+    if path.ends_with(".svg") {
+        return "image/svg+xml"
+    }
+    if path.ends_with(".png") {
+        return "image/png"
+    }
+    if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+        return "image/jpeg"
+    }
+    if path.ends_with(".webp") {
+        return "image/webp"
+    }
+    if path.ends_with(".ico") {
+        return "image/x-icon"
+    }
+    if path.ends_with(".wasm") {
+        return "application/wasm"
+    }
+    if path.ends_with(".woff2") {
+        return "font/woff2"
+    }
+    if path.ends_with(".txt") {
+        return "text/plain; charset=utf-8"
+    }
+    "application/octet-stream"
+}

@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
-  <img src="assets/hero-light.png" width="1280" alt="blood-vite: the Vite dev server, rewritten in Blood. Experimental, work in progress.">
+  <img src="assets/hero-light.png" width="1280" alt="blood-vite: Vite, moving to Blood one module at a time. Experimental, work in progress.">
 </picture>
 
 <p>
@@ -11,164 +11,97 @@
 
 > [!CAUTION]
 > **Experimental and a work in progress. Do not use this for real projects yet.**
-> The stock `create-vite` templates for React, Vue, Svelte and vanilla TypeScript do not run on blood-vite today, and most real-world TypeScript does not compile. See [what doesn't work](#compatibility--limits).
+> It is an unofficial fork, not made or supported by the Vite team.
 
-**blood-vite** is a reimplementation of the JavaScript part of the **Vite dev server** in [Blood](https://github.com/anomalyco/blood). The goal is a drop-in `vite dev` that starts much faster and uses much less memory, while keeping the same native tools Vite already relies on (Oxc, Rolldown, Lightning CSS) for the heavy lifting.
+**blood-vite** is the source of [Vite](https://github.com/vitejs/vite) 8.4.5 with parts of its JavaScript moved to [Blood](https://github.com/anomalyco/blood), compiled to WebAssembly. The goal is to move all the JavaScript that can move. The native parts of Vite (Rolldown, Oxc, Lightning CSS) stay as they are.
 
-It is not there yet: the current version still uses its own TypeScript/JSX scanner, which is being replaced by Oxc.
+Most of it is still Vite's own JavaScript. Expect it to behave like Vite 8.4.5, and not to be faster.
+
+## Install
+
+Put it in the place of `vite` in `package.json`, so that plugins that import `vite` get the same copy:
+
+```json
+{
+  "devDependencies": {
+    "vite": "npm:blood-vite@8.4.501"
+  }
+}
+```
+
+Config, plugins and all commands (`vite`, `vite build`, `vite preview`, `vite optimize`) stay the same. To try it on a folder without installing it: `npx blood-vite@8.4.501`.
+
+> Version 8.4.501 is **not on npm yet**. What is there (0.1.x) is an older, much more limited engine. Until then, [build it](#work-on-it), run `npm pack ./packages/blood-vite` and use `"vite": "file:/path/to/blood-vite-8.4.501.tgz"`.
+
+It needs the Node versions Vite 8.4.5 needs (20.19+ or 22.12+). The version number is Vite's with two digits added, so 8.4.501 is the first build of 8.4.5, and it fits the peer range of plugins made for Vite 8. The `version` that plugins see is `8.4.5`.
+
+## Status
+
+| Module | Vite's JavaScript | Now |
+|---|---:|---|
+| HMR propagation, `server/hmr.ts` | 277 lines | Blood |
+| Import analysis, `plugins/importAnalysis.ts` | 78 lines | reading and editing the source in Blood, resolving in JavaScript |
+| All other modules in `src/node` | about 45,200 lines | JavaScript |
+
+That is **355 of about 45,600 lines, under 1%**. They became 842 lines of Blood and 346 lines of TypeScript that call it.
+
+What passes, compared with real Vite 8.4.5 on macOS arm64 with Node 22:
+
+| Suite | Result |
+|---|---|
+| Vite's playground tests, dev server ([`test/conformance`](test/conformance)) | 1281 of 1281 that count |
+| Vite's playground tests, production builds | 1009 of 1009 |
+| Vite's unit tests, on our source | 1398 of 1398, plus 5 of ours |
+| Modules served by both servers mean the same ([`test/transform`](test/transform)) | 737 of 737 |
+| New `create-vite` projects in a browser, 7 templates ([`test/templates`](test/templates)) | 66 of 66 |
+| Hostile requests get the same answer ([`test/security.test.mjs`](test/security.test.mjs)) | 14 of 14 |
+
+A suite only counts a run in which the package under test did the work and used Blood. Linux has only been set up in CI, Windows has not been tried.
+
+When Blood fails, you get an error that says so. There is no JavaScript to fall back to.
+
+## Work on it
+
+You need Node 22.15 or newer, git, [Blood](https://github.com/anomalyco/blood) 0.0.19, clang, `wasm-ld` and `wasm-opt` (`brew install lld binaryen`).
 
 ```sh
-npm i -D blood-vite
-npx blood-vite
-```
+node scripts/build.mjs                # gets Vite's source, patches it, builds packages/blood-vite
 
-It targets `vite dev` only — keep Vite installed for `vite build` and `vite preview` (running `blood-vite build` exits cleanly with code `1`).
-
----
-
-## Where it runs
-
-- **Native binary** on macOS arm64, through the optional `blood-vite-darwin-arm64` package, when the config has no custom JS plugins, proxy or WASM-only security options.
-- **WebAssembly in Node** everywhere else. `--wasm` forces it.
-- **Cloudflare Workers** through `blood-vite/worker`.
-
----
-
-## Usage
-
-### CLI
-
-```sh
-npx blood-vite                  # dev server on :5173
-npx blood-vite --port 3000 --host
-npx blood-vite --lazy           # disable background module pre-warming
-npx blood-vite --wasm           # force WebAssembly engine (automatic in WebContainer)
-```
-
-### Programmatic JS API (Vite-compatible)
-
-```ts
-import { createServer, defineConfig } from "blood-vite";
-
-const server = await createServer({ root: process.cwd() });
-await server.listen();
-server.printUrls();
-```
-
-### Cloudflare Workers / Durable Objects
-
-Zero `node:*` imports — plug in a `Map` or async `{ read, exists }` VFS (Durable Object SQLite, R2, or KV):
-
-```ts
-import wasm from "blood-vite/wasm";
-import { createWorkerDevServer } from "blood-vite/worker";
-
-const devServer = createWorkerDevServer({
-  wasm,
-  files: vfsMapOrAdapter,
-  cdnUrl: "https://esm.sh/",
-});
-
-export default {
-  fetch: (request: Request) => devServer.fetch(request),
-};
-```
-
----
-
-## Compatibility & limits
-
-**Works today** (on simple code, see the limits below)
-- `vite.config.ts` / `.js` / `.mjs`, `defineConfig`, `mergeConfig`, `resolveConfig`, `loadEnv`, `createServer`, `PluginContainer`
-- TypeScript type stripping, JSX/TSX (auto-injects `React` import when missing), CSS HMR, CSS Modules (`*.module.css`), `?inline`, `?raw`, `?url`, `?direct`, `?import`, strict RFC 8259 JSON modules
-- `.env` / `.env.local` / `.env.<mode>`, `import.meta.env`, HTML `%ENV%`, `define`, `resolve.alias`, `import.meta.glob`, CJS-to-ESM interop, `public/`, `/@fs/`, SPA fallback, `server.proxy`, Connect `middlewares.use`, `ssrLoadModule`, and RFC 6455 WebSocket HMR (`/@vite/client` + error overlay)
-- Tested differentially against **Vite 8.4.5** across 16 parity checks on small fixtures (`test/vite-parity.test.mjs`)
-
-**What doesn't work**
-- **Most TypeScript:** types are stripped by a heuristic scanner, not a parser. Not supported: `enum`, `namespace`, `declare`, class member types and modifiers, parameter properties, non-null `!`, inline `import { type X }`, overloads, `satisfies` on object literals, multi-line union types, generic arrows. Of 224 source files from zod and TanStack Query/Router, 42 come out as valid JS (Vite: 224).
-- **React:** `react` and `react-dom` are CommonJS packages that call `require`, which the CJS wrapper does not support, and `@vitejs/plugin-react` crashes on startup. JSX also mishandles HTML entities, multi-line text and namespaced attributes.
-- **Vue, Svelte and other framework plugins:** `PluginContainer` covers only part of Vite's plugin API.
-
-**Current limits**
-- **Dev server only:** does not replace `vite build` or `vite preview` (use Vite for production bundling).
-- **No React Fast Refresh.**
-- **Native binary platform:** `blood-vite-darwin-arm64` is published on npm today; Linux and Windows use the bundled 93 KB WASM engine.
-- **JS plugins & proxy:** configs with non-built-in JS plugins or `server.proxy` run on the Node + WASM host rather than the standalone native binary.
-
----
-
-## Security
-
-Follows Vite 8's dev-server security boundaries across both Native and WASM engines (`test/security.test.mjs` runs 31 raw-socket regression checks covering known Vite CVEs and related attacks):
-
-- **Filesystem confinement (`server.fs.strict`, `fs.allow`, `fs.deny`):** Restricts `/@fs/` and disk reads with canonical realpath symlink containment, rejects traversal (`..`, non-origin targets, `%2e`/`%2f`/`%5c`/`%00`, `#`, `\`), and blocks `.env*`, `*.{crt,pem,key,p12,pfx,cer,der}`, `**/.git/**`, `.npmrc`, and `.yarnrc.yml` case-insensitively (`403`) across `?raw`, `?inline`, `?url`, and `?import`.
-- **Cross-origin & DNS rebinding protection (CVE-2025-24010):** Localhost-only default CORS (`defaultAllowedOrigins`) with `Vary: Origin` and `OPTIONS` preflight, `Host` / `server.allowedHosts` validation (`403`), and WebSocket HMR CSWSH protection (`Host`, `Origin`, and a 128-bit CSPRNG `?token=`).
-- **Framing, proxy & parser safety:** Rejects HTTP/1.1 request smuggling (whitespace before `:`, duplicate `Host`/`Content-Length`, `TE+CL`), locks `server.proxy` rewrites to the configured target origin, strictly validates `.json` before emitting ESM, and bounds TS/JSX lookaheads and WASM buffers.
-
----
-
-## How it's verified
-
-Blood's toolchain lets us verify the core engine beyond unit tests:
-
-- **Contracts & static checks:** `blood check` + `blood lint` (**0 findings**), plus runtime `requires`/`ensures` contracts on path normalization, HTML injection, and WebSocket framing.
-- **Property tests & mutation checks:** The URL, path, CORS, Host, JSON, C0-escaping, and HTTP header parsers are property-tested with `pkg/verify`, and tested against injected security mutants (`verify.breaks`) to confirm the properties catch them.
-- **Model checking & fuzzing:** The HMR `ModuleGraph` is exhaustively checked against a state-machine model (`verify.spec` + `explore` + `conform`). Three coverage-guided VM fuzz targets exercise adversarial raw bytes, malformed TSX/URLs, and HTTP headers, and all 32 native tests pass under `--guard=underflow`, `--asan`, and `--ubsan`.
-- **Zero-allocation budgets:** `@budget(max_heap_allocs: 0)` enforces zero heap allocations on hot-path classifiers and security validators.
-
----
-
-## Development
-
-Requires [Blood](https://github.com/anomalyco/blood) (`v0.0.19+`), Node.js 18+, `wasm-ld`, and `wasm-opt` (`binaryen`).
-
-```sh
-# Typecheck, lint, native guarded tests, and VM fuzzing
-blood check && blood lint core server wasm
-blood test --skip-tag fuzz --guard
-blood test --engine vm --tag fuzz --fuzz 3s
-
-# Build Native binary + optimized WASM
-node scripts/build-npm.mjs
-
-# Run CVE security, Vite 8.4.5 parity, Cloudflare workerd, and npm drop-in suites
-npm --prefix test/fixtures/basic install
+blood check && blood test --skip-tag fuzz --guard
+node test/unit.mjs                    # Vite's unit tests on our source
+node test/conformance/run.mjs         # Vite's playgrounds, dev server
+node test/conformance/build.mjs       # Vite's playgrounds, production builds
+node test/transform/run.mjs
+node test/templates/run.mjs
 node test/security.test.mjs
-node test/vite-parity.test.mjs
-node test/worker.test.mjs
-node test/drop-in.test.mjs
+node test/package.test.mjs            # install, exports, types, commands
 ```
 
-<details>
-<summary><strong>Repository layout</strong></summary>
+Each file says at its top what it does and which options it has.
 
 ```
-blood-vite/
-├── workspace.blood              # Blood workspace: core, server, wasm
-├── core/                        # Pure Blood dev server engine (zero OS/net deps -> Native & WASM)
-│   └── src/
-│       ├── fast_js.blood        # Fused single-pass [u8] TS stripper, JSON validator & import scanner
-│       ├── jsx.blood            # Depth-bounded single-pass JSX/TSX transpiler
-│       ├── resolve.blood        # URL validation, fs.deny/fs.allow, CORS/Host checks & pkg resolution
-│       ├── css_modules.blood    # Scoped *.module.css + ?inline/?raw/?url
-│       ├── env.blood            # .env parser, import.meta.env, HTML %ENV%, /@vite/env, define
-│       ├── html.blood           # /@vite/client injection + entry scanner for bg pre-warm
-│       ├── client.blood         # /@vite/client HMR runtime + wsToken + error overlay
-│       ├── ws.blood             # Pure Blood RFC 6455 WebSocket SHA-1 + Base64 + framing
-│       ├── graph.blood          # ModuleGraph for HMR invalidation payloads
-│       └── verify_tests.blood   # pkg/verify properties, differential, model check, breaks, fuzz, @budget
-├── server/                      # Native Blood kqueue/epoll HTTP/1.1 Keep-Alive + WS HMR server
-├── wasm/                        # wasm32-unknown-unknown cdylib with binary span ABI (93 KB)
-├── packages/
-│   ├── blood-vite/              # Publishable npm package (0 npm deps; Node, WebContainer & Workers)
-│   └── darwin-arm64/            # Optional native macOS arm64 binary package
-└── test/                        # security, vite-parity, worker (workerd), and drop-in suites
+engine/upstream.json   the Vite release this is built from
+engine/patches/        our changes to Vite's files, one patch per ported module
+engine/src/            files we add, at the same path as in packages/vite/src
+engine/blood/          the Blood code
+packages/blood-vite/   the package. What is built into it is not tracked
+packages/blood-vite-worker/   the old, limited engine, for Cloudflare Workers
 ```
 
-</details>
+### Port the next module
 
----
+1. `node scripts/build.mjs` makes a working copy of Vite's source in `.engine/vite`, with one commit per patch.
+2. Write the Blood in `engine/blood/src` and its export in `abi.blood`. Call it from `engine/src/node/blood.ts`, and use that in the module, in `.engine/vite/packages/vite/src/node`.
+3. Copy the JavaScript you replace to `engine/src/node/__tests__/bloodReference.ts`, and compare the two on generated input in `blood.spec.ts`.
+4. `node scripts/build.mjs --fast`, `node test/unit.mjs` and `node test/conformance/run.mjs`.
+5. `node scripts/engine.mjs save "Port ... to Blood"` writes your edits back to `engine/` as a new patch. Without a name it adds them to the patches that already touch those files.
+
+Only positions and flags cross into Blood where possible, not text: JavaScript strings may hold text that is not valid Unicode, and it has to come out unchanged.
+
+### Release
+
+`node scripts/release.mjs stage` builds the package and stages it. Commit, merge to `main` and tag that commit with `v` and the version. The release workflow checks that the commit holds what its source builds to, runs all suites on it and asks the npm broker to publish. Then `node scripts/release.mjs unstage` and commit.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Vite is MIT licensed too, copyright VoidZero Inc. and Vite contributors: see [`NOTICE.md`](packages/blood-vite/NOTICE.md).

@@ -1,0 +1,6 @@
+Package {
+    name: "vite_engine"
+    ffi: Ffi {
+        symbols: ["vb_*"]
+    }
+}

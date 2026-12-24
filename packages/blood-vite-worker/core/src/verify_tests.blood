@@ -1,0 +1,227 @@
+// Blood formal verification suite using pkg/verify:
+// - Shrinking property-based tests (verify.property)
+// - Differential equivalence proofs (verify.compare)
+// - Seeded fuzz targets (`test "..." (seed: u64, mut t: std.Tape)` for `blood test --fuzz`)
+// - Zero-allocation hot-path proofs (@budget(max_heap_allocs: 0))
+// - Deterministic MemFs tests
+
+priv fn gen_ts_program(mut t: std.Tape) -> str {
+    let out = std.bytes.Bytes.with_capacity(512)
+    let n_imports = t.uint_span(0, 4)
+    let specs = ["./styles.css", "nanoid", "./modules/mod1", "../utils/helper", "./data.json"]
+    for i in 0..n_imports {
+        let sp = specs[t.pick(specs.len())]
+        let style = t.pick(3)
+        if style == 0 {
+            out.push_str("import \"$sp\"\n")
+        } else if style == 1 {
+            out.push_str("import { x$i } from \"$sp\"\n")
+        } else {
+            out.push_str("export { x$i } from \"$sp\"\n")
+        }
+    }
+    if t.bool() {
+        out.push_str("export interface Item { id: number; name: string }\n")
+    }
+    if t.bool() {
+        out.push_str("type Label = string\n")
+    }
+    let n_fns = t.uint_span(1, 3)
+    for j in 0..n_fns {
+        out.push_str("export function fn$j(a: number, b: string): number {\n")
+        out.push_str("  const v$j: number = a + $j\n")
+        if t.bool() {
+            out.push_str("  const s = \"import \\\"fake\\\"\"\n")
+        }
+        out.push_str("  return v$j\n}\n")
+    }
+    out.to_str() catch { Malformed { .. } => "export const x = 1\n" }
+}
+
+@derive(std.Eq, std.Show)
+priv struct DiffResult {
+    pub code: str
+    pub specs: Vec<str>
+}
+
+priv fn run_fast_engine(ts: str) -> DiffResult {
+    let out = std.bytes.Bytes.with_capacity(ts.len())
+    let spans = strip_ts_and_scan_into(ts, mut out)
+    let view = out.view_of()
+    let specs: Vec<str> = Vec.with_capacity(spans.len())
+    for sp in spans {
+        let s = std.text.from_utf8_slice(view[sp.start..sp.end]) catch { Malformed { .. } => "<bad>" }
+        specs.push(move s)
+    }
+    let code = out.to_str() catch { Malformed { .. } => "<bad>" }
+    DiffResult { code, specs }
+}
+
+priv fn run_reference_engine(ts: str) -> DiffResult {
+    let code = strip_ts_types(ts)
+    let spans = scan_imports(code)
+    let specs: Vec<str> = Vec.with_capacity(spans.len())
+    for sp in spans {
+        specs.push(sp.specifier.clone())
+    }
+    DiffResult { code, specs }
+}
+
+test "verify compare: fused [u8] ts+import engine matches reference 2-pass engine" {
+    verify.compare(
+        verify.TrialOptions { seed: 1337, trials: 300, name: "ts_fused_vs_ref" },
+        { mut t => gen_ts_program(mut t) },
+        { ts => run_fast_engine(ts) },
+        { ts => run_reference_engine(ts) },
+    )
+}
+
+test "verify property: is_safe_pkg_relpath blocks traversal, absolute paths, and control bytes" {
+    verify.property(verify.TrialOptions { seed: 305, trials: 300, name: "pkg_rel_sec" }) { mut t =>
+        let good = ["dist/index.mjs", "index.js", "a/b/c.js", "dist/foo..bar.mjs"]
+        let bad = ["", "/etc/passwd", "../secret.js", "dist/../../etc/passwd", "dist\\win.js", "C:drive.js", "a\nb.js"]
+        let g = good[t.pick(good.len())]
+        let b = bad[t.pick(bad.len())]
+        is_safe_pkg_relpath(g) && !is_safe_pkg_relpath(b)
+    }
+}
+
+test "verify property: strict RFC 8259 JSON validator rejects JS injection and accepts valid JSON" {
+    verify.property(verify.TrialOptions { seed: 306, trials: 300, name: "json_strict_sec" }) { mut t =>
+        let num = t.uint_span(0, 9999)
+        let ok_flag = if t.bool() { "true" } else { "false" }
+        let valid = "{\"n\":$num,\"ok\":$ok_flag,\"arr\":[1,null,\"hi\"]}"
+        let injected = "$valid; globalThis.__pwned = 1;"
+        let out = std.bytes.Bytes.with_capacity(128)
+        let ok_valid = is_valid_json_bytes(valid) && try_transform_json_bytes_into(valid, mut out)
+        out.clear()
+        let rej_injected = !is_valid_json_bytes(injected) && !try_transform_json_bytes_into(injected, mut out)
+        ok_valid && rej_injected
+    }
+}
+
+test "verify property: escape_js_bytes_into never emits raw C0 control bytes or unescaped newlines" {
+    verify.property(verify.TrialOptions { seed: 307, trials: 300, name: "escape_js_c0" }) { mut t =>
+        let raw = t.bytes(128)
+        let out = std.bytes.Bytes.with_capacity(256)
+        escape_js_bytes_into(raw, mut out)
+        let v = out.view_of()
+        for i in 0..v.len() {
+            if v[i] < 0x20 {
+                return false
+            }
+        }
+        true
+    }
+}
+
+priv fn gen_adversarial_source(mut t: std.Tape) -> str {
+    let frags = [
+        "<", ">", "/>", "</", "<div>", "</div>", "{", "}", "(", ")",
+        "(a:", "a<", "function f<T>", "import \"x\"", "export default ",
+        "\"str\"", "'ch'", r"`tpl${x}`", "// cmt\n", "/* c */\n", "as Foo", "\n",
+    ]
+    let count = t.uint_span(1, 32)
+    let out = std.bytes.Bytes.with_capacity(256)
+    for _ in 0..count {
+        let f = frags[t.pick(frags.len())]
+        out.push_str(f)
+    }
+    out.to_str() catch { Malformed { .. } => "<" }
+}
+
+test "verify property: TS+import and JSX scanners are total and emit in-bounds monotonic spans" {
+    verify.property(verify.TrialOptions { seed: 308, trials: 300, name: "scanners_total" }) { mut t =>
+        let src = gen_adversarial_source(mut t)
+        let ts_out = std.bytes.Bytes.with_capacity(src.len() + 64)
+        let spans = strip_ts_and_scan_into(src, mut ts_out)
+        let out_len = ts_out.len()
+        let prev_end: u64 = 0
+        for sp in spans {
+            if sp.start < prev_end || sp.start > sp.end || sp.end > out_len {
+                return false
+            }
+            prev_end = sp.end
+        }
+        let jsx_out = std.bytes.Bytes.with_capacity(src.len() + 64)
+        transform_jsx_bytes_into(src, mut jsx_out)
+        let scan_spans = scan_import_spans_bytes(src)
+        let prev2: u64 = 0
+        for sp in scan_spans {
+            if sp.start < prev2 || sp.start > sp.end || sp.end > src.len() {
+                return false
+            }
+            prev2 = sp.end
+        }
+        true
+    }
+}
+
+// --- Seeded Fuzz Targets (run with `blood test --fuzz 3s` and `--seeds`) ---
+
+@tag("fuzz")
+test "fuzz: adversarial raw bytes never trap TS, JSX, JSON, or package path validators" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let raw = t.bytes(192)
+    let _ = is_valid_json_bytes(raw)
+    let _ = is_safe_pkg_relpath(raw)
+    let ts_out = std.bytes.Bytes.with_capacity(raw.len() + 32)
+    let spans = strip_ts_and_scan_into(raw, mut ts_out)
+    for sp in spans {
+        assert(sp.start <= sp.end && sp.end <= ts_out.len())
+    }
+    let jsx_out = std.bytes.Bytes.with_capacity(raw.len() + 32)
+    transform_jsx_bytes_into(raw, mut jsx_out)
+    let esc_out = std.bytes.Bytes.with_capacity(raw.len() * 2 + 16)
+    escape_js_bytes_into(raw, mut esc_out)
+    let ev = esc_out.view_of()
+    for i in 0..ev.len() {
+        assert(ev[i] >= 0x20)
+    }
+}
+
+@tag("fuzz")
+test "fuzz: structured adversarial TSX inputs preserve all invariants" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let src = gen_adversarial_source(mut t)
+    let out = std.bytes.Bytes.with_capacity(src.len() + 64)
+    let spans = strip_ts_and_scan_into(src, mut out)
+    let prev: u64 = 0
+    for sp in spans {
+        assert(sp.start >= prev && sp.start <= sp.end && sp.end <= out.len())
+        prev = sp.end
+    }
+}
+
+// --- Zero-allocation budget proofs on hot classification & security validators ---
+
+@budget(max_heap_allocs: 0)
+priv fn classify_hot_paths() -> bool {
+    content_type("/src/main.ts") == "text/javascript; charset=utf-8"
+}
+
+@budget(max_heap_allocs: 0)
+priv fn security_hot_validators() -> bool {
+    let p1 = is_safe_pkg_relpath("dist/index.mjs")
+    let p2 = !is_safe_pkg_relpath("../secret.js")
+    let j1 = is_valid_json_bytes("{\"ok\":true,\"n\":42}")
+    let j2 = !is_valid_json_bytes("{\"ok\":true}; pwn()")
+    p1 && p2 && j1 && j2
+}
+
+test "verify budget: hot path classifiers and security validators perform zero heap allocations" {
+    assert(classify_hot_paths())
+    assert(security_hot_validators())
+}
+
+// --- Deterministic MemFs test ---
+test "verify MemFs: deterministic package.json resolution" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/node_modules/demo")?
+        std.sys.write_text("/app/node_modules/demo/package.json", "{\"exports\":{\".\":{\"browser\":\"./dist/browser.mjs\",\"default\":\"./dist/node.cjs\"}}}")?
+        let pkg_raw = std.sys.Fs.read("/app/node_modules/demo/package.json")?
+        let out = std.bytes.Bytes.new()
+        resolve_pkg_entry_bytes_into(pkg_raw, "", mut out)
+        assert(out.to_str()? == "dist/browser.mjs")
+    }
+}

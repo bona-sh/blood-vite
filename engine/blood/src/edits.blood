@@ -1,0 +1,186 @@
+// The part of MagicString that import analysis uses, with the same model: the source is cut into
+// chunks, and an edit changes whole chunks. Only positions cross the boundary: the caller joins
+// the pieces itself, so text that is not valid Unicode survives untouched.
+
+pub const E_PREPEND: u32 = 0
+pub const E_REPLACE: u32 = 1
+pub const E_INSERT: u32 = 2
+pub const E_APPEND: u32 = 3
+pub const E_REMOVE: u32 = 4
+/// A replace whose text is empty: the only kind of replaced chunk that can be cut later.
+pub const E_CLEAR: u32 = 5
+/// Words per edit: kind, start, end.
+pub const EDIT: u64 = 3
+/// `Piece.a` of a piece that is the text of edit number `b`.
+pub const P_TEXT: u32 = 0xffffffff
+
+/// A range of the source, or the text of an edit.
+@derive(Copy)
+pub struct Piece {
+    pub a: u32
+    pub b: u32
+}
+
+/// What the edited text is made of, unless an edit would cut replaced text in two.
+pub struct Plan {
+    pub pieces: Vec<Piece>
+    pub refused: Option<Refused>
+}
+
+/// The edit that needed a cut at `at`, inside a chunk that is replaced already.
+@derive(Copy)
+pub struct Refused {
+    pub at: u32
+    pub start: u32
+    pub end: u32
+}
+
+/// `Chunk.text` when it still is the source, and when it is gone.
+const SOURCE: u32 = 0xffffffff
+const EMPTY: u32 = 0xfffffffe
+const NONE: u32 = 0xffffffff
+
+@derive(Copy)
+struct Chunk {
+    start: u32
+    end: u32
+    /// SOURCE, EMPTY or the edit that replaced it
+    text: u32
+    /// the inserts right behind it: first and last of a list linked by `Chunks.next`
+    first: u32
+    last: u32
+}
+
+struct Chunks {
+    list: Vec<Chunk>
+    next: Vec<u32>
+}
+
+pub fn plan(edits: [u32], len: u32) -> Plan {
+    let n = edits.len() / EDIT
+    let c = Chunks { list: Vec.with_capacity(2 * n + 1), next: Vec.with_capacity(n) }
+    for _ in 0..n {
+        c.next.push(NONE)
+    }
+    if len > 0 {
+        c.list.push(Chunk { start: 0, end: len, text: SOURCE, first: NONE, last: NONE })
+    }
+    for i in 0..n {
+        let kind = edits[i * EDIT]
+        if kind == E_PREPEND || kind == E_APPEND {
+            continue
+        }
+        let start = edits[i * EDIT + 1]
+        let end = edits[i * EDIT + 2]
+        if cut(mut c, start) is .Some(r) {
+            return Plan { pieces: [], refused: .Some(r) }
+        }
+        if kind == E_INSERT {
+            insert(mut c, start, i.to_u32())
+            continue
+        }
+        if cut(mut c, end) is .Some(r) {
+            return Plan { pieces: [], refused: .Some(r) }
+        }
+        replace(mut c, kind, start, end, i.to_u32())
+    }
+    Plan { pieces: pieces(edits, c), refused: .None }
+}
+
+/// Index of the first chunk that ends behind `at`.
+fn chunk_at(c: Chunks, at: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = c.list.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if c.list[mid].end > at { hi = mid } else { lo = mid + 1 }
+    }
+    lo
+}
+
+/// Makes a chunk start at `at`.
+fn cut(mut c: Chunks, at: u32) -> Option<Refused> {
+    let i = chunk_at(c, at)
+    if i == c.list.len() || c.list[i].start == at {
+        return .None
+    }
+    let old = c.list[i]
+    if old.text != SOURCE && old.text != EMPTY {
+        return .Some(Refused { at, start: old.start, end: old.end })
+    }
+    c.list[i] = Chunk { start: old.start, end: at, text: old.text, first: NONE, last: NONE }
+    c.list.push(Chunk { start: at, end: old.end, text: old.text, first: old.first, last: old.last })
+    // Edits come mostly in the order of the source, so it is near its place already.
+    for back in i + 2..c.list.len() {
+        let k = c.list.len() + i + 1 - back
+        c.list.swap(k, k - 1)
+    }
+    .None
+}
+
+/// Adds the text of edit `i` behind what is there at `at`.
+fn insert(mut c: Chunks, at: u32, i: u32) {
+    // At 0 there is no chunk before it: `pieces` puts those first.
+    if at == 0 {
+        return
+    }
+    let k = chunk_at(c, at - 1)
+    let chunk = c.list[k]
+    if chunk.last == NONE {
+        chunk.first = i
+    } else {
+        c.next[chunk.last.to_u64()] = i
+    }
+    chunk.last = i
+    c.list[k] = chunk
+}
+
+fn replace(mut c: Chunks, kind: u32, start: u32, end: u32, i: u32) {
+    let k = chunk_at(c, start)
+    while k < c.list.len() && c.list[k].start < end {
+        let chunk = c.list[k]
+        chunk.text = if kind == E_REPLACE && chunk.start == start { i } else { EMPTY }
+        // Only a remove takes the inserts inside it away.
+        if kind == E_REMOVE && chunk.end < end {
+            chunk.first = NONE
+            chunk.last = NONE
+        }
+        c.list[k] = chunk
+        k += 1
+    }
+}
+
+fn pieces(edits: [u32], c: Chunks) -> Vec<Piece> {
+    let n = edits.len() / EDIT
+    let out: Vec<Piece> = Vec.with_capacity(n + c.list.len())
+    // The newest prepend comes first.
+    for back in 0..n {
+        let i = n - 1 - back
+        if edits[i * EDIT] == E_PREPEND {
+            out.push(Piece { a: P_TEXT, b: i.to_u32() })
+        }
+    }
+    for i in 0..n {
+        if edits[i * EDIT] == E_INSERT && edits[i * EDIT + 1] == 0 {
+            out.push(Piece { a: P_TEXT, b: i.to_u32() })
+        }
+    }
+    for chunk in c.list {
+        if chunk.text == SOURCE {
+            out.push(Piece { a: chunk.start, b: chunk.end })
+        } else if chunk.text != EMPTY {
+            out.push(Piece { a: P_TEXT, b: chunk.text })
+        }
+        let i = chunk.first
+        while i != NONE {
+            out.push(Piece { a: P_TEXT, b: i })
+            i = c.next[i.to_u64()]
+        }
+    }
+    for i in 0..n {
+        if edits[i * EDIT] == E_APPEND {
+            out.push(Piece { a: P_TEXT, b: i.to_u32() })
+        }
+    }
+    out
+}

@@ -1,0 +1,1167 @@
+// High-performance single-pass [u8] byte-slice TypeScript stripper + ES module import scanner.
+// Uses direct [u8] indexing, bulk push_bytes chunk-copying, and @overflow(wrap) on hot loops.
+
+@derive(Copy)
+pub struct ByteSpan {
+    pub start: u64
+    pub end: u64
+}
+
+@inline(always)
+priv fn is_id_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+}
+
+@inline(always)
+priv fn is_id_char(c: u8) -> bool {
+    is_id_start(c) || (c >= '0' && c <= '9')
+}
+
+@inline(always)
+priv fn is_ws_b(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+@overflow(wrap)
+@inline
+priv fn skip_ws_b(b: [u8], pos: u64) -> u64 {
+    let n = b.len()
+    let i = pos
+    while i < n && is_ws_b(b[i]) {
+        i += 1
+    }
+    i
+}
+
+@overflow(wrap)
+@inline
+priv fn skip_ws_inline_b(b: [u8], pos: u64) -> u64 {
+    let n = b.len()
+    let i = pos
+    while i < n && (b[i] == ' ' || b[i] == '\t') {
+        i += 1
+    }
+    i
+}
+
+@overflow(wrap)
+@inline
+priv fn match_word_b(b: [u8], pos: u64, word: [u8]) -> bool {
+    let n = b.len()
+    let wl = word.len()
+    if pos + wl > n {
+        return false
+    }
+    if pos > 0 && is_id_char(b[pos - 1]) {
+        return false
+    }
+    for j in 0..wl {
+        if b[pos + j] != word[j] {
+            return false
+        }
+    }
+    if pos + wl < n && is_id_char(b[pos + wl]) {
+        return false
+    }
+    true
+}
+
+@overflow(wrap)
+@inline
+priv fn skip_quoted_b(b: [u8], pos: u64, q: u8) -> u64 {
+    let n = b.len()
+    let i = pos + 1
+    while i < n {
+        let c = b[i]
+        if c == '\\' {
+            i += 2
+            continue
+        }
+        if c == q {
+            return i + 1
+        }
+        i += 1
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn skip_ws_and_comments_b(b: [u8], pos: u64) -> u64 {
+    let n = b.len()
+    let i = pos
+    while i < n {
+        let c = b[i]
+        if is_ws_b(c) {
+            i += 1
+            continue
+        }
+        if c == '/' && i + 1 < n && b[i + 1] == '/' {
+            i += 2
+            while i < n && b[i] != '\n' {
+                i += 1
+            }
+            continue
+        }
+        if c == '/' && i + 1 < n && b[i + 1] == '*' {
+            i += 2
+            while i + 1 < n && !(b[i] == '*' && b[i + 1] == '/') {
+                i += 1
+            }
+            i = if i + 2 <= n { i + 2 } else { n }
+            continue
+        }
+        break
+    }
+    i
+}
+
+@overflow(wrap)
+priv fn find_byte_from(b: [u8], target: u8, pos: u64) -> u64 {
+    let n = b.len()
+    let i = pos
+    while i < n {
+        if b[i] == target {
+            return i
+        }
+        i += 1
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn skip_balanced_angles_b(b: [u8], pos: u64) -> u64 {
+    let n = b.len()
+    // Cap speculative generic lookahead to 512 bytes to guarantee linear O(n) scanning
+    let limit = if pos + 512 < n { pos + 512 } else { n }
+    let i = pos
+    let depth: u64 = 0
+    while i < limit {
+        let c = b[i]
+        if c == '\n' || c == ';' {
+            return n
+        }
+        if c == '"' || c == '\'' {
+            i = skip_quoted_b(b, i, c)
+            continue
+        }
+        if c == '<' {
+            depth += 1
+            if depth > 16 {
+                return n
+            }
+        } else if c == '>' {
+            if depth <= 1 {
+                return i + 1
+            }
+            depth -= 1
+        }
+        i += 1
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn skip_balanced_braces_b(b: [u8], pos: u64) -> u64 {
+    let n = b.len()
+    let i = pos
+    let depth: u64 = 0
+    while i < n {
+        let c = b[i]
+        if c == '"' || c == '\'' || c == '`' {
+            i = skip_quoted_b(b, i, c)
+            continue
+        }
+        if c == '/' && i + 1 < n && b[i + 1] == '/' {
+            i += 2
+            while i < n && b[i] != '\n' {
+                i += 1
+            }
+            continue
+        }
+        if c == '/' && i + 1 < n && b[i + 1] == '*' {
+            i += 2
+            while i + 1 < n && !(b[i] == '*' && b[i + 1] == '/') {
+                i += 1
+            }
+            i = if i + 2 <= n { i + 2 } else { n }
+            continue
+        }
+        if c == '{' {
+            depth += 1
+        } else if c == '}' {
+            if depth <= 1 {
+                return i + 1
+            }
+            depth -= 1
+        }
+        i += 1
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn skip_type_expr_bounded_b(b: [u8], pos: u64, stop_on_brace: bool, max_span: u64) -> u64 {
+    let n = b.len()
+    let limit = if max_span == 0 || pos + max_span > n { n } else { pos + max_span }
+    let i = pos
+    let paren: u64 = 0
+    let brace: u64 = 0
+    let bracket: u64 = 0
+    let angle: u64 = 0
+    while i < limit {
+        let c = b[i]
+        if c == '"' || c == '\'' {
+            i = skip_quoted_b(b, i, c)
+            continue
+        }
+        if paren == 0 && brace == 0 && bracket == 0 && angle == 0 {
+            if c == ',' || c == ')' || c == ';' || c == '\n' {
+                return i
+            }
+            if c == '=' {
+                if i + 1 < n && b[i + 1] == '>' {
+                    i += 2
+                    continue
+                }
+                return i
+            }
+            if stop_on_brace && c == '{' {
+                return i
+            }
+        }
+        if c == '(' {
+            paren += 1
+        } else if c == ')' {
+            if paren > 0 { paren -= 1 } else { return i }
+        } else if c == '{' {
+            brace += 1
+        } else if c == '}' {
+            if brace > 0 { brace -= 1 } else { return i }
+        } else if c == '[' {
+            bracket += 1
+        } else if c == ']' {
+            if bracket > 0 { bracket -= 1 } else { return i }
+        } else if c == '<' {
+            angle += 1
+        } else if c == '>' {
+            if angle > 0 { angle -= 1 }
+        }
+        i += 1
+    }
+    limit
+}
+
+// Skips a return type after `):`. Returns the index of the body `{` or of the arrow's `=>`;
+// for anything else (a ternary colon, an overload signature) returns the index where the scan stopped.
+@overflow(wrap)
+pub fn skip_return_type_b(b: [u8], pos: u64) -> u64 {
+    let n = b.len()
+    let i = pos
+    let depth: u64 = 0
+    let last: u8 = 0
+    while i < n {
+        let c = b[i]
+        if c == '"' || c == '\'' {
+            i = skip_quoted_b(b, i, c)
+            last = c
+            continue
+        }
+        if c == '=' && i + 1 < n && b[i + 1] == '>' {
+            // `=>` directly after `)` belongs to a function type: `(): () => void`
+            if depth == 0 && last != ')' { return i }
+            i += 2
+            last = '>'
+            continue
+        }
+        if depth == 0 && (c == '{' || c == '=' || c == ',' || c == ')' || c == ']' || c == '}' || c == ';' || c == '\n') {
+            return i
+        }
+        if c == '(' || c == '[' || c == '{' || c == '<' {
+            depth += 1
+        } else if c == ')' || c == ']' || c == '}' || c == '>' {
+            if depth > 0 { depth -= 1 }
+        }
+        if !is_ws_b(c) { last = c }
+        i += 1
+    }
+    n
+}
+
+priv fn skip_type_expr_b(b: [u8], pos: u64, stop_on_brace: bool) -> u64 {
+    skip_type_expr_bounded_b(b, pos, stop_on_brace, 0)
+}
+
+@overflow(wrap)
+priv fn looks_like_param_type_b(b: [u8], colon_pos: u64) -> bool {
+    let n = b.len()
+    let k = colon_pos
+    while k > 0 {
+        k -= 1
+        let ch = b[k]
+        if ch == ' ' || ch == '\t' || ch == '?' {
+            continue
+        }
+        if is_id_char(ch) {
+            while k > 0 && is_id_char(b[k - 1]) {
+                k -= 1
+            }
+            break
+        }
+        return false
+    }
+    let prev = k
+    while prev > 0 {
+        prev -= 1
+        let ch = b[prev]
+        if is_ws_b(ch) {
+            continue
+        }
+        if ch == '(' || ch == ',' {
+            let type_start = skip_ws_inline_b(b, colon_pos + 1)
+            let end_type = skip_type_expr_bounded_b(b, type_start, false, 256)
+            if end_type >= n || end_type - type_start >= 256 {
+                return false
+            }
+            let p = end_type
+            let depth: u64 = 1
+            let steps: u64 = 0
+            while p < n && depth > 0 && steps < 256 {
+                let pc = b[p]
+                if pc == '(' { depth += 1 }
+                else if pc == ')' { depth -= 1 }
+                p += 1
+                steps += 1
+            }
+            if depth > 0 { return false }
+            let after_p = skip_ws_inline_b(b, p)
+            if after_p + 1 < n && b[after_p] == '=' && b[after_p + 1] == '>' {
+                return true
+            }
+            if after_p < n && (b[after_p] == ':' || b[after_p] == '{') {
+                return true
+            }
+            return false
+        }
+        return false
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn push_newlines_b(mut out: std.bytes.Bytes, b: [u8], start: u64, end: u64) {
+    let k = start
+    while k < end {
+        if b[k] == '\n' {
+            out.push_byte('\n')
+        }
+        k += 1
+    }
+}
+
+// Fast [u8] import scanner (zero string allocations — returns byte offsets into `b`).
+@overflow(wrap)
+pub fn scan_import_spans_bytes(b: [u8]) -> Vec<ByteSpan> {
+    let spans: Vec<ByteSpan> = []
+    let n = b.len()
+    let kw_import: [u8] = "import"
+    let kw_export: [u8] = "export"
+    let kw_from: [u8] = "from"
+    let i: u64 = 0
+
+    while i < n {
+        let c = b[i]
+        if c == '"' || c == '\'' || c == '`' {
+            i = skip_quoted_b(b, i, c)
+            continue
+        }
+        if c == '/' && i + 1 < n && (b[i + 1] == '/' || b[i + 1] == '*') {
+            i = skip_ws_and_comments_b(b, i)
+            continue
+        }
+        if c == 'i' && match_word_b(b, i, kw_import) {
+            let p = skip_ws_and_comments_b(b, i + 6)
+            if p >= n { break }
+            let pc = b[p]
+            if pc == '(' {
+                let qpos = skip_ws_and_comments_b(b, p + 1)
+                if qpos < n && (b[qpos] == '"' || b[qpos] == '\'') {
+                    let end = skip_quoted_b(b, qpos, b[qpos])
+                    if end > qpos + 1 {
+                        spans.push(ByteSpan { start: qpos + 1, end: end - 1 })
+                    }
+                    i = end
+                    continue
+                }
+                i = p + 1
+                continue
+            }
+            if pc == '"' || pc == '\'' {
+                let end = skip_quoted_b(b, p, pc)
+                if end > p + 1 {
+                    spans.push(ByteSpan { start: p + 1, end: end - 1 })
+                }
+                i = end
+                continue
+            }
+            if pc == '.' {
+                i = p + 1
+                continue
+            }
+            let scan = p
+            while scan < n && b[scan] != ';' && b[scan] != '\n' {
+                if b[scan] == 'f' && match_word_b(b, scan, kw_from) {
+                    let qpos = skip_ws_and_comments_b(b, scan + 4)
+                    if qpos < n && (b[qpos] == '"' || b[qpos] == '\'') {
+                        let end = skip_quoted_b(b, qpos, b[qpos])
+                        if end > qpos + 1 {
+                            spans.push(ByteSpan { start: qpos + 1, end: end - 1 })
+                        }
+                        scan = end
+                        break
+                    }
+                }
+                scan += 1
+            }
+            i = scan
+            continue
+        }
+        if c == 'e' && match_word_b(b, i, kw_export) {
+            let p = skip_ws_and_comments_b(b, i + 6)
+            if p < n && (b[p] == '*' || b[p] == '{') {
+                let scan = p
+                while scan < n && b[scan] != ';' && b[scan] != '\n' {
+                    if b[scan] == 'f' && match_word_b(b, scan, kw_from) {
+                        let qpos = skip_ws_and_comments_b(b, scan + 4)
+                        if qpos < n && (b[qpos] == '"' || b[qpos] == '\'') {
+                            let end = skip_quoted_b(b, qpos, b[qpos])
+                            if end > qpos + 1 {
+                                spans.push(ByteSpan { start: qpos + 1, end: end - 1 })
+                            }
+                            scan = end
+                            break
+                        }
+                    }
+                    scan += 1
+                }
+                i = scan
+                continue
+            }
+            i += 6
+            continue
+        }
+        i += 1
+    }
+    spans
+}
+
+// Single-pass chunk-copying TypeScript type stripper + fused import-span collector!
+// Writes stripped JS bytes into `out` and returns import specifier byte spans inside `out`.
+@overflow(wrap)
+pub fn strip_ts_and_scan_into(b: [u8], mut out: std.bytes.Bytes) -> Vec<ByteSpan> {
+    let spans: Vec<ByteSpan> = []
+    let n = b.len()
+    let kw_export: [u8] = "export"
+    let kw_interface: [u8] = "interface"
+    let kw_type: [u8] = "type"
+    let kw_import: [u8] = "import"
+    let kw_from: [u8] = "from"
+    let kw_const: [u8] = "const"
+    let kw_let: [u8] = "let"
+    let kw_var: [u8] = "var"
+    let kw_function: [u8] = "function"
+    let kw_as: [u8] = "as"
+    let kw_satisfies: [u8] = "satisfies"
+
+    let i: u64 = 0
+    let run_start: u64 = 0
+    let paren_depth: u64 = 0
+    let in_var_decl = false
+    let in_fn_params = false
+    let fn_param_depth: u64 = 0
+    let just_closed_params = false
+
+    while i < n {
+        let c = b[i]
+
+        // Fast skip strings (verbatim in current run)
+        if c == '"' || c == '\'' || c == '`' {
+            i = skip_quoted_b(b, i, c)
+            just_closed_params = false
+            continue
+        }
+
+        // Fast skip comments (verbatim in current run)
+        if c == '/' && i + 1 < n {
+            let c1 = b[i + 1]
+            if c1 == '/' {
+                i += 2
+                while i < n && b[i] != '\n' { i += 1 }
+                continue
+            }
+            if c1 == '*' {
+                i += 2
+                while i + 1 < n && !(b[i] == '*' && b[i + 1] == '/') { i += 1 }
+                i = if i + 2 <= n { i + 2 } else { n }
+                continue
+            }
+        }
+
+        // `export ...` (interface, type, or re-export from)
+        if c == 'e' && match_word_b(b, i, kw_export) {
+            let after_exp = skip_ws_b(b, i + 6)
+            if after_exp < n && b[after_exp] == 'i' && match_word_b(b, after_exp, kw_interface) {
+                if i > run_start { out.push_bytes(b[run_start..i]) }
+                let brace = find_byte_from(b, '{', after_exp)
+                let end = if brace < n { skip_balanced_braces_b(b, brace) } else { n }
+                push_newlines_b(mut out, b, i, end)
+                i = end
+                run_start = end
+                just_closed_params = false
+                continue
+            }
+            if after_exp < n && b[after_exp] == 't' && match_word_b(b, after_exp, kw_type) {
+                let after_type = skip_ws_b(b, after_exp + 4)
+                if after_type < n && (is_id_start(b[after_type]) || b[after_type] == '{') {
+                    if i > run_start { out.push_bytes(b[run_start..i]) }
+                    let end = if b[after_type] == '{' {
+                        let cb = skip_balanced_braces_b(b, after_type)
+                        let el = cb
+                        while el < n && b[el] != '\n' && b[el] != ';' { el += 1 }
+                        if el < n && b[el] == ';' { el + 1 } else { el }
+                    } else {
+                        let j = after_type
+                        while j < n && is_id_char(b[j]) { j += 1 }
+                        let eq = skip_ws_b(b, j)
+                        if eq < n && b[eq] == '=' {
+                            skip_type_expr_b(b, eq + 1, false)
+                        } else {
+                            skip_type_expr_b(b, after_type, false)
+                        }
+                    }
+                    let final_end = if end < n && b[end] == ';' { end + 1 } else { end }
+                    push_newlines_b(mut out, b, i, final_end)
+                    i = final_end
+                    run_start = final_end
+                    just_closed_params = false
+                    continue
+                }
+            }
+            // Check `export * from "..."` or `export { ... } from "..."`
+            if after_exp < n && (b[after_exp] == '*' || b[after_exp] == '{') {
+                let scan = after_exp
+                while scan < n && b[scan] != ';' && b[scan] != '\n' {
+                    if b[scan] == 'f' && match_word_b(b, scan, kw_from) {
+                        let qpos = skip_ws_and_comments_b(b, scan + 4)
+                        if qpos < n && (b[qpos] == '"' || b[qpos] == '\'') {
+                            let end = skip_quoted_b(b, qpos, b[qpos])
+                            if end > qpos + 1 {
+                                let base_out = out.len() + (qpos + 1 - run_start)
+                                spans.push(ByteSpan { start: base_out, end: base_out + (end - 1 - (qpos + 1)) })
+                            }
+                            scan = end
+                            break
+                        }
+                    }
+                    scan += 1
+                }
+                i = scan
+                just_closed_params = false
+                continue
+            }
+            i += 6
+            just_closed_params = false
+            continue
+        }
+
+        // `interface ... { ... }`
+        if c == 'i' && match_word_b(b, i, kw_interface) {
+            if i > run_start { out.push_bytes(b[run_start..i]) }
+            let brace = find_byte_from(b, '{', i + 9)
+            let end = if brace < n { skip_balanced_braces_b(b, brace) } else { n }
+            push_newlines_b(mut out, b, i, end)
+            i = end
+            run_start = end
+            just_closed_params = false
+            continue
+        }
+
+        // `type Name = ...`
+        if c == 't' && match_word_b(b, i, kw_type) {
+            let after_type = skip_ws_b(b, i + 4)
+            if after_type < n && is_id_start(b[after_type]) {
+                let j = after_type
+                while j < n && is_id_char(b[j]) { j += 1 }
+                let eq = skip_ws_b(b, j)
+                if eq < n && b[eq] == '=' {
+                    if i > run_start { out.push_bytes(b[run_start..i]) }
+                    let end = skip_type_expr_b(b, eq + 1, false)
+                    let final_end = if end < n && b[end] == ';' { end + 1 } else { end }
+                    push_newlines_b(mut out, b, i, final_end)
+                    i = final_end
+                    run_start = final_end
+                    just_closed_params = false
+                    continue
+                }
+            }
+        }
+
+        // `import ...` (strip `import type`, otherwise record import span!)
+        if c == 'i' && match_word_b(b, i, kw_import) {
+            let p = skip_ws_and_comments_b(b, i + 6)
+            if p >= n { break }
+            if b[p] == 't' && match_word_b(b, p, kw_type) {
+                if i > run_start { out.push_bytes(b[run_start..i]) }
+                let end = p + 4
+                while end < n && b[end] != '\n' && b[end] != ';' { end += 1 }
+                if end < n && b[end] == ';' { end += 1 }
+                push_newlines_b(mut out, b, i, end)
+                i = end
+                run_start = end
+                just_closed_params = false
+                continue
+            }
+            let pc = b[p]
+            if pc == '(' {
+                let qpos = skip_ws_and_comments_b(b, p + 1)
+                if qpos < n && (b[qpos] == '"' || b[qpos] == '\'') {
+                    let end = skip_quoted_b(b, qpos, b[qpos])
+                    if end > qpos + 1 {
+                        let base_out = out.len() + (qpos + 1 - run_start)
+                        spans.push(ByteSpan { start: base_out, end: base_out + (end - 1 - (qpos + 1)) })
+                    }
+                    i = end
+                    just_closed_params = false
+                    continue
+                }
+                i = p + 1
+                just_closed_params = false
+                continue
+            }
+            if pc == '"' || pc == '\'' {
+                let end = skip_quoted_b(b, p, pc)
+                if end > p + 1 {
+                    let base_out = out.len() + (p + 1 - run_start)
+                    spans.push(ByteSpan { start: base_out, end: base_out + (end - 1 - (p + 1)) })
+                }
+                i = end
+                just_closed_params = false
+                continue
+            }
+            if pc == '.' {
+                i = p + 1
+                just_closed_params = false
+                continue
+            }
+            let scan = p
+            while scan < n && b[scan] != ';' && b[scan] != '\n' {
+                if b[scan] == 'f' && match_word_b(b, scan, kw_from) {
+                    let qpos = skip_ws_and_comments_b(b, scan + 4)
+                    if qpos < n && (b[qpos] == '"' || b[qpos] == '\'') {
+                        let end = skip_quoted_b(b, qpos, b[qpos])
+                        if end > qpos + 1 {
+                            let base_out = out.len() + (qpos + 1 - run_start)
+                            spans.push(ByteSpan { start: base_out, end: base_out + (end - 1 - (qpos + 1)) })
+                        }
+                        scan = end
+                        break
+                    }
+                }
+                scan += 1
+            }
+            i = scan
+            just_closed_params = false
+            continue
+        }
+
+        // Track `const` / `let` / `var`
+        if (c == 'c' && match_word_b(b, i, kw_const))
+            || (c == 'l' && match_word_b(b, i, kw_let))
+            || (c == 'v' && match_word_b(b, i, kw_var))
+        {
+            in_var_decl = true
+            just_closed_params = false
+            i += 1
+            continue
+        }
+
+        if c == 'f' && match_word_b(b, i, kw_function) {
+            in_fn_params = true
+            fn_param_depth = paren_depth
+            just_closed_params = false
+            // Check for generic type params on function declaration: `function name<T>(...)`
+            let p = skip_ws_b(b, i + 8)
+            while p < n && is_id_char(b[p]) { p += 1 }
+            let after_name = skip_ws_inline_b(b, p)
+            if after_name < n && b[after_name] == '<' {
+                let g_end = skip_balanced_angles_b(b, after_name)
+                let lp = skip_ws_inline_b(b, g_end)
+                if lp < n && b[lp] == '(' {
+                    if after_name > run_start { out.push_bytes(b[run_start..after_name]) }
+                    i = g_end
+                    run_start = g_end
+                    continue
+                }
+            }
+            i += 8
+            continue
+        }
+
+        // Strip `as Type` and `satisfies Type` type assertions (import/export clauses already skipped above)
+        if (c == 'a' && match_word_b(b, i, kw_as)) || (c == 's' && match_word_b(b, i, kw_satisfies)) {
+            let kw_len: u64 = if c == 'a' { 2 } else { 9 }
+            // Confirm preceded by expression token (ident, `)`, `]`, `"`, `'`, digit) and followed by type
+            let prev = i
+            while prev > 0 && (b[prev - 1] == ' ' || b[prev - 1] == '\t') { prev -= 1 }
+            if prev > 0 && (is_id_char(b[prev - 1]) || b[prev - 1] == ')' || b[prev - 1] == ']' || b[prev - 1] == '"' || b[prev - 1] == '\'') {
+                let after_kw = skip_ws_inline_b(b, i + kw_len)
+                if after_kw < n && (is_id_start(b[after_kw]) || b[after_kw] == '{' || b[after_kw] == '(' || b[after_kw] == '[') {
+                    if prev > run_start { out.push_bytes(b[run_start..prev]) }
+                    let end = skip_type_expr_b(b, after_kw, true)
+                    i = end
+                    run_start = end
+                    just_closed_params = false
+                    continue
+                }
+            }
+        }
+
+        // Strip generic call type arguments: `identity<string>("ok")` -> `identity("ok")`
+        if c == '<' && i > 0 && is_id_char(b[i - 1]) {
+            let g_end = skip_balanced_angles_b(b, i)
+            if g_end < n && b[g_end] == '(' {
+                if i > run_start { out.push_bytes(b[run_start..i]) }
+                i = g_end
+                run_start = g_end
+                continue
+            }
+        }
+
+        if c == '(' {
+            paren_depth += 1
+            just_closed_params = false
+            i += 1
+            continue
+        }
+
+        if c == ')' {
+            if paren_depth > 0 { paren_depth -= 1 }
+            if in_fn_params && paren_depth == fn_param_depth {
+                in_fn_params = false
+            }
+            just_closed_params = true
+            i += 1
+            continue
+        }
+
+        // Return type annotation: `): RetType {`
+        if c == ':' && just_closed_params {
+            just_closed_params = false
+            let type_start = skip_ws_inline_b(b, i + 1)
+            let end = skip_return_type_b(b, type_start)
+            // Not followed by a body or `=>`: this is a ternary/`case` colon (`c ? f(x) : y`), keep it.
+            if end == type_start || end >= n || (b[end] != '{' && b[end] != '=') {
+                i += 1
+                continue
+            }
+            if i > run_start { out.push_bytes(b[run_start..i]) }
+            out.push_byte(' ')
+            i = end
+            run_start = end
+            continue
+        }
+
+        // Variable type annotation: `const x: Type = ...`
+        if c == ':' && in_var_decl && paren_depth == 0 {
+            if i > run_start { out.push_bytes(b[run_start..i]) }
+            let end = skip_type_expr_b(b, skip_ws_inline_b(b, i + 1), false)
+            if end < n && b[end] == '=' {
+                out.push_byte(' ')
+            }
+            i = end
+            run_start = end
+            in_var_decl = false
+            continue
+        }
+
+        // Parameter type annotation: `(n: number, extra?: number, mode: Mode = "add")`
+        if c == ':' && paren_depth > 0 && (in_fn_params || looks_like_param_type_b(b, i)) {
+            let cut_at = if i > run_start && b[i - 1] == '?' { i - 1 } else { i }
+            if cut_at > run_start { out.push_bytes(b[run_start..cut_at]) }
+            let end = skip_type_expr_b(b, skip_ws_inline_b(b, i + 1), false)
+            if end < n && b[end] == '=' {
+                out.push_byte(' ')
+            }
+            i = end
+            run_start = end
+            continue
+        }
+
+        if c == '=' || c == ';' || c == '\n' {
+            in_var_decl = false
+        }
+        if !is_ws_b(c) {
+            just_closed_params = false
+        }
+        i += 1
+    }
+
+    if n > run_start {
+        out.push_bytes(b[run_start..n])
+    }
+    spans
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn hex_digit_lower(v: u8) -> u8 {
+    if v < 10 { '0' + v } else { 'a' + (v - 10) }
+}
+
+// Chunk-copying JS/JSON string escaper working directly on [u8].
+// Escapes quotes, backslashes, and ALL C0 control bytes (< 0x20) for strict JSON/JS parity.
+@overflow(wrap)
+pub fn escape_js_bytes_into(b: [u8], mut out: std.bytes.Bytes) {
+    let n = b.len()
+    let run_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let c = b[i]
+        if c == '\\' || c == '"' || c < 0x20 {
+            if i > run_start {
+                out.push_bytes(b[run_start..i])
+            }
+            if c == '\\' { out.push_str("\\\\") }
+            else if c == '"' { out.push_str("\\\"") }
+            else if c == '\n' { out.push_str("\\n") }
+            else if c == '\r' { out.push_str("\\r") }
+            else if c == '\t' { out.push_str("\\t") }
+            else {
+                out.push_str("\\u00")
+                out.push_byte(hex_digit_lower((c >> 4) & 0x0f))
+                out.push_byte(hex_digit_lower(c & 0x0f))
+            }
+            i += 1
+            run_start = i
+            continue
+        }
+        i += 1
+    }
+    if n > run_start {
+        out.push_bytes(b[run_start..n])
+    }
+}
+
+pub fn transform_css_bytes_into(url: [u8], css: [u8], mut out: std.bytes.Bytes) {
+    out.push_str("import { createHotContext as __vite__createHotContext, updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\";\nimport.meta.hot = __vite__createHotContext(\"")
+    escape_js_bytes_into(url, mut out)
+    out.push_str("\");\nconst __vite__id = \"")
+    escape_js_bytes_into(url, mut out)
+    out.push_str("\";\nconst __vite__css = \"")
+    escape_js_bytes_into(css, mut out)
+    out.push_str("\";\n__vite__updateStyle(__vite__id, __vite__css);\nimport.meta.hot.accept();\nexport default __vite__css;\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id));\n")
+}
+
+// Strict RFC 8259 JSON validator (zero-dependency, depth-capped) matching Vite's JSON.parse boundary.
+@overflow(wrap)
+priv fn json_skip_ws(b: [u8], pos: u64) -> u64 {
+    let n = b.len()
+    let i = pos
+    while i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+        i += 1
+    }
+    i
+}
+
+priv fn json_is_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+@overflow(wrap)
+priv fn json_parse_string(b: [u8], pos: u64) -> Option<u64> {
+    let n = b.len()
+    if pos >= n || b[pos] != '"' { return .None }
+    let i = pos + 1
+    while i < n {
+        let c = b[i]
+        if c < 0x20 { return .None }
+        if c == '"' { return .Some(i + 1) }
+        if c == '\\' {
+            if i + 1 >= n { return .None }
+            let esc = b[i + 1]
+            if esc == '"' || esc == '\\' || esc == '/' || esc == 'b' || esc == 'f' || esc == 'n' || esc == 'r' || esc == 't' {
+                i += 2
+                continue
+            }
+            if esc == 'u' {
+                if i + 5 >= n { return .None }
+                if !json_is_hex(b[i + 2]) || !json_is_hex(b[i + 3]) || !json_is_hex(b[i + 4]) || !json_is_hex(b[i + 5]) {
+                    return .None
+                }
+                i += 6
+                continue
+            }
+            return .None
+        }
+        i += 1
+    }
+    .None
+}
+
+@overflow(wrap)
+priv fn json_parse_value(b: [u8], pos: u64, depth: u64) -> Option<u64> {
+    if depth >= 128 { return .None }
+    let n = b.len()
+    let i = json_skip_ws(b, pos)
+    if i >= n { return .None }
+    let c = b[i]
+    if c == '"' {
+        return json_parse_string(b, i)
+    }
+    if c == '{' {
+        let p = json_skip_ws(b, i + 1)
+        if p < n && b[p] == '}' { return .Some(p + 1) }
+        while true {
+            let .Some(after_k) = json_parse_string(b, p) else { return .None }
+            let col = json_skip_ws(b, after_k)
+            if col >= n || b[col] != ':' { return .None }
+            let .Some(after_v) = json_parse_value(b, col + 1, depth + 1) else { return .None }
+            let sep = json_skip_ws(b, after_v)
+            if sep >= n { return .None }
+            if b[sep] == '}' { return .Some(sep + 1) }
+            if b[sep] != ',' { return .None }
+            p = json_skip_ws(b, sep + 1)
+        }
+        return .None
+    }
+    if c == '[' {
+        let p = json_skip_ws(b, i + 1)
+        if p < n && b[p] == ']' { return .Some(p + 1) }
+        while true {
+            let .Some(after_v) = json_parse_value(b, p, depth + 1) else { return .None }
+            let sep = json_skip_ws(b, after_v)
+            if sep >= n { return .None }
+            if b[sep] == ']' { return .Some(sep + 1) }
+            if b[sep] != ',' { return .None }
+            p = json_skip_ws(b, sep + 1)
+        }
+        return .None
+    }
+    if c == 't' && i + 4 <= n && b[i + 1] == 'r' && b[i + 2] == 'u' && b[i + 3] == 'e' {
+        return .Some(i + 4)
+    }
+    if c == 'f' && i + 5 <= n && b[i + 1] == 'a' && b[i + 2] == 'l' && b[i + 3] == 's' && b[i + 4] == 'e' {
+        return .Some(i + 5)
+    }
+    if c == 'n' && i + 4 <= n && b[i + 1] == 'u' && b[i + 2] == 'l' && b[i + 3] == 'l' {
+        return .Some(i + 4)
+    }
+    if c == '-' || (c >= '0' && c <= '9') {
+        let p = i
+        if b[p] == '-' { p += 1 }
+        if p >= n || b[p] < '0' || b[p] > '9' { return .None }
+        if b[p] == '0' {
+            p += 1
+        } else {
+            while p < n && b[p] >= '0' && b[p] <= '9' { p += 1 }
+        }
+        if p < n && b[p] == '.' {
+            p += 1
+            if p >= n || b[p] < '0' || b[p] > '9' { return .None }
+            while p < n && b[p] >= '0' && b[p] <= '9' { p += 1 }
+        }
+        if p < n && (b[p] == 'e' || b[p] == 'E') {
+            p += 1
+            if p < n && (b[p] == '+' || b[p] == '-') { p += 1 }
+            if p >= n || b[p] < '0' || b[p] > '9' { return .None }
+            while p < n && b[p] >= '0' && b[p] <= '9' { p += 1 }
+        }
+        return .Some(p)
+    }
+    .None
+}
+
+pub fn is_valid_json_bytes(json: [u8]) -> bool {
+    let start: u64 = if json.len() >= 3 && json[0] == 0xef && json[1] == 0xbb && json[2] == 0xbf { 3 } else { 0 }
+    let .Some(end) = json_parse_value(json, start, 0) else { return false }
+    json_skip_ws(json, end) == json.len()
+}
+
+pub fn try_transform_json_bytes_into(json: [u8], mut out: std.bytes.Bytes) -> bool {
+    if !is_valid_json_bytes(json) {
+        return false
+    }
+    let start: u64 = if json.len() >= 3 && json[0] == 0xef && json[1] == 0xbb && json[2] == 0xbf { 3 } else { 0 }
+    out.push_str("export default ")
+    out.push_bytes(json[start..json.len()])
+    out.push_str(";\n")
+    true
+}
+
+@overflow(wrap)
+pub fn transform_html_bytes_into(html: [u8], mut out: std.bytes.Bytes) {
+    let tag: [u8] = "<script type=\"module\" src=\"/@vite/client\"></script>\n"
+    let n = html.len()
+    // Find `<head`
+    let i: u64 = 0
+    while i + 5 <= n {
+        if html[i] == '<' && html[i + 1] == 'h' && html[i + 2] == 'e' && html[i + 3] == 'a' && html[i + 4] == 'd' {
+            let gt = find_byte_from(html, '>', i + 5)
+            if gt < n {
+                let split = gt + 1
+                out.push_bytes(html[0..split])
+                out.push_str("\n    ")
+                out.push_bytes(tag)
+                out.push_bytes(html[split..n])
+                return
+            }
+        }
+        i += 1
+    }
+    out.push_bytes(tag)
+    out.push_bytes(html)
+}
+
+// Minimal zero-dependency [u8] JSON string-field finder for package.json resolution
+// (avoids pulling std.json into the WASM bundle, cutting blood_vite.wasm size dramatically).
+@overflow(wrap)
+priv fn find_json_string_field(b: [u8], key: [u8], from: u64, limit: u64) -> Option<ByteSpan> {
+    let n = if limit < b.len() { limit } else { b.len() }
+    let kl = key.len()
+    let i = from
+    while i < n {
+        if b[i] == '"' {
+            let str_start = i + 1
+            let str_end = skip_quoted_b(b, i, '"')
+            let key_end = if str_end > 0 { str_end - 1 } else { str_start }
+            let matched = (key_end - str_start) == kl
+            if matched {
+                let eq = for j in 0..kl {
+                    if b[str_start + j] != key[j] {
+                        break false
+                    }
+                } else {
+                    true
+                }
+                if eq {
+                    let p = skip_ws_b(b, str_end)
+                    if p < n && b[p] == ':' {
+                        let v = skip_ws_b(b, p + 1)
+                        if v < n && b[v] == '"' {
+                            let vend = skip_quoted_b(b, v, '"')
+                            if vend > v + 1 {
+                                return .Some(ByteSpan { start: v + 1, end: vend - 1 })
+                            }
+                        }
+                    }
+                }
+            }
+            i = str_end
+            continue
+        }
+        i += 1
+    }
+    .None
+}
+
+@overflow(wrap)
+priv fn find_json_object_field(b: [u8], key: [u8], from: u64, limit: u64) -> Option<ByteSpan> {
+    let n = if limit < b.len() { limit } else { b.len() }
+    let kl = key.len()
+    let i = from
+    while i < n {
+        if b[i] == '"' {
+            let str_start = i + 1
+            let str_end = skip_quoted_b(b, i, '"')
+            let key_end = if str_end > 0 { str_end - 1 } else { str_start }
+            if (key_end - str_start) == kl {
+                let eq = for j in 0..kl {
+                    if b[str_start + j] != key[j] {
+                        break false
+                    }
+                } else {
+                    true
+                }
+                if eq {
+                    let p = skip_ws_b(b, str_end)
+                    if p < n && b[p] == ':' {
+                        let v = skip_ws_b(b, p + 1)
+                        if v < n && b[v] == '{' {
+                            let vend = skip_balanced_braces_b(b, v)
+                            return .Some(ByteSpan { start: v, end: vend })
+                        }
+                    }
+                }
+            }
+            i = str_end
+            continue
+        }
+        i += 1
+    }
+    .None
+}
+
+@overflow(wrap)
+priv fn copy_trimmed_dot_slash(b: [u8], sp: ByteSpan, mut out: std.bytes.Bytes) {
+    let s = if sp.end >= sp.start + 2 && b[sp.start] == '.' && b[sp.start + 1] == '/' {
+        sp.start + 2
+    } else {
+        sp.start
+    }
+    if s <= sp.end && sp.end <= b.len() && is_safe_pkg_relpath(b[s..sp.end]) {
+        out.push_bytes(b[s..sp.end])
+    }
+}
+
+@overflow(wrap)
+pub fn resolve_pkg_entry_bytes_into(pkg: [u8], subpath: [u8], mut out: std.bytes.Bytes) {
+    let n = pkg.len()
+    if subpath.len() > 0 {
+        if is_safe_pkg_relpath(subpath) {
+            out.push_bytes(subpath)
+        }
+        return
+    }
+    // 1. Try "exports" object
+    if find_json_object_field(pkg, "exports", 0, n) is .Some(exp) {
+        if find_json_object_field(pkg, ".", exp.start, exp.end) is .Some(dot_obj) {
+            if find_json_string_field(pkg, "browser", dot_obj.start, dot_obj.end) is .Some(v) {
+                copy_trimmed_dot_slash(pkg, v, mut out)
+                return
+            }
+            if find_json_string_field(pkg, "import", dot_obj.start, dot_obj.end) is .Some(v) {
+                copy_trimmed_dot_slash(pkg, v, mut out)
+                return
+            }
+            if find_json_string_field(pkg, "default", dot_obj.start, dot_obj.end) is .Some(v) {
+                copy_trimmed_dot_slash(pkg, v, mut out)
+                return
+            }
+        }
+        if find_json_string_field(pkg, ".", exp.start, exp.end) is .Some(v) {
+            copy_trimmed_dot_slash(pkg, v, mut out)
+            return
+        }
+        if find_json_string_field(pkg, "browser", exp.start, exp.end) is .Some(v) {
+            copy_trimmed_dot_slash(pkg, v, mut out)
+            return
+        }
+        if find_json_string_field(pkg, "import", exp.start, exp.end) is .Some(v) {
+            copy_trimmed_dot_slash(pkg, v, mut out)
+            return
+        }
+        if find_json_string_field(pkg, "default", exp.start, exp.end) is .Some(v) {
+            copy_trimmed_dot_slash(pkg, v, mut out)
+            return
+        }
+    }
+    // 2. Fallback to "module", then "main", then "index.js"
+    if find_json_string_field(pkg, "module", 0, n) is .Some(v) {
+        copy_trimmed_dot_slash(pkg, v, mut out)
+        return
+    }
+    if find_json_string_field(pkg, "main", 0, n) is .Some(v) {
+        copy_trimmed_dot_slash(pkg, v, mut out)
+        return
+    }
+    out.push_str("index.js")
+}

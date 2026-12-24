@@ -1,0 +1,85 @@
+name: Setup
+description: Node, the pinned Vite checkout and, to build, the Blood toolchain with wasm-ld and wasm-opt
+inputs:
+  node-version:
+    default: "22.23.4"
+  blood:
+    description: Install what building needs
+    default: "false"
+  checkout:
+    description: Get the pinned Vite, built, and its browser
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - if: inputs.blood == 'true'
+      id: toolchain
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.local/blood
+          ~/.local/binaryen
+        key: toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup/action.yml') }}
+
+    - if: inputs.blood == 'true' && steps.toolchain.outputs.cache-hit != 'true'
+      name: Download Blood and Binaryen, checked against their SHA-256
+      shell: bash
+      env:
+        BLOOD: "0.0.19"
+        BINARYEN: "123"
+      run: |
+        set -euo pipefail
+        case "$(uname -sm)" in
+          "Darwin arm64") blood=macos-arm64; binaryen=arm64-macos; sum=74428be348c1a09863e7b642a1fa948cabf8ec9561052233d8288e941951725b ;;
+          "Linux x86_64") blood=linux-x86_64; binaryen=x86_64-linux; sum=e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe ;;
+          *) echo "no toolchain for $(uname -sm)" >&2; exit 1 ;;
+        esac
+        check() { if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
+        tmp="$(mktemp -d)"
+        cd "$tmp"
+        archive="blood-$BLOOD-$blood.tar.gz"
+        base="https://github.com/anomalyco/blood/releases/download/v$BLOOD"
+        curl -fsSLO "$base/$archive"
+        curl -fsSLO "$base/SHA256SUMS.txt"
+        grep "  $archive\$" SHA256SUMS.txt | check
+        mkdir -p "$HOME/.local/blood" "$HOME/.local/binaryen"
+        tar -xzf "$archive" -C "$HOME/.local/blood"
+        test -s "$HOME/.local/blood/std-store/sysroot.k2"
+        curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN/binaryen-version_$BINARYEN-$binaryen.tar.gz" -o binaryen.tar.gz
+        echo "$sum  binaryen.tar.gz" | check
+        tar -xzf binaryen.tar.gz -C "$HOME/.local/binaryen" --strip-components 1
+
+    - if: inputs.blood == 'true'
+      name: Put the toolchain on the PATH
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "$RUNNER_OS" = Linux ]; then
+          sudo apt-get update -q
+          sudo apt-get install -qy lld
+        else
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install lld
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+        fi
+        echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+        echo "$HOME/.local/binaryen/bin" >> "$GITHUB_PATH"
+
+    - if: inputs.checkout == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          .conformance/vite-*
+          .conformance/transform-corpus
+        key: vite-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/upstream.json', 'test/conformance/setup.mjs', 'test/transform/corpus.json') }}
+
+    - if: inputs.checkout == 'true'
+      name: Get the pinned Vite and its browser
+      shell: bash
+      run: |
+        set -euo pipefail
+        vite="$(node test/conformance/setup.mjs | tail -n 1)"
+        node "$vite/node_modules/playwright-chromium/cli.js" install --with-deps chromium

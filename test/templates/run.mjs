@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Does a normal new project work? Scaffolds the create-vite TypeScript templates, installs
-// the packed blood-vite beside Vite, and uses each project in headless Chromium.
+// the packed blood-vite as `vite`, and uses each project in headless Chromium.
 //
 //   node test/templates/run.mjs                  compare blood-vite with baseline.json
 //   node test/templates/run.mjs --update         record newly passing checks
@@ -8,14 +8,15 @@
 //   node test/templates/run.mjs react-ts lit-ts  only these templates
 //
 // Every check runs against real Vite first and counts only when Vite passes it. Vite is
-// expected to pass all of them, so a control failure is a harness fault and exits 2. The
-// `vite build` check is compared with the baseline too but reported apart from the count.
+// expected to pass all of them, so a control failure is a harness fault and exits 2, and so
+// does a blood-vite project that has another Vite in it or was served without Blood.
 // Set BLOOD_VITE_TEMPLATES_DIR to share one cache of projects between checkouts.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILD, checkNames, killAll, runChecks, TEMPLATES } from "./checks.mjs";
-import { cacheDir, launchBrowser, packBloodVite, prepare, VITE_VERSION } from "./projects.mjs";
+import { checkNames, killAll, runChecks, TEMPLATES } from "./checks.mjs";
+import { bloodEvidence, pack } from "../package.mjs";
+import { cacheDir, launchBrowser, prepare, VITE_VERSION } from "./projects.mjs";
 
 const baselineFile = path.join(path.dirname(fileURLToPath(import.meta.url)), "baseline.json");
 const args = process.argv.slice(2);
@@ -59,20 +60,27 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process
 
 const seconds = (since) => `${((Date.now() - since) / 1000).toFixed(0)} s`;
 let started = Date.now();
-const [browser, tarballs] = await Promise.all([launchBrowser(), controlOnly ? null : packBloodVite()]);
-const projects = Object.fromEntries(await Promise.all(templates.map(async (t) => [t, await prepare(t, tarballs)])));
+const tarball = controlOnly ? null : pack();
+const browser = await launchBrowser();
+const projects = Object.fromEntries(await Promise.all(templates.map(async (t) => [t, await prepare(t, tarball)])));
 console.log(`projects ready in ${seconds(started)}`);
 
 const logs = path.join(cacheDir, "logs");
 fs.mkdirSync(logs, { recursive: true });
-const run = (template, target, bin) =>
-  runChecks({ template, project: projects[template][target], bin, browser, logFile: path.join(logs, `${template}-${target}.log`) });
+const suspect = [];
+const run = async (template, target) => {
+  const evidence = bloodEvidence(path.join(logs, `${template}-${target}.blood`));
+  const results = await runChecks({ template, target, project: projects[template][target], evidence: evidence.file, browser, logFile: path.join(logs, `${template}-${target}.log`) });
+  const usedBlood = [...evidence.read().values()].flat().includes("scan");
+  if (results["page renders"] === null && usedBlood !== (target === "blood")) suspect.push(`${template} on ${target} was served ${usedBlood ? "with" : "without"} Blood`);
+  return results;
+};
 started = Date.now();
 const results = Object.fromEntries(
   await Promise.all(
     templates.map(async (t) => {
-      const vite = await run(t, "vite", "vite");
-      return [t, { vite, blood: controlOnly ? vite : await run(t, "blood", "blood-vite") }];
+      const vite = await run(t, "vite");
+      return [t, { vite, blood: controlOnly ? vite : await run(t, "blood") }];
     }),
   ),
 );
@@ -81,27 +89,28 @@ await browser.close();
 const passed = new Set();
 const broken = [];
 let total = 0;
-let builds = 0;
 for (const [template, { vite, blood }] of Object.entries(results)) {
   const why = {}; // reason: the checks it failed
   let ok = 0;
   for (const name of checkNames(template)) {
-    if (name !== BUILD) total++;
+    total++;
     if (vite[name] !== null) broken.push(`${template} > ${name}: ${vite[name]}`);
     else if (blood[name] === null) {
-      if (name === BUILD) builds++;
-      else ok++;
+      ok++;
       passed.add(`${template} > ${name}`);
     } else (why[blood[name]] ??= []).push(name);
   }
-  console.log(`${String(ok).padStart(3)}/${String(checkNames(template).length - 1).padEnd(4)} ${template}`);
+  console.log(`${String(ok).padStart(3)}/${String(checkNames(template).length).padEnd(4)} ${template}`);
   for (const [reason, failed] of Object.entries(why)) console.log(`         ${failed.join(", ")}:\n           ${reason.slice(0, 240)}`);
 }
-console.log(`\n${passed.size - builds} of ${total} checks pass on ${controlOnly ? `Vite ${VITE_VERSION}` : "blood-vite"} (ran in ${seconds(started)}). Server logs: ${logs}`);
-console.log(`vite build ${controlOnly ? "works" : "still works with blood-vite installed"} in ${builds} of ${templates.length} projects.`);
+console.log(`\n${passed.size} of ${total} checks pass on ${controlOnly ? `Vite ${VITE_VERSION}` : "blood-vite"} (ran in ${seconds(started)}). Server logs: ${logs}`);
 
 if (broken.length) {
   console.log(`\nReal Vite failed ${broken.length} checks, so this run proves nothing about them:\n  ${broken.join("\n  ")}`);
+  process.exit(2);
+}
+if (suspect.length) {
+  console.log(`\nThis run proves nothing:\n  ${suspect.join("\n  ")}`);
   process.exit(2);
 }
 if (controlOnly) process.exit(0);

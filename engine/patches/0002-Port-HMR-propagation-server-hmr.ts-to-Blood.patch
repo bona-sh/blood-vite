@@ -1,0 +1,429 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: blood-vite <blood-vite@localhost>
+Date: Thu, 24 Dec 2026 02:24:29 -0300
+Subject: [PATCH] Port HMR propagation (server/hmr.ts) to Blood
+
+propagateUpdate and isNodeWithinCircularImports are in engine/blood/src/hmr.blood, the lexer of
+import.meta.hot.accept() is in imports.blood.
+
+diff --git a/packages/vite/src/node/server/hmr.ts b/packages/vite/src/node/server/hmr.ts
+index f406e46..83f317f 100644
+--- a/packages/vite/src/node/server/hmr.ts
++++ b/packages/vite/src/node/server/hmr.ts
+@@ -11,6 +11,7 @@ import type {
+   InvokeSendData,
+ } from '../../shared/invokeMethods'
+ import { withTrailingSlash } from '../../shared/utils'
++import { EdgeFlag, NodeFlag, propagate } from '../blood'
+ import { CLIENT_DIR } from '../constants'
+ import {
+   ignoreDeprecationWarnings,
+@@ -41,8 +42,6 @@ import { restartServerWithUrls } from '.'
+ export const debugHmr: ((...args: any[]) => any) | undefined =
+   createDebugger('vite:hmr')
+ 
+-const whitespaceRE = /\s/
+-
+ const normalizedClientDir = normalizePath(CLIENT_DIR)
+ 
+ export interface WsOptions {
+@@ -691,13 +690,12 @@ export function updateModules(
+   const { hot } = environment
+   const updates: Update[] = []
+   const invalidatedModules = new Set<EnvironmentModuleNode>()
+-  const traversedModules = new Set<EnvironmentModuleNode>()
+   // Modules could be empty if a root module is invalidated via import.meta.hot.invalidate()
+   let needFullReload: HasDeadEnd = modules.length === 0
+ 
+-  for (const mod of modules) {
+-    const boundaries: PropagationBoundary[] = []
+-    const hasDeadEnd = propagateUpdate(mod, traversedModules, boundaries)
++  const propagated = propagateUpdates(modules)
++  for (const [index, mod] of modules.entries()) {
++    const { hasDeadEnd, boundaries } = propagated[index]
+ 
+     environment.moduleGraph.invalidateModule(
+       mod,
+@@ -806,171 +804,87 @@ function areAllImportsAccepted(
+   return true
+ }
+ 
+-function propagateUpdate(
+-  node: EnvironmentModuleNode,
+-  traversedModules: Set<EnvironmentModuleNode>,
+-  boundaries: PropagationBoundary[],
+-  currentChain: EnvironmentModuleNode[] = [node],
+-): HasDeadEnd {
+-  if (traversedModules.has(node)) {
+-    return false
+-  }
+-  traversedModules.add(node)
+-
+-  // #7561
+-  // if the imports of `node` have not been analyzed, then `node` has not
+-  // been loaded in the browser and we should stop propagation.
+-  if (node.id && node.isSelfAccepting === undefined) {
+-    debugHmr?.(
+-      `[propagate update] stop propagation because not analyzed: ${colors.dim(
+-        node.id,
+-      )}`,
+-    )
+-    return false
+-  }
+-
+-  if (node.isSelfAccepting) {
+-    // isSelfAccepting is only true for js and css
+-    const boundary = node as EnvironmentModuleNode & { type: 'js' | 'css' }
+-    boundaries.push({
+-      boundary,
+-      acceptedVia: boundary,
+-      isWithinCircularImport: isNodeWithinCircularImports(node, currentChain),
+-    })
+-    return false
+-  }
+-
+-  // A partially accepted module with no importers is considered self accepting,
+-  // because the deal is "there are parts of myself I can't self accept if they
+-  // are used outside of me".
+-  // Also, the imported module (this one) must be updated before the importers,
+-  // so that they do get the fresh imported module when/if they are reloaded.
+-  if (node.acceptedHmrExports) {
+-    // acceptedHmrExports is only true for js and css
+-    const boundary = node as EnvironmentModuleNode & { type: 'js' | 'css' }
+-    boundaries.push({
+-      boundary,
+-      acceptedVia: boundary,
+-      isWithinCircularImport: isNodeWithinCircularImports(node, currentChain),
+-    })
+-  } else {
+-    if (!node.importers.size) {
+-      return true
++/**
++ * Finds the modules that accept an update of `roots`. Blood does the walk. Plugins own and
++ * change the module nodes, so it gets a snapshot of everything that imports `roots`.
++ */
++export function propagateUpdates(
++  roots: EnvironmentModuleNode[],
++  debug: ((message: string) => void) | undefined = debugHmr,
++): { hasDeadEnd: boolean; boundaries: PropagationBoundary[] }[] {
++  const nodes: EnvironmentModuleNode[] = []
++  const indices = new Map<EnvironmentModuleNode, number>()
++  const indexOf = (node: EnvironmentModuleNode) => {
++    let index = indices.get(node)
++    if (index === undefined) {
++      index = nodes.push(node) - 1
++      indices.set(node, index)
+     }
++    return index
+   }
+ 
+-  for (const importer of node.importers) {
+-    const subChain = [...currentChain, importer]
+-
+-    if (importer.acceptedHmrDeps.has(node)) {
+-      // acceptedHmrDeps has value only for js and css
+-      const boundary = importer as EnvironmentModuleNode & {
+-        type: 'js' | 'css'
+-      }
+-      boundaries.push({
+-        boundary,
+-        acceptedVia: node,
+-        isWithinCircularImport: isNodeWithinCircularImports(importer, subChain),
+-      })
+-      continue
+-    }
+-
+-    if (node.id && node.acceptedHmrExports && importer.importedBindings) {
+-      const importedBindingsFromNode = importer.importedBindings.get(node.id)
+-      if (
+-        importedBindingsFromNode &&
+-        areAllImportsAccepted(importedBindingsFromNode, node.acceptedHmrExports)
+-      ) {
+-        continue
++  const rootIndices = roots.map(indexOf)
++  const flags: number[] = []
++  const offsets: number[] = [0]
++  const edges: number[] = []
++  // `nodes` grows while it is walked
++  for (const node of nodes) {
++    flags.push(
++      // #7561
++      // if the imports of `node` have not been analyzed, then `node` has not
++      // been loaded in the browser and we should stop propagation.
++      (node.id && node.isSelfAccepting === undefined
++        ? NodeFlag.notAnalyzed
++        : 0) |
++        (node.isSelfAccepting ? NodeFlag.selfAccepting : 0) |
++        // A partially accepted module with no importers is considered self accepting,
++        // because the deal is "there are parts of myself I can't self accept if they
++        // are used outside of me".
++        (node.acceptedHmrExports ? NodeFlag.acceptsExports : 0),
++    )
++    for (const importer of node.importers) {
++      let edge = indexOf(importer) << 2
++      if (importer.acceptedHmrDeps.has(node)) {
++        edge |= EdgeFlag.accepts
++      } else if (node.id && node.acceptedHmrExports) {
++        const bindings = importer.importedBindings?.get(node.id)
++        if (
++          bindings &&
++          areAllImportsAccepted(bindings, node.acceptedHmrExports)
++        ) {
++          edge |= EdgeFlag.bindingsAccepted
++        }
+       }
++      edges.push(edge)
+     }
+-
+-    if (
+-      !currentChain.includes(importer) &&
+-      propagateUpdate(importer, traversedModules, boundaries, subChain)
+-    ) {
+-      return true
+-    }
++    offsets.push(edges.length)
+   }
+-  return false
+-}
+-
+-/**
+- * Check importers recursively if it's an import loop. An accepted module within
+- * an import loop cannot recover its execution order and should be reloaded.
+- *
+- * @param node The node that accepts HMR and is a boundary
+- * @param nodeChain The chain of nodes/imports that lead to the node.
+- *   (The last node in the chain imports the `node` parameter)
+- * @param currentChain The current chain tracked from the `node` parameter
+- * @param traversedModules The set of modules that have traversed
+- */
+-function isNodeWithinCircularImports(
+-  node: EnvironmentModuleNode,
+-  nodeChain: EnvironmentModuleNode[],
+-  currentChain: EnvironmentModuleNode[] = [node],
+-  traversedModules = new Set<EnvironmentModuleNode>(),
+-): boolean {
+-  // To help visualize how each parameter works, imagine this import graph:
+-  //
+-  // A -> B -> C -> ACCEPTED -> D -> E -> NODE
+-  //      ^--------------------------|
+-  //
+-  // ACCEPTED: the node that accepts HMR. the `node` parameter.
+-  // NODE    : the initial node that triggered this HMR.
+-  //
+-  // This function will return true in the above graph, which:
+-  // `node`         : ACCEPTED
+-  // `nodeChain`    : [NODE, E, D, ACCEPTED]
+-  // `currentChain` : [ACCEPTED, C, B]
+-  //
+-  // It works by checking if any `node` importers are within `nodeChain`, which
+-  // means there's an import loop with a HMR-accepted module in it.
+-
+-  if (traversedModules.has(node)) {
+-    return false
+-  }
+-  traversedModules.add(node)
+-
+-  for (const importer of node.importers) {
+-    // Node may import itself which is safe
+-    if (importer === node) continue
+ 
+-    // Check circular imports
+-    const importerIndex = nodeChain.indexOf(importer)
+-    if (importerIndex > -1) {
++  const result = propagate(rootIndices, flags, offsets, edges, !!debug)
++  for (const [index, ...loop] of result.trace) {
++    if (!loop.length) {
++      debug!(
++        `[propagate update] stop propagation because not analyzed: ${colors.dim(
++          nodes[index].id!,
++        )}`,
++      )
++    } else {
+       // Log extra debug information so users can fix and remove the circular imports
+-      if (debugHmr) {
+-        // Following explanation above:
+-        // `importer`                    : E
+-        // `currentChain` reversed       : [B, C, ACCEPTED]
+-        // `nodeChain` sliced & reversed : [D, E]
+-        // Combined                      : [E, B, C, ACCEPTED, D, E]
+-        const importChain = [
+-          importer,
+-          ...currentChain.toReversed(),
+-          ...nodeChain.slice(importerIndex, -1).reverse(),
+-        ]
+-        debugHmr(
+-          colors.yellow(`circular imports detected: `) +
+-            importChain.map((m) => colors.dim(m.url)).join(' -> '),
+-        )
+-      }
+-      return true
+-    }
+-
+-    // Continue recursively
+-    if (!currentChain.includes(importer)) {
+-      const result = isNodeWithinCircularImports(
+-        importer,
+-        nodeChain,
+-        [...currentChain, importer],
+-        traversedModules,
++      debug!(
++        colors.yellow(`circular imports detected: `) +
++          [index, ...loop].map((i) => colors.dim(nodes[i].url)).join(' -> '),
+       )
+-      if (result) return result
+     }
+   }
+-  return false
++  return result.roots.map(({ deadEnd, boundaries }) => ({
++    hasDeadEnd: deadEnd,
++    boundaries: boundaries.map(({ node, via, circular }) => ({
++      // only js and css modules accept updates
++      boundary: nodes[node] as PropagationBoundary['boundary'],
++      acceptedVia: nodes[via],
++      isWithinCircularImport: circular,
++    })),
++  }))
+ }
+ 
+ export function handlePrunedModules(
+@@ -992,139 +906,7 @@ export function handlePrunedModules(
+   })
+ }
+ 
+-const enum LexerState {
+-  inCall,
+-  inSingleQuoteString,
+-  inDoubleQuoteString,
+-  inTemplateString,
+-  inArray,
+-}
+-
+-/**
+- * Lex import.meta.hot.accept() for accepted deps.
+- * Since hot.accept() can only accept string literals or array of string
+- * literals, we don't really need a heavy @babel/parse call on the entire source.
+- *
+- * @returns selfAccepts
+- */
+-export function lexAcceptedHmrDeps(
+-  code: string,
+-  start: number,
+-  urls: Set<{ url: string; start: number; end: number }>,
+-): boolean {
+-  let state: LexerState = LexerState.inCall
+-  // the state can only be 2 levels deep so no need for a stack
+-  let prevState: LexerState = LexerState.inCall
+-  let currentDep: string = ''
+-
+-  function addDep(index: number) {
+-    urls.add({
+-      url: currentDep,
+-      start: index - currentDep.length - 1,
+-      end: index + 1,
+-    })
+-    currentDep = ''
+-  }
+-
+-  for (let i = start; i < code.length; i++) {
+-    const char = code.charAt(i)
+-    switch (state) {
+-      case LexerState.inCall:
+-      case LexerState.inArray:
+-        if (char === `'`) {
+-          prevState = state
+-          state = LexerState.inSingleQuoteString
+-        } else if (char === `"`) {
+-          prevState = state
+-          state = LexerState.inDoubleQuoteString
+-        } else if (char === '`') {
+-          prevState = state
+-          state = LexerState.inTemplateString
+-        } else if (whitespaceRE.test(char)) {
+-          continue
+-        } else {
+-          if (state === LexerState.inCall) {
+-            if (char === `[`) {
+-              state = LexerState.inArray
+-            } else {
+-              // reaching here means the first arg is neither a string literal
+-              // nor an Array literal (direct callback) or there is no arg
+-              // in both case this indicates a self-accepting module
+-              return true // done
+-            }
+-          } else {
+-            if (char === `]`) {
+-              return false // done
+-            } else if (char === ',') {
+-              continue
+-            } else {
+-              error(i)
+-            }
+-          }
+-        }
+-        break
+-      case LexerState.inSingleQuoteString:
+-        if (char === `'`) {
+-          addDep(i)
+-          if (prevState === LexerState.inCall) {
+-            // accept('foo', ...)
+-            return false
+-          } else {
+-            state = prevState
+-          }
+-        } else {
+-          currentDep += char
+-        }
+-        break
+-      case LexerState.inDoubleQuoteString:
+-        if (char === `"`) {
+-          addDep(i)
+-          if (prevState === LexerState.inCall) {
+-            // accept('foo', ...)
+-            return false
+-          } else {
+-            state = prevState
+-          }
+-        } else {
+-          currentDep += char
+-        }
+-        break
+-      case LexerState.inTemplateString:
+-        if (char === '`') {
+-          addDep(i)
+-          if (prevState === LexerState.inCall) {
+-            // accept('foo', ...)
+-            return false
+-          } else {
+-            state = prevState
+-          }
+-        } else if (char === '$' && code.charAt(i + 1) === '{') {
+-          error(i)
+-        } else {
+-          currentDep += char
+-        }
+-        break
+-      default:
+-        throw new Error('unknown import.meta.hot lexer state')
+-    }
+-  }
+-  return false
+-}
+-
+-export function lexAcceptedHmrExports(
+-  code: string,
+-  start: number,
+-  exportNames: Set<string>,
+-): boolean {
+-  const urls = new Set<{ url: string; start: number; end: number }>()
+-  lexAcceptedHmrDeps(code, start, urls)
+-  for (const { url } of urls) {
+-    exportNames.add(url)
+-  }
+-  return urls.size > 0
+-}
+-
+-function error(pos: number) {
++export function throwInvalidAccept(pos: number): never {
+   const err = new Error(
+     `import.meta.hot.accept() can only accept string literals or an ` +
+       `Array of string literals.`,

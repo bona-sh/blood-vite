@@ -8,7 +8,10 @@
 //   node test/transform/run.mjs jsx/ corpus/zod      only cases whose id contains one of these
 //   node test/transform/run.mjs --show jsx/fragment  print both served modules
 //   node test/transform/run.mjs --failures           one line per failing case
-//   BLOOD_VITE_ENTRY=/copy/src/index.mjs node ...    test another build of blood-vite
+//   BLOOD_VITE_DIR=/some/node_modules/vite node ...  test another copy of blood-vite
+//
+// blood-vite is tested the way a project gets it: packed and installed as `vite`. A run counts
+// only when that package answered and used Blood.
 //
 // Two modules are the same when both parse as ES modules, export equal values and have equal
 // effects when run, together with everything they import. Cases marked `ast` cannot be run (or
@@ -40,9 +43,11 @@ if (!vm.SourceTextModule) {
 // The parent above holds the other end; when it is killed, stop too.
 process.once("disconnect", () => process.exit(130));
 process.channel?.unref();
+const { assertOurs, bloodEvidence, installAsVite } = await import("../package.mjs");
+const { checkoutDir, VITE_TAG } = await import("../conformance/setup.mjs");
 const { diffTrees, evaluate, isJs, normalizeCss, toTree } = await import("./compare.mjs");
 
-const VITE_VERSION = "8.4.5";
+const VITE_VERSION = VITE_TAG.slice(1);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
 const baselineFile = path.join(here, "baseline.json");
@@ -58,20 +63,21 @@ const inScope = (id) => !filters.length || filters.some((f) => id.includes(f));
 const PARALLEL = 12;
 const TIMEOUT = 5000;
 
-const viteDir = [path.join(repoRoot, "test/fixtures/basic/node_modules/vite"), path.join(process.env.BLOOD_VITE_CONFORMANCE_DIR || path.join(repoRoot, `.conformance/vite-${VITE_VERSION}`), "packages/vite")].find((d) => {
-  try { return JSON.parse(fs.readFileSync(path.join(d, "package.json"), "utf8")).version === VITE_VERSION && fs.existsSync(path.join(d, "dist/node/index.js")); } catch { return false; }
-});
-if (!viteDir) {
-  console.error(`Vite ${VITE_VERSION} not found. Run: npm --prefix test/fixtures/basic ci   (or node test/conformance/setup.mjs)`);
+const viteDir = path.join(checkoutDir, "packages/vite");
+if (!fs.existsSync(path.join(viteDir, "dist/node/index.js"))) {
+  console.error(`Vite ${VITE_VERSION} not found in ${checkoutDir}. Run: node test/conformance/setup.mjs`);
   process.exit(2);
 }
 const requireFromVite = createRequire(path.join(fs.realpathSync(viteDir), "package.json"));
 const { parseSync } = await import(pathToFileURL(requireFromVite.resolve("rolldown/utils")).href);
 const lightningcss = requireFromVite("lightningcss");
 
+const needsBlood = !flags.has("--control");
+const bloodDir = needsBlood ? path.resolve(process.env.BLOOD_VITE_DIR || installAsVite()) : "";
+if (needsBlood) assertOurs(bloodDir);
 const ENTRIES = {
   vite: path.join(viteDir, "dist/node/index.js"),
-  blood: path.resolve(process.env.BLOOD_VITE_ENTRY || path.join(repoRoot, "packages/blood-vite/src/index.mjs")),
+  blood: path.join(bloodDir, "dist/node/index.js"),
 };
 
 // ---------------------------------------------------------------- cases
@@ -183,6 +189,7 @@ function corpusStubs(cases) {
 // ---------------------------------------------------------------- servers
 
 const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "bv-transform-")));
+const evidence = { vite: bloodEvidence(path.join(tmpRoot, "vite.blood")), blood: bloodEvidence(path.join(tmpRoot, "blood.blood")) };
 const children = new Set();
 const cleanUp = () => {
   for (const c of children) c.kill("SIGKILL");
@@ -213,7 +220,7 @@ class Target {
     const child = fork(path.join(here, "serve.mjs"), {
       stdio: ["ignore", "ignore", "pipe", "ipc"],
       execArgv: ["--no-warnings"],
-      env: { ...process.env, NODE_ENV: undefined, TRANSFORM_SERVE: JSON.stringify({ target: this.name, entry: ENTRIES[this.name], roots: this.roots }) },
+      env: { ...process.env, NODE_ENV: undefined, BLOOD_EVIDENCE: evidence[this.name]?.file, TRANSFORM_SERVE: JSON.stringify({ target: this.name, entry: ENTRIES[this.name], roots: this.roots }) },
     });
     children.add(child);
     this.child = child;
@@ -462,6 +469,11 @@ if (flags.has("--control")) {
 }
 
 const { results, lost: restarts } = await compare(cases, "blood", { vite });
+const [inVite, inBlood] = [evidence.vite, evidence.blood].map((e) => [...e.read().values()].flat());
+if (inVite.length || !inBlood.includes("scan")) {
+  console.error(inVite.length ? "Blood ran in real Vite, which has none" : "blood-vite answered without using Blood");
+  process.exit(2);
+}
 const passed = new Set(cases.map((c) => c.id).filter((id) => results.get(id).pass));
 const baseline = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, "utf8")) : [];
 const lost = baseline.filter((id) => inScope(id) && !passed.has(id));

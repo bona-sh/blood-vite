@@ -1,59 +1,127 @@
 {
   "name": "blood-vite",
-  "version": "0.1.2",
-  "description": "Experimental Vite dev server reimplementation in Blood (native + WASM). Not yet a drop-in replacement for real-world apps.",
+  "version": "8.4.501",
+  "description": "Unofficial fork of Vite 8.4.5 with parts of its JavaScript moved to Blood. Experimental.",
   "keywords": [
     "vite",
     "blood",
     "dev-server",
     "hmr",
-    "wasm",
-    "webcontainer",
-    "cloudflare-workers",
-    "unkernel",
-    "typescript",
-    "jsx"
+    "build-tool",
+    "wasm"
   ],
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/julionav/blood-vite.git"
-  },
   "homepage": "https://github.com/julionav/blood-vite#readme",
   "bugs": {
     "url": "https://github.com/julionav/blood-vite/issues"
   },
-  "type": "module",
-  "main": "./src/index.mjs",
-  "types": "./types/index.d.ts",
-  "bin": {
-    "blood-vite": "bin/blood-vite.mjs"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/julionav/blood-vite.git",
+    "directory": "packages/blood-vite"
   },
-  "exports": {
-    ".": {
-      "types": "./types/index.d.ts",
-      "import": "./src/index.mjs"
-    },
-    "./worker": {
-      "types": "./types/worker.d.ts",
-      "import": "./src/worker.mjs"
-    },
-    "./wasm": "./dist/blood_vite.wasm"
+  "bin": {
+    "vite": "bin/vite.js",
+    "blood-vite": "bin/vite.js"
   },
   "files": [
     "bin",
-    "src",
+    "dist",
+    "misc/**/*.js",
+    "client.d.ts",
     "types",
-    "dist/blood_vite.wasm",
-    "README.md",
-    "LICENSE"
+    "blood",
+    "LICENSE-vite.md",
+    "NOTICE.md"
   ],
-  "engines": {
-    "node": ">=18.0.0"
+  "type": "module",
+  "imports": {
+    "#module-sync-enabled": {
+      "module-sync": "./misc/true.js",
+      "default": "./misc/false.js"
+    },
+    "#types/*": "./types/*.d.ts",
+    "#dep-types/*": "./src/types/*.d.ts"
   },
-  "dependencies": {},
+  "exports": {
+    ".": "./dist/node/index.js",
+    "./client": {
+      "types": "./client.d.ts"
+    },
+    "./module-runner": "./dist/node/module-runner.js",
+    "./internal": "./dist/node/internal.js",
+    "./dist/client/*": "./dist/client/*",
+    "./types/*": {
+      "types": "./types/*"
+    },
+    "./types/internal/*": null,
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "lightningcss": "^1.33.0",
+    "picomatch": "^4.0.7",
+    "postcss": "^8.5.35",
+    "rolldown": "~1.5.1",
+    "tinyglobby": "^0.2.17"
+  },
+  "peerDependencies": {
+    "@types/node": "^20.19.0 || >=22.12.0",
+    "@vitejs/devtools": "^0.7.1 || ^0.8.0 || ^0.9.0",
+    "esbuild": "^0.27.0 || ^0.28.0",
+    "jiti": ">=1.21.0",
+    "less": "^4.0.0",
+    "sass": "^1.70.0",
+    "sass-embedded": "^1.70.0",
+    "stylus": ">=0.54.8",
+    "sugarss": "^5.0.0",
+    "terser": "^5.16.0",
+    "tsx": "^4.8.1",
+    "yaml": "^2.4.2"
+  },
+  "peerDependenciesMeta": {
+    "@types/node": {
+      "optional": true
+    },
+    "@vitejs/devtools": {
+      "optional": true
+    },
+    "esbuild": {
+      "optional": true
+    },
+    "jiti": {
+      "optional": true
+    },
+    "sass": {
+      "optional": true
+    },
+    "sass-embedded": {
+      "optional": true
+    },
+    "stylus": {
+      "optional": true
+    },
+    "less": {
+      "optional": true
+    },
+    "sugarss": {
+      "optional": true
+    },
+    "terser": {
+      "optional": true
+    },
+    "tsx": {
+      "optional": true
+    },
+    "yaml": {
+      "optional": true
+    }
+  },
   "optionalDependencies": {
-    "blood-vite-darwin-arm64": "0.1.2"
+    "fsevents": "~2.3.3",
+    "napi-windows-process-start-time": "^0.1.0"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
   },
   "publishConfig": {
     "access": "public"

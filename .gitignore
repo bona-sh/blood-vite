@@ -1,10 +1,12 @@
 .blood/
 node_modules/
-packages/blood-vite/dist/*
-!packages/blood-vite/dist/blood_vite.wasm
-packages/blood-vite/*.tgz
-packages/darwin-arm64/bin/*
-!packages/darwin-arm64/bin/blood-vite
-packages/darwin-arm64/*.tgz
 bench/
 .conformance/
+.engine/
+# Built by scripts/build.mjs. A release commit adds them, see README.md.
+packages/blood-vite/*
+!packages/blood-vite/package.json
+!packages/blood-vite/README.md
+!packages/blood-vite/LICENSE
+!packages/blood-vite/NOTICE.md
+packages/*/*.tgz

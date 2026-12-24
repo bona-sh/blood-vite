@@ -1,5 +1,6 @@
 name: Release
 
+# The tagged commit must hold the built package, see scripts/release.mjs.
 on:
   push:
     tags:
@@ -7,303 +8,116 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Dry-run npm broker dispatch and skip GitHub Release publication"
+        description: "Dry-run the npm broker and make no GitHub release"
         required: false
         default: true
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 env:
-  BLOOD_VERSION: "0.0.19"
-  HOMEBREW_NO_AUTO_UPDATE: "1"
-  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  CONFORMANCE_TIMEOUT: "15000"
 
 jobs:
-  verify-and-pack:
-    name: Verify, Test, Pack & GitHub Release (macOS arm64)
-    runs-on: macos-15
-    timeout-minutes: 25
-    permissions:
-      contents: write
-    outputs:
-      release_ref: ${{ steps.meta.outputs.release_ref }}
-      is_tag: ${{ steps.meta.outputs.is_tag }}
-      dry_run: ${{ steps.meta.outputs.dry_run }}
+  verify:
+    name: Check, test and pack (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - uses: ./.github/actions/setup
         with:
-          node-version: "22"
-
-      - name: Resolve release metadata
-        id: meta
-        shell: bash
+          blood: "true"
+      - name: The tag is the version of the package
+        if: github.ref_type == 'tag'
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          COMMIT_SHA: ${{ github.sha }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          TAG: ${{ github.ref_name }}
+        run: test "$TAG" = "v$(node -p 'require("./packages/blood-vite/package.json").version')"
+      - name: Blood check, lint and tests
         run: |
-          set -euo pipefail
-          if [ "$REF_TYPE" = "tag" ]; then
-            is_tag="true"
-            release_ref="$REF_NAME"
-          else
-            is_tag="false"
-            release_ref="$COMMIT_SHA"
-          fi
-
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_DRY_RUN" = "true" ]; then
-            dry_run="true"
-          else
-            dry_run="false"
-          fi
-
-          pkg_ver="$(node -p 'JSON.parse(require("fs").readFileSync("packages/blood-vite/package.json","utf8")).version')"
-          bin_ver="$(node -p 'JSON.parse(require("fs").readFileSync("packages/darwin-arm64/package.json","utf8")).version')"
-          if [ "$pkg_ver" != "$bin_ver" ]; then
-            echo "Version mismatch: packages/blood-vite=$pkg_ver vs packages/darwin-arm64=$bin_ver" >&2
-            exit 1
-          fi
-
-          echo "release_ref=$release_ref" >> "$GITHUB_OUTPUT"
-          echo "is_tag=$is_tag" >> "$GITHUB_OUTPUT"
-          echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
-          echo "Resolved release_ref=$release_ref is_tag=$is_tag dry_run=$dry_run pkg_ver=$pkg_ver"
-
-      - name: Cache Blood toolchain
-        id: cache-blood
-        uses: actions/cache@v4
-        with:
-          path: ~/.local/blood
-          key: blood-v${{ env.BLOOD_VERSION }}-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Install Blood toolchain (SHA-256 verified)
-        shell: bash
-        run: |
-          set -euo pipefail
-          dir="$HOME/.local/blood"
-          if [ -x "$dir/blood" ] && [ -s "$dir/std-store/sysroot.k2" ]; then
-            echo "Using cached Blood v$BLOOD_VERSION at $dir"
-          else
-            if [ -e "$dir" ] || [ -L "$dir" ]; then
-              if [ ! -L "$dir" ] && [ -d "$dir/std-store" ]; then
-                find -P "$dir/std-store" -type d -exec chmod u+w {} + || :
-              fi
-              rm -rf "$dir"
-            fi
-            platform="$(uname -sm)"
-            case "$platform" in
-              "Darwin arm64") host="macos-arm64" ;;
-              "Linux x86_64") host="linux-x86_64" ;;
-              "Linux aarch64") host="linux-arm64" ;;
-              *)
-                echo "No prebuilt Blood v$BLOOD_VERSION archive for $platform" >&2
-                exit 1
-                ;;
-            esac
-            mkdir -p "$HOME/.local"
-            tmp="$(mktemp -d "$HOME/.local/blood.XXXXXX")"
-            cleanup() {
-              rc=$?
-              if [ ! -L "$tmp" ] && [ ! -L "$tmp/install" ] &&
-                 [ ! -L "$tmp/install/std-store" ] && [ -d "$tmp/install/std-store" ]; then
-                find -P "$tmp/install/std-store" -type d -exec chmod u+w {} + || :
-              fi
-              rm -rf "$tmp" || :
-              return "$rc"
-            }
-            trap cleanup EXIT
-            archive="blood-${BLOOD_VERSION}-${host}.tar.gz"
-            base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
-            curl -fsSL "$base/$archive" -o "$tmp/$archive"
-            curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
-            (
-              cd -- "$tmp"
-              grep "  ${archive}\$" SHA256SUMS.txt > archive.sha256
-              if command -v sha256sum >/dev/null; then
-                sha256sum -c archive.sha256
-              else
-                shasum -a 256 -c archive.sha256
-              fi
-            )
-            mkdir "$tmp/install"
-            tar -xzf "$tmp/$archive" -C "$tmp/install"
-            if [ ! -x "$tmp/install/blood" ] || [ ! -s "$tmp/install/std-store/sysroot.k2" ]; then
-              echo "Expected blood binary and std-store/sysroot.k2 at archive root" >&2
-              exit 1
-            fi
-            mv "$tmp/install" "$dir"
-          fi
-          echo "$dir" >> "$GITHUB_PATH"
-          "$dir/blood" --version
-
-      - name: Install wasm-ld and wasm-opt
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew install lld binaryen
-          if [ -d "/opt/homebrew/opt/lld/bin" ]; then
-            echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
-            export PATH="/opt/homebrew/opt/lld/bin:$PATH"
-          fi
-          wasm_ld="$(command -v wasm-ld)"
-          echo "BLOOD_WASM_LD=$wasm_ld" >> "$GITHUB_ENV"
-          "$wasm_ld" --version
-          wasm-opt --version
-          clang --version | head -n 2
-
-      - name: Blood check, lint, unit/guard tests, and fuzz tests
-        shell: bash
-        run: |
-          set -euo pipefail
           blood pkg fetch
           blood check
-          blood lint core server wasm
+          blood lint engine/blood packages/blood-vite-worker/core packages/blood-vite-worker/wasm
           blood test --skip-tag fuzz --guard
           blood test --engine vm --tag fuzz --fuzz 200
-
-      - name: Build Native binary and WASM module
-        shell: bash
+      - name: The commit holds what its source builds to
+        run: node scripts/release.mjs check
+      - name: Unit tests
+        run: node test/unit.mjs
+      - name: Suites, on the committed files
         run: |
-          set -euo pipefail
-          node scripts/build-npm.mjs
-
-      - name: Install test/fixtures/basic dependencies for Vite parity suite
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm --prefix test/fixtures/basic install --no-audit --no-fund
-
-      - name: Run security, Vite parity, and drop-in test suites
-        shell: bash
-        run: |
-          set -euo pipefail
+          node test/conformance/run.mjs --vite
+          node test/conformance/run.mjs
+          node test/conformance/build.mjs
+          node test/transform/run.mjs
+          node test/templates/run.mjs
           node test/security.test.mjs
-          node test/vite-parity.test.mjs
-          node test/drop-in.test.mjs
-
-      - name: Run Cloudflare Workers (workerd) test suite
-        shell: bash
+          node test/package.test.mjs
+          npm install --prefix "$RUNNER_TEMP/workerd" --no-audit --no-fund workerd
+          WORKERD_BIN="$RUNNER_TEMP/workerd/node_modules/.bin/workerd" node test/worker.test.mjs
+      - name: Pack
+        if: matrix.os == 'ubuntu-24.04'
         run: |
-          set -euo pipefail
-          mkdir -p /tmp/workerd-ci
-          printf '{"private":true}\n' > /tmp/workerd-ci/package.json
-          npm --prefix /tmp/workerd-ci install --no-save --no-audit --no-fund workerd
-          WORKERD_BIN=/tmp/workerd-ci/node_modules/.bin/workerd node test/worker.test.mjs
-
-      - name: Pack release tarballs, standalone artifacts, and SHA256SUMS.txt
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf release-assets
-          mkdir -p release-assets
-          (cd packages/blood-vite && npm pack --pack-destination ../../release-assets)
-          (cd packages/darwin-arm64 && npm pack --pack-destination ../../release-assets)
-          cp packages/blood-vite/dist/blood-vite release-assets/blood-vite-darwin-arm64
-          chmod 0755 release-assets/blood-vite-darwin-arm64
-          cp packages/blood-vite/dist/blood_vite.wasm release-assets/blood_vite.wasm
-          (
-            cd release-assets
-            LC_ALL=C shasum -a 256 -- blood-vite-*.tgz blood-vite-darwin-arm64 blood_vite.wasm > SHA256SUMS.txt
-            ls -lh
-            cat SHA256SUMS.txt
-          )
-
-      - name: Upload release assets workflow artifact
+          mkdir release-assets
+          npm pack ./packages/blood-vite ./packages/blood-vite-worker --pack-destination release-assets
+          (cd release-assets && sha256sum -- *.tgz > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - if: matrix.os == 'ubuntu-24.04'
         uses: actions/upload-artifact@v4
         with:
-          name: release-assets-${{ steps.meta.outputs.release_ref }}
+          name: release-assets
           path: release-assets/
           if-no-files-found: error
           retention-days: 30
 
-      - name: Create or update GitHub Release (idempotent on v* tags)
-        if: steps.meta.outputs.is_tag == 'true' && steps.meta.outputs.dry_run != 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.release_ref }}
-        run: |
-          set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists — updating assets idempotently"
-            gh release upload "$TAG" release-assets/* --clobber
-          else
-            echo "Creating GitHub Release $TAG"
-            gh release create "$TAG" release-assets/* \
-              --title "$TAG" \
-              --generate-notes \
-              --verify-tag
-          fi
-
-  dispatch-npm-broker:
-    name: Dispatch Central npm Release Broker
-    needs: verify-and-pack
-    runs-on: ubuntu-latest
+  github-release:
+    needs: verify
+    if: github.ref_type == 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: read
+      contents: write
     steps:
-      - name: Dispatch julionav/npm-publisher or print manual release instructions
-        shell: bash
-        env:
-          BROKER_DISPATCH_TOKEN: ${{ secrets.BROKER_DISPATCH_TOKEN }}
-          BROKER_REPO: julionav/npm-publisher
-          SOURCE_REPO: ${{ github.repository }}
-          RELEASE_REF: ${{ needs.verify-and-pack.outputs.release_ref }}
-          PUBLISH_DIRS: packages/darwin-arm64,packages/blood-vite
-          DRY_RUN: ${{ needs.verify-and-pack.outputs.dry_run }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
         run: |
-          set -euo pipefail
-          if [ -n "${BROKER_DISPATCH_TOKEN:-}" ]; then
-            echo "Dispatching $BROKER_REPO publish.yml for $SOURCE_REPO@$RELEASE_REF (dry_run=$DRY_RUN)..."
-            GH_TOKEN="$BROKER_DISPATCH_TOKEN" gh workflow run publish.yml \
-              --ref main \
-              -R "$BROKER_REPO" \
-              -f repo="$SOURCE_REPO" \
-              -f ref="$RELEASE_REF" \
-              -f dirs="$PUBLISH_DIRS" \
-              -f access=public \
-              -f registry=npm \
-              -f dry_run="$DRY_RUN"
-            {
-              echo "### Central npm Release Broker Dispatched"
-              echo ""
-              echo "- **Broker:** \`$BROKER_REPO\` (\`publish.yml\` on \`main\`)"
-              echo "- **Repo:** \`$SOURCE_REPO\`"
-              echo "- **Ref:** \`$RELEASE_REF\`"
-              echo "- **Dirs:** \`$PUBLISH_DIRS\`"
-              echo "- **Access / Registry:** \`public\` / \`npm\`"
-              echo "- **Dry run:** \`$DRY_RUN\`"
-              echo ""
-              echo "Track the broker run at: https://github.com/$BROKER_REPO/actions/workflows/publish.yml"
-            } >> "$GITHUB_STEP_SUMMARY"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
           else
-            echo "BROKER_DISPATCH_TOKEN is not configured; skipping automatic broker dispatch."
-            {
-              echo "### Manual npm Publish via Central Broker (\`$BROKER_REPO\`)"
-              echo ""
-              echo "\`BROKER_DISPATCH_TOKEN\` is not configured in this repository, so automatic dispatch was skipped cleanly."
-              echo ""
-              echo "Run the central broker manually (no \`NPM_TOKEN\` needed in this public repo):"
-              echo ""
-              echo '```bash'
-              echo "gh workflow run publish.yml --ref main -R $BROKER_REPO -f repo=$SOURCE_REPO -f ref=$RELEASE_REF -f dirs=$PUBLISH_DIRS -f access=public -f registry=npm -f dry_run=$DRY_RUN"
-              echo '```'
-              echo ""
-              echo "To enable automatic dispatch on future \`v*\` tags, create a fine-grained PAT with **Actions: Read and write** on \`$BROKER_REPO\` and store it as \`BROKER_DISPATCH_TOKEN\`:"
-              echo ""
-              echo '```bash'
-              echo "gh secret set BROKER_DISPATCH_TOKEN -R $SOURCE_REPO"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+            gh release create "$TAG" release-assets/* --title "$TAG" --generate-notes --verify-tag
+          fi
+
+  npm:
+    name: Ask the npm broker to publish
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.BROKER_DISPATCH_TOKEN }}
+      BROKER: julionav/npm-publisher
+      SOURCE: ${{ github.repository }}
+      REF: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+      # Add packages/blood-vite-worker once the broker's ownership list has it.
+      DIRS: packages/blood-vite
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - run: |
+          set -euo pipefail
+          command=(gh workflow run publish.yml --ref main -R "$BROKER" -f "repo=$SOURCE" -f "ref=$REF" -f "dirs=$DIRS" -f access=public -f registry=npm -f "dry_run=$DRY_RUN")
+          if [ -n "$GH_TOKEN" ]; then
+            "${command[@]}"
+            echo "Asked for $DIRS at $REF (dry run: $DRY_RUN): https://github.com/$BROKER/actions/workflows/publish.yml" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'There is no `BROKER_DISPATCH_TOKEN` secret, so nothing was published. Run this yourself:\n\n```sh\n%s\n```\n' "${command[*]}" >> "$GITHUB_STEP_SUMMARY"
           fi

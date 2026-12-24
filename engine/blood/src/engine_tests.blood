@@ -1,0 +1,94 @@
+// The differential tests against Vite's own code are in engine/src/node/__tests__/blood.spec.ts.
+
+fn bytes(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
+}
+
+/// "a-b" for a range of the source, "#i" for the text of edit i.
+fn planned(edits: [u32], len: u32) -> str {
+    let made = plan(edits, len)
+    let out = if made.refused is .Some(r) { "refused at ${r.at} in ${r.start}-${r.end}" } else { "" }
+    for p in made.pieces {
+        if out.len() > 0 {
+            out.push(" ")
+        }
+        out.push(if p.a == P_TEXT { "#${p.b}" } else { "${p.a}-${p.b}" })
+    }
+    out
+}
+
+test "edits: prepends, inserts, covered replaces and appends" {
+    let edits: Vec<u32> = [
+        E_REPLACE, 1, 2,
+        E_PREPEND, 0, 0,
+        E_PREPEND, 0, 0,
+        E_REPLACE, 1, 4,
+        E_INSERT, 1, 1,
+        E_APPEND, 0, 0,
+        E_INSERT, 1, 1,
+    ]
+    assert planned(edits.view_of(), 6) == "#2 #1 0-1 #4 #6 #3 4-6 #5"
+}
+
+test "edits: replaced text cannot be cut, removed text can" {
+    let nested: Vec<u32> = [E_REPLACE, 7, 24, E_REPLACE, 14, 23]
+    assert planned(nested.view_of(), 26) == "refused at 14 in 7-24"
+    let behind: Vec<u32> = [E_REPLACE, 7, 24, E_INSERT, 24, 24, E_INSERT, 7, 7]
+    assert planned(behind.view_of(), 26) == "0-7 #2 #0 #1 24-26"
+    let removed: Vec<u32> = [E_INSERT, 3, 3, E_REMOVE, 1, 5, E_REPLACE, 2, 4, E_CLEAR, 0, 1]
+    assert planned(removed.view_of(), 6) == "#2 5-6"
+}
+
+test "edits: nothing to do, and a replace of everything" {
+    let none: Vec<u32> = []
+    assert planned(none.view_of(), 3) == "0-3"
+    assert planned(none.view_of(), 0) == ""
+    let all: Vec<u32> = [E_REPLACE, 0, 3]
+    assert planned(all.view_of(), 3) == "#0"
+}
+
+test "accept lexer" {
+    let found: Vec<(u64, u64)> = []
+    let two = bytes("['./a', \"./b\"], cb)")
+    let a = lex_accepted(two.view_of(), 0, mut found)
+    assert !a.self_accepts && a.error_at.is_none()
+    assert found.len() == 2
+    found.clear()
+    let callback = bytes(" () => {})")
+    assert lex_accepted(callback.view_of(), 0, mut found).self_accepts
+    let bad = bytes("[a]")
+    assert (lex_accepted(bad.view_of(), 0, mut found).error_at ?? 9) == 1
+}
+
+test "scan counts in UTF-16 units" {
+    // é is two bytes and one unit, 😀 four bytes and two units
+    let src = bytes("'é😀';import(/* @vite-ignore */ `./a`)")
+    let recs: Vec<u32> = [TYPE_DYNAMIC, 32, 37, 13]
+    let s = scan(src.view_of(), false, recs.view_of())
+    assert s.imports[0] == I_PLAIN_TEMPLATE | I_IS_STRING | I_VITE_IGNORE
+    assert s.imports[1] == 33 && s.imports[2] == 36
+}
+
+test "propagation finds boundaries, dead ends and loops" {
+    // 1 imports 0; 2 self-accepts and imports 1; 1 imports 2 (loop)
+    let flags: Vec<u32> = [0, 0, N_SELF_ACCEPTING]
+    let offsets: Vec<u32> = [0, 1, 2, 3]
+    let edges: Vec<u32> = [4, 8, 4]
+    let roots: Vec<u32> = [0]
+    let r = propagate(roots.view_of(), flags.view_of(), offsets.view_of(), edges.view_of(), true)
+    assert !r.dead_end[0]
+    assert r.boundaries.len() == 1
+    assert r.boundaries[0].node == 2 && r.boundaries[0].circular
+    // 1 imports 2, which imports 1
+    assert r.trace == [3, 1, 2, 1]
+    let one: Vec<u32> = [0]
+    let none: Vec<u32> = [0, 0]
+    let empty: Vec<u32> = []
+    let dead = propagate(roots.view_of(), one.view_of(), none.view_of(), empty.view_of(), true)
+    assert dead.dead_end[0]
+    assert dead.trace.len() == 0
+    let unread: Vec<u32> = [N_NOT_ANALYZED]
+    let stop = propagate(roots.view_of(), unread.view_of(), none.view_of(), empty.view_of(), true)
+    assert !stop.dead_end[0]
+    assert stop.trace == [1, 0]
+}

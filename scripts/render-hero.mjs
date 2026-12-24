@@ -44,7 +44,7 @@ body{position:relative;font-family:Archivo;color:${t.ink};-webkit-font-smoothing
 </style>
 <svg class="abs mark" width="90" height="112" viewBox="0 0 90 112"><path fill="${t.blood}" fill-rule="evenodd" d="M45 0C45 0 0 45 0 68a45 44 0 0 0 90 0C90 45 45 0 45 0ZM22 58H37L45 79L53 58H68L52 94H38Z"/></svg>
 <div class="abs word">blood-vite</div>
-<div class="abs tag">The Vite dev server, rewritten in Blood.</div>
+<div class="abs tag">Vite, moving to Blood one module at a time.</div>
 <div class="abs wip">Experimental, work in progress</div>`;
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "blood-vite-hero-"));

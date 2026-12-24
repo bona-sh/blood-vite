@@ -1,0 +1,7 @@
+pub fn slice_to_str_lossy(b: [u8]) -> str {
+    let r: Result<str, Malformed> = try std.text.from_utf8_slice(b)
+    match r {
+        .Ok(s) => s
+        .Err(_) => ""
+    }
+}

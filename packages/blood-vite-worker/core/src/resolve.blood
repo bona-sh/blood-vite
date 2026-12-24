@@ -1,0 +1,28 @@
+// Pure URL & package.json module specifier resolution (no filesystem I/O).
+
+// Checks whether a package entry/subpath stays strictly inside the package directory.
+@overflow(wrap)
+pub fn is_safe_pkg_relpath(rel: [u8]) -> bool {
+    let n = rel.len()
+    if n == 0 || rel[0] == '/' || rel[0] == '\\' {
+        return false
+    }
+    let seg_start: u64 = 0
+    let i: u64 = 0
+    while i <= n {
+        let at_end = i == n
+        let c: u8 = if at_end { '/' } else { rel[i] }
+        if !at_end && (c < 0x20 || c == 0x7f || c == '\\' || c == ':') {
+            return false
+        }
+        if c == '/' {
+            let seg_len = i - seg_start
+            if seg_len == 2 && rel[seg_start] == '.' && rel[seg_start + 1] == '.' {
+                return false
+            }
+            seg_start = i + 1
+        }
+        i += 1
+    }
+    true
+}

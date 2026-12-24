@@ -1,0 +1,94 @@
+// Unit tests for vite_core.
+
+test "ts type stripping handles interfaces, annotations, and arrow params" {
+    let ts = """
+export interface Metric1 {
+  id: number
+  label: string
+}
+
+export function compute1(n: number): number {
+  const x: number = n * 2
+  const arr = [1, 2]
+  return arr.reduce((acc: number, m: { value: number }) => acc + m.value, x)
+}
+"""
+    let js = strip_ts_types(ts)
+    assert(!js.contains("interface Metric1"))
+    assert(!js.contains(": number"))
+    assert(!js.contains(": { value: number }"))
+    assert(js.contains("export function compute1(n)"))
+    assert(js.contains("const x = n * 2"))
+    assert(js.contains("arr.reduce((acc, m) => acc + m.value, x)"))
+}
+
+test "fused single-pass ts strip and import scan" {
+    let ts = """
+import "./styles.css"
+import { nanoid } from "nanoid"
+export interface Metric1 {
+  id: number
+}
+export function compute1(n: number): number {
+  const x: number = n * 2
+  return x
+}
+"""
+    let out = std.bytes.Bytes.with_capacity(ts.len())
+    let spans = strip_ts_and_scan_into(ts, mut out)
+    let js = out.to_str()?
+    assert(spans.len() == 2)
+    assert(js[spans[0].start..spans[0].end] == "./styles.css")
+    assert(js[spans[1].start..spans[1].end] == "nanoid")
+    assert(!js.contains("interface Metric1"))
+    assert(!js.contains(": number"))
+    assert(js.contains("export function compute1(n) {"))
+    assert(js.contains("const x = n * 2"))
+}
+
+test "jsx transform handles elements, props, fragments and expressions" {
+    let src = "export function App(props) { return <div className=\"box\" disabled><Header title={props.t} />Hello {1 < 2 ? \"yes\" : \"no\"}<><span>ok</span></></div> }"
+    let out = std.bytes.Bytes.new()
+    transform_jsx_bytes_into(src, mut out)
+    let js = out.to_str()?
+    assert(js.contains("React.createElement(\"div\", { className: \"box\", disabled: true }"))
+    assert(js.contains("React.createElement(Header, { title: props.t })"))
+    assert(js.contains("React.createElement(React.Fragment, null, React.createElement(\"span\", null, \"ok\"))"))
+    assert(js.contains("1 < 2 ? \"yes\" : \"no\""))
+}
+
+test "css modules scopes class selectors and exports mapping" {
+    let out = std.bytes.Bytes.new()
+    transform_css_module_scoped_into("/src/Button.module.css", ".btn { color: red; }\n.primary:hover { opacity: 0.9; }\n", mut out)
+    let js = out.to_str()?
+    let hash = fnv1a_32_hex("/src/Button.module.css")
+    assert(js.contains(".btn_$hash"))
+    assert(js.contains("\"btn\": \"btn_$hash\""))
+    assert(js.contains("\"primary\": \"primary_$hash\""))
+    assert(js.contains("updateStyle"))
+}
+
+test "return types: arrows keep `=>`, ternaries after a call keep their else branch" {
+    let ts = """
+export const isServer = (): boolean => check()
+export const load = async (id: string): Promise<Map<string, number>> => {
+  return fetchIt(id)
+}
+export function plain(a: number): number { return a }
+const el = ok ? find("app") : null
+"""
+    let out = std.bytes.Bytes.with_capacity(ts.len())
+    let _ = strip_ts_and_scan_into(ts, mut out)
+    let fast = out.to_str()?
+    let reference = strip_ts_types(ts)
+    for js in [fast, reference] {
+        assert(js.contains("isServer = () => check()"))
+        assert(js.contains("async (id) => {"))
+        assert(js.contains("plain(a) { return a }"))
+        assert(js.contains("find(\"app\") : null"))
+    }
+}
+
+test "vite client keeps newline escapes inside JS string literals" {
+    assert(vite_client_js().contains("\"\\n\\n\" + err.stack"))
+}

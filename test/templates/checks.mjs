@@ -4,15 +4,15 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { VERSION } from "../package.mjs";
 import { VITE_VERSION } from "./projects.mjs";
 
 const TIMEOUT = 5000;
 const START_TIMEOUT = 20000;
 const NOT_RUN = "did not run, no server";
-const GUARD = `--import=${new URL("./guard.mjs", import.meta.url).href}`;
-// Installing blood-vite must not break the build, but Vite does the building, so this check
-// says nothing about how much of blood-vite works and stays out of the count.
-export const BUILD = "vite build works";
+const BUILD = "vite build works";
+// How each target introduces itself when it builds.
+const BANNER = { vite: `vite v${VITE_VERSION} `, blood: `blood-vite v${VERSION} ` };
 
 // component: the file that holds the "Explore Vite" link. hmr: whether Vite hot-updates it
 // or reloads the page (vanilla and Lit accept no updates). keepsState: whether the counter
@@ -58,7 +58,7 @@ function freePort() {
   });
 }
 
-// Everything runs in its own process group, because npm and blood-vite start children too.
+// Everything runs in its own process group, because npm starts children too.
 const running = new Set();
 const kill = (child) => {
   try { process.kill(-child.pid, "SIGKILL"); } catch {}
@@ -83,11 +83,11 @@ function start(command, args, options) {
 }
 export const killAll = () => running.forEach(kill);
 
-async function startServer(project, bin, logFile) {
+async function startServer(project, evidence, logFile) {
   const port = String(await freePort());
-  const child = start(path.join(project, "node_modules/.bin", bin), ["--port", port, "--strictPort"], {
+  const child = start(path.join(project, "node_modules/.bin/vite"), ["--port", port, "--strictPort"], {
     cwd: project,
-    env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: undefined, ...(bin !== "vite" && { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ""} ${GUARD}`.trim() }) },
+    env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: undefined, BLOOD_EVIDENCE: evidence },
   });
   const server = { child, output: "", stop: () => kill(child) };
   const log = fs.createWriteStream(logFile);
@@ -103,12 +103,12 @@ async function startServer(project, bin, logFile) {
   const deadline = Date.now() + START_TIMEOUT;
   try {
     while (!(server.url = server.output.match(/https?:\/\/localhost:\d+\/\S*/)?.[0])) {
-      assert(!dead, `${bin} ${dead}: ${crash(server.output)}`);
-      assert(Date.now() < deadline, `${bin} printed no URL in ${START_TIMEOUT / 1000} s`);
+      assert(!dead, `vite ${dead}: ${crash(server.output)}`);
+      assert(Date.now() < deadline, `vite printed no URL in ${START_TIMEOUT / 1000} s`);
       await sleep(25);
     }
     // Any other port may belong to somebody else's server.
-    assert(new URL(server.url).port === port, `${bin} printed ${server.url} instead of port ${port}`);
+    assert(new URL(server.url).port === port, `vite printed ${server.url} instead of port ${port}`);
     const res = await fetch(server.url, { headers: { accept: "text/html" }, signal: AbortSignal.timeout(TIMEOUT) });
     assert(res.status === 200, `GET ${server.url} answered ${res.status}`);
     const html = await res.text();
@@ -185,7 +185,7 @@ function build(project) {
 }
 
 // Returns { check name: null when it passed, else the reason }.
-export async function runChecks({ template, project, bin, browser, logFile }) {
+export async function runChecks({ template, target, project, evidence, browser, logFile }) {
   const { component, css, hmr, keepsState } = TEMPLATES[template];
   const results = Object.fromEntries(checkNames(template).map((name) => [name, NOT_RUN]));
   const check = async (name, body) => {
@@ -204,7 +204,7 @@ export async function runChecks({ template, project, bin, browser, logFile }) {
   context.setDefaultTimeout(TIMEOUT);
 
   const open = async () => {
-    if (!server || server.child.exitCode !== null) server = await startServer(project, bin, logFile);
+    if (!server || server.child.exitCode !== null) server = await startServer(project, evidence, logFile);
     const page = await context.newPage();
     page.problems = [];
     current = page;
@@ -252,7 +252,7 @@ export async function runChecks({ template, project, bin, browser, logFile }) {
   };
 
   try {
-    if (await check("server starts", async () => { server = await startServer(project, bin, logFile); })) {
+    if (await check("server starts", async () => { server = await startServer(project, evidence, logFile); })) {
       await check("page renders", async () => {
         const page = await open();
         const title = fs.readFileSync(path.join(project, "index.html"), "utf8").match(/<title>(.*)<\/title>/)[1];
@@ -341,7 +341,8 @@ export async function runChecks({ template, project, bin, browser, logFile }) {
   await check(BUILD, async () => {
     const { failed, output } = await build(project);
     assert(!failed, output.trim().split("\n").find((l) => /error/i.test(l)) || output.trim().slice(-200));
-    assert(output.includes(`vite v${VITE_VERSION} `), `Vite ${VITE_VERSION} did not run the build`);
+    const banner = output.match(/^(\S+ v\S+ ).*building/m)?.[1];
+    assert(banner === BANNER[target], `the build was run by ${banner}, expected ${BANNER[target]}`);
     const dist = path.join(project, "dist");
     const html = fs.readFileSync(path.join(dist, "index.html"), "utf8");
     const files = [...html.matchAll(/(?:src|href)="\/([^"]+\.(?:js|css))"/g)].map((m) => m[1]);

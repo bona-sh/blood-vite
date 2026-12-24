@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// Runs Vite's own playground e2e suite (the `serve` project) against blood-vite.
+// Runs Vite's own playground e2e suite (the `serve` project) against blood-vite. It runs in a
+// copy of the Vite checkout where packages/vite is replaced by the packed blood-vite, so every
+// import of vite, its command line and the plugins get ours, and there is no other Vite to get.
 //
 //   node test/conformance/run.mjs                    compare blood-vite with baseline.json
 //   node test/conformance/run.mjs --update           record newly passing tests
@@ -8,17 +10,19 @@
 //   node test/conformance/run.mjs css hmr            only these playgrounds
 //
 // A test counts only when real Vite passes it, the target really started a dev server in
-// that spec file, and a server that answers nothing fails it (see null-server.mjs).
+// that spec file, and a server that answers nothing fails it (see null-server.mjs). A run
+// counts only when the package under test did the serving and used Blood in every process
+// that should have.
 // Exits 1 on a regression and 2 when the run itself proves nothing.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { bloodEvidence, checkoutWithOurs, PACKAGE } from "../package.mjs";
 import { setup, VITE_TAG } from "./setup.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(here, "../..");
 const countedFile = path.join(here, "counted.json");
 const baselineFile = path.join(here, "baseline.json");
 const args = process.argv.slice(2);
@@ -33,56 +37,43 @@ if (unknown.length || flags.size > 1) stop(`unknown or conflicting flags: ${[...
 const checkout = setup();
 const missing = filters.filter((f) => !fs.existsSync(path.join(checkout, "playground", f, "package.json")));
 if (missing.length) stop(`no such playground: ${missing.join(" ")}`);
-const viteEntry = path.join(checkout, "packages/vite/dist/node/index.js");
 
 const TARGETS = {
-  vite: { entry: viteEntry, bin: path.join(checkout, "packages/vite/bin/vite.js") },
-  null: { entry: path.join(here, "null-server.mjs"), bin: path.join(here, "null-bin.mjs"), exports: ["createServer"], timeout: 2500, workers: 28 },
-  blood: { entry: path.join(repoRoot, "packages/blood-vite/src/index.mjs"), bin: path.join(repoRoot, "packages/blood-vite/bin/blood-vite.mjs") },
+  vite: { checkout: () => checkout, package: "vite" },
+  null: { checkout: () => checkout, package: "vite", server: path.join(here, "null-server.mjs"), bin: path.join(here, "null-bin.mjs"), timeout: 2500, workers: 28 },
+  blood: { checkout: () => checkoutWithOurs(checkout), package: PACKAGE },
 };
 
-// The package the target belongs to, or its folder when it is not in one.
-function packageDir(file) {
-  for (let dir = path.dirname(file); dir !== path.dirname(dir); dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, "package.json"))) return dir;
-  }
-  return path.dirname(file);
-}
-
-// The modules hooks.mjs serves as `vite`: to the specs, and to the target itself.
-function writeShims(dir, target, names) {
-  const [vite, own] = [viteEntry, target.entry].map((f) => JSON.stringify(pathToFileURL(f).href));
-  const rest = names.filter((n) => n !== "default" && n !== "createServer");
+// The module hooks.mjs serves as `vite`.
+function writeShim(dir, entry, server = entry) {
+  const [vite, own] = [entry, server].map((f) => JSON.stringify(pathToFileURL(f).href));
   fs.writeFileSync(path.join(dir, "vite.mjs"), `export * from ${vite};
 import { createServer as targetCreateServer } from ${own};
-${rest.length ? `export { ${rest.join(", ")} } from ${own};` : ""}
 export async function createServer(...args) {
   const server = await targetCreateServer(...args);
   globalThis.__conformanceEvidence("createServer");
   return server;
 }
 `);
-  fs.writeFileSync(path.join(dir, "for-target.mjs"), `export * from ${vite};
-export async function createServer() {
-  throw new Error("the target asked real Vite for a dev server");
-}
-`);
 }
 
+// Rolldown does the bundling and the HMR of full-bundle mode, no module that is in Blood runs.
+const NO_BLOOD = /^(hmr-full-bundle-mode|ssr-bundled-dev)\//;
 const LIMIT = 20 * 60_000; // a target stuck in a loop would keep its worker busy for ever
 const cleanUps = new Set();
 
 async function runTarget(name) {
   const target = TARGETS[name];
+  const checkout = target.checkout();
+  const viteDir = fs.realpathSync(path.join(checkout, "packages/vite"));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bv-conformance-"));
   const removeTmp = () => fs.rmSync(tmp, { recursive: true, force: true });
   cleanUps.add(removeTmp);
   const evidence = path.join(tmp, "evidence.jsonl");
   const report = path.join(tmp, "report.json");
   fs.writeFileSync(evidence, "");
-  const viteNames = new Set(Object.keys(await import(pathToFileURL(viteEntry).href)));
-  const names = target.exports || Object.keys(await import(pathToFileURL(target.entry).href)).filter((n) => viteNames.has(n));
-  writeShims(tmp, target, names);
+  const blood = bloodEvidence(path.join(tmp, "blood.txt"));
+  writeShim(tmp, path.join(viteDir, "dist/node/index.js"), target.server);
   const log = fs.openSync(path.join(tmp, "vitest.log"), "w");
   const child = spawn(
     process.execPath,
@@ -95,10 +86,10 @@ async function runTarget(name) {
       env: {
         ...process.env,
         CONFORMANCE_CHECKOUT: checkout,
-        CONFORMANCE_VITE_ENTRY: viteEntry,
-        CONFORMANCE_TARGET_DIR: packageDir(target.entry),
+        CONFORMANCE_VITE_DIR: viteDir,
         CONFORMANCE_SHIM_DIR: tmp,
-        CONFORMANCE_TARGET_BIN: target.bin,
+        CONFORMANCE_TARGET_BIN: target.bin || "",
+        BLOOD_EVIDENCE: blood.file,
         CONFORMANCE_EVIDENCE: evidence,
         CONFORMANCE_TIMEOUT: String(process.env.CONFORMANCE_TIMEOUT || target.timeout || 5000),
       },
@@ -118,13 +109,20 @@ async function runTarget(name) {
   cleanUps.delete(kill);
   if (!inTime) stop(`${name} was still running after ${LIMIT / 60_000} minutes`);
   if (!fs.existsSync(report)) stop(`no report from ${name}:\n${fs.readFileSync(path.join(tmp, "vitest.log"), "utf8").slice(-4000)}`);
-  const served = new Set(fs.readFileSync(evidence, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).spec));
+  const events = fs.readFileSync(evidence, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const strangers = new Set(events.map((e) => e.package).filter((p) => p !== target.package));
+  if (strangers.size) stop(`${name} was served by ${[...strangers].join(", ")} instead of ${target.package}`);
+  const starts = events.filter((e) => e.event === "createServer" && e.spec);
+  const served = new Set(starts.map((e) => e.spec));
+  const commandRan = events.some((e) => e.event === "cli");
+  const usedBlood = blood.read();
+  if (name !== "blood" && usedBlood.size) stop(`Blood ran in ${usedBlood.size} processes of ${name}, which has none`);
   const passed = new Set();
   const failed = [];
   const failures = {};
   for (const file of JSON.parse(fs.readFileSync(report, "utf8")).testResults) {
     const spec = path.relative(path.join(checkout, "playground"), file.name);
-    const started = served.has(file.name) || /^cli(-module)?\//.test(spec);
+    const started = served.has(file.name) || (commandRan && /^cli(-module)?\//.test(spec));
     const reason = (file.message || file.assertionResults.find((a) => a.failureMessages?.length)?.failureMessages[0] || "").split("\n")[0];
     if (reason) failures[spec] = reason;
     const seen = {};
@@ -139,7 +137,7 @@ async function runTarget(name) {
   fs.closeSync(log);
   removeTmp();
   cleanUps.delete(removeTmp);
-  return { passed, failed, failures };
+  return { passed, failed, failures, starts, usedBlood };
 }
 
 // Playgrounds use fixed ports and one shared temp folder, so only one run at a time.
@@ -201,7 +199,7 @@ if (flags.has("--vite")) {
   if (lost.length) stop(`real Vite fails counted tests, so results on this machine prove nothing:\n  ${lost.slice(0, 40).join("\n  ")}\n${JSON.stringify(failures, null, 1)}`);
   process.exit(0);
 }
-const { passed, failures } = await runTarget("blood");
+const { passed, failures, starts, usedBlood } = await timed("blood");
 const now = counted.filter((id) => passed.has(id));
 const nowSet = new Set(now);
 const lost = baseline.filter((id) => inScope(id) && !nowSet.has(id));
@@ -217,7 +215,12 @@ for (const [name, r] of Object.entries(byPlayground).sort()) {
   const why = r.passed < r.total ? Object.entries(failures).find(([s]) => s.startsWith(`${name}/`))?.[1].slice(0, 110) || "" : "";
   console.log(`${String(r.passed).padStart(4)}/${String(r.total).padEnd(4)} ${name.padEnd(28)} ${why}`);
 }
-console.log(`\n${now.length} of ${counted.length} counted tests pass (${((100 * now.length) / counted.length).toFixed(1)}%).`);
+const servers = new Map(); // pid: the specs it served
+for (const { pid, spec } of starts) servers.set(pid, (servers.get(pid) || new Set()).add(spec.split("/playground/")[1]));
+const withoutBlood = [...servers].filter(([pid, specs]) => !usedBlood.get(pid)?.includes("scan") && ![...specs].every((s) => NO_BLOOD.test(s)));
+console.log(`\nBlood ran in ${[...servers.keys()].filter((pid) => usedBlood.has(pid)).length} of the ${servers.size} processes that served specs, ${usedBlood.size} processes in all.`);
+if (now.length && (withoutBlood.length || !usedBlood.size)) stop(`served without Blood:\n  ${withoutBlood.map(([, specs]) => [...specs].join(" ")).join("\n  ")}`);
+console.log(`${now.length} of ${counted.length} counted tests pass (${((100 * now.length) / counted.length).toFixed(1)}%).`);
 if (flags.has("--update")) {
   write(baselineFile, [...baseline.filter((id) => !inScope(id)), ...now]);
   console.log(`baseline.json updated: +${gained.length} -${lost.length}`);

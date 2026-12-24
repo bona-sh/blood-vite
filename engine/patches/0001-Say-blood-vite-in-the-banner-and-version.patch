@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: blood-vite <blood-vite@localhost>
+Date: Thu, 24 Dec 2026 02:24:29 -0300
+Subject: [PATCH] Say blood-vite in the banner and --version
+
+
+diff --git a/packages/vite/src/node/build.ts b/packages/vite/src/node/build.ts
+index 04e1e0b..3e63434 100644
+--- a/packages/vite/src/node/build.ts
++++ b/packages/vite/src/node/build.ts
+@@ -44,6 +44,7 @@ import {
+   ROLLUP_HOOKS,
+   VERSION,
+   CSS_LANGS_RE,
++  DISPLAY_VERSION,
+ } from './constants'
+ import {
+   isFutureDeprecationEnabled,
+@@ -849,7 +850,7 @@ async function buildEnvironment(
+ 
+   logger.info(
+     colors.cyan(
+-      `vite v${VERSION} ${colors.green(
++      `blood-vite v${DISPLAY_VERSION} ${colors.green(
+         `building ${environment.name} environment for ${environment.config.mode}...`,
+       )}`,
+     ),
+diff --git a/packages/vite/src/node/cli.ts b/packages/vite/src/node/cli.ts
+index dece7fa..e06355a 100644
+--- a/packages/vite/src/node/cli.ts
++++ b/packages/vite/src/node/cli.ts
+@@ -9,7 +9,7 @@ import { createBuilder } from './build'
+ import type { BuildEnvironmentOptions } from './build'
+ import { commandLockPlugin, createCommandLock } from './commandLock'
+ import type { InlineConfig } from './config'
+-import { VERSION } from './constants'
++import { DISPLAY_VERSION } from './constants'
+ import type { LogLevel, Logger } from './logger'
+ import { createLogger } from './logger'
+ import type { ServerOptions } from './server'
+@@ -37,7 +37,7 @@ if (!checkNodeVersion(process.versions.node)) {
+   )
+ }
+ 
+-const cli = cac('vite')
++const cli = cac('blood-vite')
+ 
+ // global options
+ interface GlobalCLIOptions {
+@@ -277,7 +277,7 @@ cli
+ 
+         info(
+           `\n  ${colors.green(
+-            `${colors.bold('VITE')} v${VERSION}`,
++            `${colors.bold('BLOOD-VITE')} v${DISPLAY_VERSION}`,
+           )}${modeString}  ${startupDurationString}\n`,
+           {
+             clear: !hasExistingLogs,
+@@ -499,6 +499,6 @@ cli
+   )
+ 
+ cli.help()
+-cli.version(VERSION)
++cli.version(DISPLAY_VERSION)
+ 
+ cli.parse()
+diff --git a/packages/vite/src/node/constants.ts b/packages/vite/src/node/constants.ts
+index 2e34e42..41cb32b 100644
+--- a/packages/vite/src/node/constants.ts
++++ b/packages/vite/src/node/constants.ts
+@@ -1,5 +1,6 @@
+ import path, { resolve } from 'node:path'
+ import { fileURLToPath } from 'node:url'
++import { version as bloodViteVersion } from '../../blood/version.json' with { type: 'json' }
+ import { version } from '../../package.json' with { type: 'json' }
+ import type { RollupPluginHooks } from './typeUtils'
+ 
+@@ -34,6 +35,8 @@ export const ROLLUP_HOOKS: RollupPluginHooks[] = [
+ ]
+ 
+ export const VERSION = version as string
++/** What people get to see. Plugins check `VERSION`, the Vite release this is built from. */
++export const DISPLAY_VERSION: string = `${bloodViteVersion} (Vite ${VERSION})`
+ 
+ const DEFAULT_MAIN_FIELDS = [
+   'browser',

@@ -1,0 +1,89 @@
+// The functions src/node/blood.ts calls. Each answers the number of words it wrote to `out`,
+// or minus the number it needs when `out` is too small; the caller then asks again.
+
+priv fn written(n: u64) -> i32 {
+    n.to_i64().to_i32()
+}
+
+@overflow(wrap)
+priv fn too_small(n: u64) -> i32 {
+    0 - n.to_i64().to_i32()
+}
+
+/// out: module flags, error position + 1, three words per import, then four per accepted literal.
+@export("vb_scan")
+pub fn vb_scan(src: [u8], ascii: u32, recs: [u32], mut out: [u32]) -> i32 {
+    let s = scan(src, ascii != 0, recs)
+    let need = 2 + s.imports.len() + s.accepted.len()
+    if need > out.len() {
+        return too_small(need)
+    }
+    out[0] = s.flags
+    out[1] = if s.error_at is .Some(e) { e + 1 } else { 0 }
+    let at: u64 = 2
+    for w in s.imports {
+        out[at] = w
+        at += 1
+    }
+    for w in s.accepted {
+        out[at] = w
+        at += 1
+    }
+    written(need)
+}
+
+/// out: 0 and two words per piece of the edited text, see `plan`. When an edit is refused, the
+/// position it needed a cut at + 1, and the range of the chunk that is there.
+@export("vb_edits")
+pub fn vb_edits(edits: [u32], len: u32, mut out: [u32]) -> i32 {
+    let p = plan(edits, len)
+    let need = if p.refused.is_some() { 3 } else { 1 + 2 * p.pieces.len() }
+    if need > out.len() {
+        return too_small(need)
+    }
+    out[0] = 0
+    if p.refused is .Some(r) {
+        out[0] = r.at + 1
+        out[1] = r.start
+        out[2] = r.end
+    }
+    for i in 0..p.pieces.len() {
+        out[2 * i + 1] = p.pieces[i].a
+        out[2 * i + 2] = p.pieces[i].b
+    }
+    written(need)
+}
+
+/// out: per root a dead-end flag and a boundary count, then node, via, circular per boundary,
+/// then the trace.
+@export("vb_propagate")
+pub fn vb_propagate(
+    roots: [u32],
+    flags: [u32],
+    offsets: [u32],
+    edges: [u32],
+    trace: u32,
+    mut out: [u32],
+) -> i32 {
+    let r = propagate(roots, flags, offsets, edges, trace != 0)
+    let need = 2 * roots.len() + 3 * r.boundaries.len() + r.trace.len()
+    if need > out.len() {
+        return too_small(need)
+    }
+    for i in 0..roots.len() {
+        out[2 * i] = if r.dead_end[i] { 1 } else { 0 }
+        out[2 * i + 1] = r.counts[i]
+    }
+    let at = 2 * roots.len()
+    for b in r.boundaries {
+        out[at] = b.node
+        out[at + 1] = b.via
+        out[at + 2] = if b.circular { 1 } else { 0 }
+        at += 3
+    }
+    for w in r.trace {
+        out[at] = w
+        at += 1
+    }
+    written(need)
+}

@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: blood-vite <blood-vite@localhost>
+Date: Thu, 24 Dec 2026 02:24:29 -0300
+Subject: [PATCH] Port import analysis (plugins/importAnalysis.ts) to Blood
+
+What it reads out of the source is in engine/blood/src/imports.blood, applying its edits in
+edits.blood. Resolving each import still goes through the JavaScript plugin container.
+
+diff --git a/packages/vite/src/node/plugins/importAnalysis.ts b/packages/vite/src/node/plugins/importAnalysis.ts
+index 8b0d3a2..f53852b 100644
+--- a/packages/vite/src/node/plugins/importAnalysis.ts
++++ b/packages/vite/src/node/plugins/importAnalysis.ts
+@@ -6,7 +6,6 @@ import type {
+   Import,
+   ParseError as EsModuleLexerParseError,
+ } from 'es-module-lexer'
+-import MagicString from 'magic-string'
+ import type { StaticImport } from 'mlly'
+ import { ESM_STATIC_IMPORT_RE, parseStaticImport } from 'mlly'
+ import colors from 'picocolors'
+@@ -18,6 +17,7 @@ import {
+   moduleUrlToBrowserUrl,
+   withTrailingSlash,
+ } from '../../shared/utils'
++import { ImportFlag, ModuleFlag, TextEdits, scanImports } from '../blood'
+ import type { ResolvedConfig } from '../config'
+ import {
+   CLIENT_DIR,
+@@ -37,8 +37,7 @@ import type { DevEnvironment } from '../server/environment'
+ import {
+   debugHmr,
+   handlePrunedModules,
+-  lexAcceptedHmrDeps,
+-  lexAcceptedHmrExports,
++  throwInvalidAccept,
+ } from '../server/hmr'
+ import type { EnvironmentModuleNode } from '../server/moduleGraph'
+ import {
+@@ -68,7 +67,6 @@ import {
+   removeTimestampQuery,
+   stripBomTag,
+   timeFrom,
+-  transformStableResult,
+   urlRE,
+ } from '../utils'
+ import { isDirectCSSRequest } from './css'
+@@ -90,10 +88,6 @@ const optimizedDepChunkRE = /\/chunk-[A-Z\d]{8}\.js/
+ 
+ export const hasViteIgnoreRE: RegExp = /\/\*\s*@vite-ignore\s*\*\//
+ 
+-const urlIsStringRE = /^(?:'.*'|".*"|`.*`)$/
+-
+-const templateLiteralRE = /^\s*`(.*)`\s*$/
+-
+ interface UrlPosition {
+   url: string
+   start: number
+@@ -286,13 +280,17 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+         return source
+       }
+ 
+-      let hasHMR = false
+-      let isSelfAccepting = false
+-      let hasEnv = false
++      const scan = scanImports(source, imports)
++      if (scan.errorAt >= 0) throwInvalidAccept(scan.errorAt)
++      const hasHMR = !!(scan.flags & ModuleFlag.hmr)
++      let isSelfAccepting = !!(scan.flags & ModuleFlag.selfAccepting)
++      const hasEnv = !!(scan.flags & ModuleFlag.env)
+       let needQueryInjectHelper = false
+-      let s: MagicString | undefined
+-      const str = () => s || (s = new MagicString(source))
+-      let isPartiallySelfAccepting = false
++      let s: TextEdits | undefined
++      const str = () => s || (s = new TextEdits(source))
++      const isPartiallySelfAccepting = !!(
++        scan.flags & ModuleFlag.partiallySelfAccepting
++      )
+       const importedBindings = enablePartialAccept
+         ? new Map<string, Set<string>>()
+         : null
+@@ -483,11 +481,14 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+       const orderedImportedUrls: Array<string | undefined> = Array.from({
+         length: imports.length,
+       })
+-      const orderedAcceptedUrls: Array<Set<UrlPosition> | undefined> =
+-        Array.from({ length: imports.length })
+-      const orderedAcceptedExports: Array<Set<string> | undefined> = Array.from(
+-        { length: imports.length },
+-      )
++      const acceptedUrls: UrlPosition[] = []
++      const acceptedExports = new Set<string>()
++      for (let i = 0; i < scan.accepted.length; i += 4) {
++        const [, isExport, start, end] = scan.accepted.subarray(i, i + 4)
++        const url = source.slice(start + 1, end - 1)
++        if (isExport) acceptedExports.add(url)
++        else acceptedUrls.push({ url, start, end })
++      }
+ 
+       let _isNodeModeResult = config.legacy?.inconsistentCjsInterop
+         ? false
+@@ -525,49 +526,16 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+ 
+           const rawUrl = source.slice(start, end)
+ 
+-          // check import.meta usage
+-          if (importSpecifier.type === 'import-meta') {
+-            const prop = source.slice(end, end + 4)
+-            if (prop === '.hot') {
+-              hasHMR = true
+-              const endHot = end + 4 + (source[end + 4] === '?' ? 1 : 0)
+-              if (source.slice(endHot, endHot + 7) === '.accept') {
+-                // further analyze accepted modules
+-                if (source.slice(endHot, endHot + 14) === '.acceptExports') {
+-                  const importAcceptedExports = (orderedAcceptedExports[index] =
+-                    new Set<string>())
+-                  lexAcceptedHmrExports(
+-                    source,
+-                    source.indexOf('(', endHot + 14) + 1,
+-                    importAcceptedExports,
+-                  )
+-                  isPartiallySelfAccepting = true
+-                } else {
+-                  const importAcceptedUrls = (orderedAcceptedUrls[index] =
+-                    new Set<UrlPosition>())
+-                  if (
+-                    lexAcceptedHmrDeps(
+-                      source,
+-                      source.indexOf('(', endHot + 7) + 1,
+-                      importAcceptedUrls,
+-                    )
+-                  ) {
+-                    isSelfAccepting = true
+-                  }
+-                }
+-              }
+-            } else if (prop === '.env') {
+-              hasEnv = true
+-            }
+-            return
+-          } else if (templateLiteralRE.test(rawUrl)) {
++          // import.meta usage is in `scan`
++          if (importSpecifier.type === 'import-meta') return
++
++          const [flags, plainStart, plainEnd] = scan.imports.subarray(index * 3)
++          if (flags & ImportFlag.plainTemplate) {
+             // If the import has backticks but isn't transformed as a glob import
+             // (as there's nothing to glob), check if it's simply a plain string.
+             // If so, we can replace the specifier as a plain string to prevent
+             // an incorrect "cannot be analyzed" warning.
+-            if (!(rawUrl.includes('${') && rawUrl.includes('}'))) {
+-              specifier = rawUrl.replace(templateLiteralRE, '$1')
+-            }
++            specifier = source.slice(plainStart, plainEnd)
+           }
+ 
+           const isDynamicImport = importSpecifier.type === 'dynamic'
+@@ -722,15 +690,8 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+             }
+           } else if (!importer.startsWith(withTrailingSlash(clientDir))) {
+             if (!isInNodeModules(importer)) {
+-              const dynamicIndex = isDynamicImport
+-                ? importSpecifier.dynamicStart
+-                : -1
+               // check @vite-ignore which suppresses dynamic import warning
+-              const hasViteIgnore = hasViteIgnoreRE.test(
+-                // complete expression inside parens
+-                source.slice(dynamicIndex + 1, end),
+-              )
+-              if (!hasViteIgnore) {
++              if (!(flags & ImportFlag.viteIgnore)) {
+                 this.warn(
+                   `\n` +
+                     colors.cyan(importerModule.file) +
+@@ -751,7 +712,7 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+ 
+             if (!ssr) {
+               if (
+-                !urlIsStringRE.test(rawUrl) ||
++                !(flags & ImportFlag.isString) ||
+                 isExplicitImportRequired(rawUrl.slice(1, -1))
+               ) {
+                 needQueryInjectHelper = true
+@@ -775,8 +736,6 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+       const staticImportedUrls = new Set(
+         _orderedImportedUrls.map((url) => removeTimestampQuery(url)),
+       )
+-      const acceptedUrls = mergeAcceptedUrls(orderedAcceptedUrls)
+-      const acceptedExports = mergeAcceptedUrls(orderedAcceptedExports)
+ 
+       // While we always expect to work with ESM, a classic worker is the only
+       // case where it's not ESM and we need to avoid injecting ESM-specific code
+@@ -795,7 +754,7 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+               ? `[self-accepts]`
+               : isPartiallySelfAccepting
+                 ? `[accepts-exports]`
+-                : acceptedUrls.size
++                : acceptedUrls.length
+                   ? `[accepts-deps]`
+                   : `[detected api usage]`
+           } ${prettifyUrl(importer, root)}`,
+@@ -908,7 +867,7 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+       )
+ 
+       if (s) {
+-        return transformStableResult(s, importer, config)
++        return { code: s.toString(), map: null }
+       } else {
+         return source
+       }
+@@ -916,15 +875,6 @@ export function importAnalysisPlugin(config: ResolvedConfig): Plugin {
+   }
+ }
+ 
+-function mergeAcceptedUrls<T>(orderedUrls: Array<Set<T> | undefined>) {
+-  const acceptedUrls = new Set<T>()
+-  for (const urls of orderedUrls) {
+-    if (!urls) continue
+-    for (const url of urls) acceptedUrls.add(url)
+-  }
+-  return acceptedUrls
+-}
+-
+ export function createParseErrorInfo(
+   importer: string,
+   source: string,
+@@ -970,7 +920,7 @@ const interopHelper = (m: any, n: boolean) =>
+ const interopHelperStr = interopHelper.toString().replaceAll('\n', '')
+ 
+ export function interopNamedImports(
+-  str: MagicString,
++  str: Pick<TextEdits, 'original' | 'overwrite' | 'appendLeft' | 'prepend'>,
+   importSpecifier: Import,
+   rewrittenUrl: string,
+   importIndex: number,

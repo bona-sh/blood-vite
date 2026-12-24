@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Integration & Security Parity Test Suite for `blood-vite/worker` inside real Cloudflare `workerd`.
+// Integration & Security Parity Test Suite for blood-vite-worker inside real Cloudflare `workerd`.
 
 import assert from "node:assert/strict";
 import net from "node:net";
@@ -11,8 +11,8 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
-const workerSrcPath = path.join(repoRoot, "packages/blood-vite/src/worker.mjs");
-const wasmPath = path.join(repoRoot, "packages/blood-vite/dist/blood_vite.wasm");
+const workerSrcPath = path.join(repoRoot, "packages/blood-vite-worker/src/worker.mjs");
+const wasmPath = path.join(repoRoot, "packages/blood-vite-worker/dist/blood_vite.wasm");
 
 function findWorkerd() {
   if (process.env.WORKERD_BIN && fs.existsSync(process.env.WORKERD_BIN)) return process.env.WORKERD_BIN;

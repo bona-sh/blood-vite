@@ -1,4 +1,4 @@
-// Vite's own e2e config, with the target swapped in. Lives in the checkout at run time.
+// Vite's own e2e config, with the hooks added. Lives in the checkout at run time.
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -8,6 +8,7 @@ const base = (await import(pathToFileURL(path.join(checkout, "vitest.config.e2e.
 const serve = base.test.projects.find((p) => p.test.name === "serve");
 const setupUtils = path.join(checkout, "playground/vitestSetupUtils.ts");
 
+// The control that must fail everything has no command line, see null-bin.mjs.
 const swapBin = {
   name: "conformance:bin",
   enforce: "pre",

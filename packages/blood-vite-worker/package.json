@@ -1,0 +1,39 @@
+{
+  "name": "blood-vite-worker",
+  "version": "0.2.0",
+  "description": "The first, limited blood-vite engine: serves modules from memory inside a Cloudflare Worker. Not Vite and not a replacement for it.",
+  "keywords": [
+    "blood",
+    "wasm",
+    "cloudflare-workers",
+    "typescript",
+    "jsx"
+  ],
+  "homepage": "https://github.com/julionav/blood-vite/tree/main/packages/blood-vite-worker#readme",
+  "bugs": {
+    "url": "https://github.com/julionav/blood-vite/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/julionav/blood-vite.git",
+    "directory": "packages/blood-vite-worker"
+  },
+  "files": [
+    "src",
+    "types",
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./types/worker.d.ts",
+      "default": "./src/worker.mjs"
+    },
+    "./wasm": "./dist/blood_vite.wasm",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

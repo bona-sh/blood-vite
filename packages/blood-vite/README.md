@@ -1,41 +1,23 @@
-<img src="https://raw.githubusercontent.com/julionav/blood-vite/main/assets/hero-light.png" width="1280" alt="blood-vite: the Vite dev server, rewritten in Blood. Experimental, work in progress.">
+<img src="https://raw.githubusercontent.com/julionav/blood-vite/main/assets/hero-light.png" width="1280" alt="blood-vite: Vite, moving to Blood one module at a time. Experimental, work in progress.">
 
-> **Experimental and a work in progress. Do not use this for real projects yet.** The stock React, Vue, Svelte and vanilla TypeScript templates do not run, and most real-world TypeScript does not compile.
+> **Experimental and a work in progress. Do not use this for real projects yet.** It is an unofficial fork, not made or supported by the Vite team.
 
-**blood-vite** is a reimplementation of the JavaScript part of the **Vite dev server** in [Blood](https://github.com/anomalyco/blood).
+**blood-vite** is the source of [Vite](https://github.com/vitejs/vite) 8.4.5 with parts of its JavaScript moved to [Blood](https://github.com/anomalyco/blood), compiled to WebAssembly. The native parts (Rolldown, Oxc, Lightning CSS) stay as they are. Under 1% of the JavaScript has moved so far, so expect it to behave like Vite 8.4.5, and not to be faster.
 
-```sh
-npm i -D blood-vite
-npx blood-vite
+Put it in the place of `vite`, so that plugins that import `vite` get the same copy:
+
+```json
+{
+  "devDependencies": {
+    "vite": "npm:blood-vite@8.4.501"
+  }
+}
 ```
 
-It targets `vite dev` only — keep Vite installed for `vite build` and `vite preview`.
+Config, plugins and commands stay the same, see [Vite's documentation](https://vite.dev). To try it on a folder without installing it: `npx blood-vite`.
 
-## Usage
+The version number is Vite's with two digits added. The `version` that plugins see is `8.4.5`.
 
-```sh
-# CLI
-npx blood-vite
-npx blood-vite --port 3000 --host
-npx blood-vite --wasm   # force WebAssembly engine (automatic in WebContainer)
-```
+What has moved, what is tested and how to work on it: https://github.com/julionav/blood-vite
 
-```ts
-// Programmatic Vite-compatible JS API
-import { createServer, defineConfig } from "blood-vite";
-
-const server = await createServer({ root: process.cwd() });
-await server.listen();
-server.printUrls();
-```
-
-```ts
-// Cloudflare Workers / Durable Objects (zero node:* imports)
-import wasm from "blood-vite/wasm";
-import { createWorkerDevServer } from "blood-vite/worker";
-
-const devServer = createWorkerDevServer({ wasm, files: vfsMap, cdnUrl: "https://esm.sh/" });
-export default { fetch: (req: Request) => devServer.fetch(req) };
-```
-
-What works, what does not, and how it is tested: https://github.com/julionav/blood-vite
+Report problems [there](https://github.com/julionav/blood-vite/issues), not to Vite. Licenses: [`LICENSE`](LICENSE), [`LICENSE-vite.md`](LICENSE-vite.md) and [`NOTICE.md`](NOTICE.md).

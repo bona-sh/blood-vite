@@ -1,5 +1,0 @@
-{
-  "name": "blood-vite-bench",
-  "version": "1.0.0",
-  "features": ["hmr", "ts", "css", "json", "esm", "webcontainer"]
-}
