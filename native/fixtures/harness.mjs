@@ -39,7 +39,7 @@ export const IMAGE = { accept: "image/avif,image/webp,image/apng,image/svg+xml,i
 export const FETCH = { accept: "*/*", "sec-fetch-dest": "empty", "sec-fetch-mode": "cors", "sec-fetch-site": "same-origin" };
 
 /** The dependencies of an app, installed once from its lockfile. */
-function installed(app) {
+export function installed(app) {
   const from = path.join(here, "apps", app);
   const lock = fs.readFileSync(path.join(from, "package-lock.json"));
   const dir = path.join(installs, `${app}-${sha1(lock).replace(/\W/g, "").slice(0, 8)}`);

@@ -1,6 +1,6 @@
 namespace conf
 
-priv fn proven(source: str) -> str needs { tools.Native, std.sys.Env } {
+priv fn proven(source: str) -> str needs { tools.Native, std.sys.Env, std.sys.Fs } {
     let v = read_static("/work/app/vite.config.ts", source, "development") catch { Unproven { why, at } => return "$why @$at" }
     show(v)
 }
@@ -45,6 +45,21 @@ test "read_static takes what a config file has for certain" {
         assert proven("export default { define: { a: JSON.stringify('x'), b: JSON.stringify({ c: [1, null] }) } }") == "{define:{a:\"\\\"x\\\"\",b:\"{\\\"c\\\":[1,null]}\",},}"
         // Only a problem for who needs it.
         assert proven("export default { build: { rollupOptions: { output: { manualChunks: (id) => id } } } }") == "{build:{rollupOptions:{output:{manualChunks:unknown(`manualChunks`),},},},}"
+    }
+}
+
+test "read_static keeps the rules of JavaScript" {
+    provide { std.sys.Host, tools.Native } {
+        // The last value of a name counts, whole.
+        assert proven("const a = { s: { x: 1, y: 2 }, b: 1 }\nexport default { s: 0, ...a, s: { x: 3 } }") == "{s:{x:3,},b:1,}"
+        assert proven("export default { a: null == undefined, b: null === undefined, c: 'x' == undefined, d: 'a' != 'b' }") == "{a:true,b:false,c:false,d:true,}"
+        assert proven("export default ({ mode }) => { const p = 1\nif (mode === 'x') { return { p: 0 } } else if (mode) { const p = 2\nif (!p) return {} }\nreturn { p } }") == "{p:1,}"
+        assert proven("export default { port: Number('4000') || 1, other: Number(undefined) || 2, none: 0 || 3 }") == "{port:4000,other:2,none:3,}"
+        assert proven("import { fileURLToPath } from 'url'\nexport default { a: fileURLToPath(new URL('.', import.meta.url)), b: fileURLToPath(new URL('../x', import.meta.url)) }") == "{a:\"/work/app/\",b:\"/work/x\",}"
+        assert proven("import { join, dirname } from 'path'\nexport default { a: join(__dirname, '', 'x/'), b: dirname(__filename) }") == "{a:\"/work/app/x/\",b:\"/work/app\",}"
+        assert proven("export default { a: ({}).constructor }") == "{a:unknown(`a`),}"
+        assert proven("export default { a: '1' == true }") == "`==` @20"
+        assert proven("import { type A } from './a'\nexport default {}") == "`./a` @0"
     }
 }
 

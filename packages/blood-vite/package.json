@@ -21,8 +21,8 @@
     "directory": "packages/blood-vite"
   },
   "bin": {
-    "vite": "bin/vite.js",
-    "blood-vite": "bin/vite.js"
+    "vite": "bin/blood-vite",
+    "blood-vite": "bin/blood-vite"
   },
   "files": [
     "bin",
@@ -56,6 +56,9 @@
     },
     "./types/internal/*": null,
     "./package.json": "./package.json"
+  },
+  "scripts": {
+    "postinstall": "node blood/install.js"
   },
   "dependencies": {
     "lightningcss": "^1.33.0",
@@ -117,6 +120,9 @@
     }
   },
   "optionalDependencies": {
+    "blood-vite-darwin-arm64": "8.4.501",
+    "blood-vite-linux-arm64": "8.4.501",
+    "blood-vite-linux-x64": "8.4.501",
     "fsevents": "~2.3.3",
     "napi-windows-process-start-time": "^0.1.0"
   },

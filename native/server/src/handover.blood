@@ -60,15 +60,20 @@ priv fn hand_over(args: Vec<str>, root: str, why: str, port: Option<u16>) -> u8 
             std.sys.Stdio.eprintln("[blood-vite] The native engine does not have $why, and BLOOD_VITE_ENGINE=native does not allow Node.")
             return 1
         }
-        std.sys.Stdio.eprintln("[blood-vite] Node takes over: the native engine does not have $why.")
+        if std.sys.Env.var("BLOOD_VITE_ENGINE") != .Some("print") { std.sys.Stdio.eprintln("[blood-vite] Node takes over: the native engine does not have $why.") }
         note("{\"event\":\"fallback\",\"reason\":${text.quote(why)},\"pid\":${std.sys.Process.pid()}}")
+    }
+    if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("print") {
+        let _ = try std.sys.Stdio.write_out("{\"engine\":\"node\",\"reason\":${text.quote(why)}}\n")
+        return 0
     }
     let .Some(cli) = find_engine(root) else {
         std.sys.Stdio.eprintln("[blood-vite] The Node engine is not there. Install blood-vite or vite in the project.")
         return 1
     }
-    // `env` finds Node, and tells the engine that this was decided.
-    let all: Vec<str> = ["env", "BLOOD_VITE_ENGINE=node", "node", cli]
+    // `env` finds Node. The launcher says which one it runs in. What was set for this program is not for others.
+    let node = std.sys.Env.var("BLOOD_VITE_NODE") ?? "node"
+    let all: Vec<str> = ["env", "-u", "BLOOD_VITE_NODE", "-u", "BLOOD_VITE_PACKAGE", node, cli]
     for a in args { all.push(a.clone()) }
     if port is .Some(p) { for a in ["--port", "$p", "--strictPort"] { all.push(a.clone()) } }
     become("/usr/bin/env", all)

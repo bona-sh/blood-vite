@@ -1,0 +1,334 @@
+#!/usr/bin/env node
+// Who gets a project, the native server or Node? And does the native server read the config to the
+// same values as Vite? Every shape that it takes is also resolved by Vite's own resolveConfig(), and
+// each value is compared. A shape that it does not take has to be refused with the right reason.
+//
+//   node test/decision.test.mjs                 the table, then 400 made up configs
+//   node test/decision.test.mjs --fuzz N        N made up configs; --seed S for others
+//   node test/decision.test.mjs WORD            only the rows with this word in their name
+//   BLOOD_VITE_NATIVE=<file> ...                 this program instead of the built one
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { installed } from "../native/fixtures/harness.mjs";
+import { installAsVite, nativeProgram } from "./package.mjs";
+
+const args = process.argv.slice(2);
+const option = (name) => { const at = args.indexOf(name); return at < 0 ? undefined : Number(args.splice(at, 2)[1]); };
+const seed = option("--seed") ?? 1;
+const fuzz = option("--fuzz") ?? (args.length ? 0 : 400);
+const [only] = args;
+const program = nativeProgram();
+const packageDir = installAsVite();
+const vite = await import(pathToFileURL(path.join(packageDir, "dist/node/index.js")).href);
+const modules = installed("react-ts");
+const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "bv-decision-"));
+process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
+
+const cleanEnv = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+const HTML = '<!doctype html><div id="root"></div><script type="module" src="/src/main.ts"></script>';
+const BASE = { "index.html": HTML, "src/main.ts": "export {}", "package.json": '{"name":"app","private":true,"type":"module"}' };
+const REACT = 'import react from "@vitejs/plugin-react";\n';
+const TS = (body, before = "") => ({ "vite.config.ts": `import { defineConfig } from "vite";\n${before}export default defineConfig(${body});\n` });
+const react = (options = "") => TS(`{ plugins: [react(${options})] }`, REACT);
+const PATH = 'import path from "node:path";\n';
+
+// name, files, the reason that has to be given when it is Node's, and { args, env, cwd, more }.
+// `args` are for the program, `more` the same for resolveConfig().
+const native = null;
+const table = [
+  ["no config", {}, native],
+  ["an empty object", { "vite.config.js": "export default {}" }, native],
+  ["the config of create-vite", react(), native],
+  ["react() without a value", { "vite.config.js": `${REACT}export default { plugins: [react({}), null, false, [undefined]] }` }, native],
+  ["js", { "vite.config.js": `import { defineConfig } from "vite"\n${REACT}export default defineConfig({ plugins: [react()], server: { port: 4000, strictPort: true, host: true } })` }, native],
+  ["mjs before ts", { "vite.config.mjs": "export default { base: '/' , server: { port: 1111 } }", "vite.config.ts": "export default { server: { port: 2222 } }" }, native],
+  ["js before mjs", { "vite.config.js": "export default { server: { port: 1111 } }", "vite.config.mjs": "export default { server: { port: 2222 } }" }, native],
+  ["cts", { "vite.config.cts": "export default { server: { port: 1111 } }" }, native],
+  ["module.exports", { "vite.config.cjs": "module.exports = { server: { port: 1111 } }" }, /a statement that has to run in vite\.config\.cjs:1/],
+  ["a project that is no module", { "package.json": '{"name":"app"}', "vite.config.js": `${PATH}export default { resolve: { alias: { "@": path.resolve(__dirname, "src") } } }` }, native],
+  ["satisfies", { "vite.config.ts": 'import type { UserConfig } from "vite";\nexport default { server: { port: 1234 } } satisfies UserConfig' }, native],
+  ["as", { "vite.config.ts": 'import { type UserConfig } from "vite/types";\nexport default { server: { port: 1234 } } as UserConfig' }, /vite\/types/],
+  ["a variable with the config", { "vite.config.ts": 'import type { UserConfig } from "vite";\nconst config: UserConfig = { server: { port: 1234 } };\nexport default config' }, native],
+
+  ["alias by path.resolve(__dirname)", TS('{ resolve: { alias: { "@": path.resolve(__dirname, "./src"), "~": path.join(__dirname, "src/") } } }', PATH), native],
+  ["alias by import.meta.dirname", TS('{ resolve: { alias: { "@": resolve(import.meta.dirname, "src") } } }', 'import { resolve } from "path";\n'), native],
+  ["alias by fileURLToPath", TS('{ resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)), here: fileURLToPath(new URL(".", import.meta.url)) } } }', 'import { fileURLToPath, URL } from "node:url";\n'), native],
+  ["alias as a list", TS('{ resolve: { alias: [{ find: "a", replacement: "/src/a" }, { find: "b/", replacement: "/src/b/" }] } }'), native],
+  ["alias with an expression", TS('{ resolve: { alias: [{ find: /^a/, replacement: "/src/a" }] } }'), /`resolve\.alias` in vite\.config\.ts/],
+  ["alias with a resolver", TS('{ resolve: { alias: [{ find: "a", replacement: "/src/a", customResolver() {} }] } }'), /`resolve\.alias`/],
+  ["alias in the current folder", TS('{ resolve: { alias: { "@": path.resolve("src") } } }', PATH), /a path from the current folder/],
+  ["dirname of a file", TS('{ resolve: { alias: { up: path.dirname(__dirname), own: path.dirname(__filename) } } }', PATH), native],
+  ["empty parts of a path", TS('{ resolve: { alias: { a: path.join(__dirname, "", "src"), b: path.resolve(__dirname, ""), c: path.join(__dirname, "..", "x//y/./z") } } }', PATH), native],
+  ["resolve.dedupe", TS('{ resolve: { dedupe: ["react"] } }'), /`resolve\.dedupe`/],
+  ["resolve.conditions", TS('{ resolve: { conditions: ["x"] } }'), /`resolve\.conditions`/],
+
+  ["a name twice", TS('{ server: { host: true, port: 1 }, server: { port: 2 } }'), native],
+  ["a spread after a name", TS('{ server: { host: true }, ...shared, base: "/" }', 'const shared = { server: { port: 3000 }, base: "/x/" };\n'), native],
+  ["a spread before a name", TS('{ ...shared, server: { ...shared.server, strictPort: true } }', 'const shared = { server: { port: 3000, host: "127.0.0.1" } };\n'), native],
+  ["a spread with a condition", TS('{ ...(process.env.CI ? { server: { port: 1 } } : {}), ...(false && { base: "/x" }) }'), native],
+  ["a spread of an unknown thing", TS('{ ...shared }', 'import { shared } from "./shared";\n'), /`\.\/shared`/],
+  ["__proto__", TS('{ __proto__: { server: { port: 1 } } }'), /`__proto__`/],
+  ["a getter", TS('{ get server() { return { port: 1 } } }'), /a computed name/],
+  ["a number as a name", TS('{ define: { b: 1, 1: 2 } }'), /a name that is no text/],
+  ["a number as text as a name", TS('{ define: { b: 1, "1": 2 } }'), /a name that is a number/],
+  ["a method of every object", TS('{ base: shared.constructor ? "/x/" : "/" }', "const shared = {};\n"), /`\.constructor`/],
+
+  ["a function of command and mode", { "vite.config.ts": 'import { defineConfig } from "vite";\nexport default defineConfig(({ command, mode }) => ({ base: command === "build" ? "/x/" : "/", define: { __MODE__: JSON.stringify(mode) } }))' }, native],
+  ["the same with --mode", { "vite.config.ts": 'export default ({ mode }) => ({ define: { __MODE__: JSON.stringify(mode) }, server: { port: mode === "staging" ? 1 : 2 } })' }, native, { args: ["--mode", "staging"], more: { mode: "staging" } }],
+  ["an async function", { "vite.config.ts": "export default async (env) => { const port = 3000; return { server: { port }, define: { a: JSON.stringify(env.isPreview) } } }" }, native],
+  ["if in a function", { "vite.config.ts": 'export default ({ command, mode }) => { const port = 1; if (command === "build") { const port = 9; return { base: "/x/" } } else if (mode === "development") { const port = 2; if (port) return { server: { port } } } return { server: { port } } }' }, native],
+  ["a block that goes on", { "vite.config.ts": 'export default ({ mode }) => { const port = 1; if (mode) { const port = 2 } return { server: { port } } }' }, native],
+  ["the mode in the file", TS('{ mode: "staging", define: { a: "import.meta.env.MODE" } }'), native],
+  ["a function with a statement", { "vite.config.ts": 'export default () => { console.log("hi"); return {} }' }, /a statement that has to run in vite\.config\.ts:1/],
+  ["a statement at the top", { "vite.config.ts": "process.env.X = '1'\nexport default {}" }, /a statement that has to run in vite\.config\.ts:1/],
+  ["let", { "vite.config.ts": "let port = 1\nexport default { server: { port } }" }, /a variable that can change/],
+  ["await", { "vite.config.ts": 'const x = await import("./x.js")\nexport default {}' }, /vite\.config\.ts:1/],
+
+  ["a port from the environment", TS('{ server: { port: Number(process.env.PORT) || 3000 } }'), native],
+  ["a port that is set there", TS('{ server: { port: parseInt(process.env.PORT ?? "5173", 10) } }'), native, { env: { PORT: "4321" } }],
+  ["a port that is no number", TS('{ server: { port: Number(process.env.PORT) || 3000 } }'), /a number that is made of this/, { env: { PORT: "x" } }],
+  ["a variable compared with null", TS('{ base: process.env.NOPE == null ? "/" : "/x/", server: { port: process.env.HOME != undefined ? 1 : 2 } }'), native],
+  ["a comparison that converts", TS('{ base: "1" == true ? "/x/" : "/" }'), /`==`/],
+  ["NODE_ENV in the file", TS('{ define: { env: JSON.stringify(process.env.NODE_ENV), dev: process.env.NODE_ENV !== "production" } }'), native],
+  ["loadEnv", { "vite.config.ts": 'import { defineConfig, loadEnv } from "vite";\nexport default defineConfig(({ mode }) => { const env = loadEnv(mode, process.cwd(), ""); return { server: { port: Number(env.PORT) }, define: { "process.env.API": JSON.stringify(env.API), nope: JSON.stringify(env.NOPE), e: JSON.stringify(env.NODE_ENV), home: JSON.stringify(env.HOME) } } })', ".env": "PORT=4001\nAPI=a", ".env.development": "API=\"${PORT}/x\"" }, native],
+  ["loadEnv with prefixes", { "vite.config.ts": 'import { loadEnv } from "vite";\nexport default ({ mode }) => ({ define: { a: JSON.stringify(loadEnv(mode, import.meta.dirname, ["A_", "B_"])), b: JSON.stringify(loadEnv(mode, "env")) } })', ".env": "A_1=1\nB_2=2\nC_3=3", "env/.env": "VITE_X=9" }, native],
+  ["the whole environment", TS('{ define: { "process.env": process.env } }'), /`define\.process\.env`|process/],
+  ["--port over the file", TS("{ server: { port: 1 } }"), native, { args: ["--port", "7000", "--host", "0.0.0.0", "--cors"], more: { server: { port: 7000, host: "0.0.0.0", cors: true } } }],
+
+  [".env files", { ".env": "VITE_A=1\nVITE_B=${VITE_A}2 # c\nSECRET=x", ".env.local": 'VITE_A="q\\nr"', ".env.development": "VITE_C='$x'", ".env.production": "VITE_A=no" }, native],
+  ["envPrefix and envDir", { ...TS('{ envDir: "./env", envPrefix: ["APP_", "PUB_"] }'), "env/.env": "APP_A=1\nPUB_B=2\nVITE_C=3", ".env": "APP_A=9" }, native],
+  ["NODE_ENV in .env", { ".env": "NODE_ENV=production" }, /NODE_ENV in a \.env file/],
+  ["an environment variable with the prefix", {}, native, { env: { VITE_FROM_SHELL: "a\"b" } }],
+
+  ["define", TS('{ define: { __A__: 1, __B__: "x", __C__: JSON.stringify({ a: [1, null, true], b: "é" }), "import.meta.env.FOO": "1", __D__: { a: "b" }, __E__: null, __F__: undefined, __G__: JSON.stringify("v") } }'), native],
+  ["define with a number to write again", TS("{ define: { a: 1.50 } }"), /`define\.a`/],
+  ["publicDir, cacheDir, envDir", TS('{ publicDir: "static", cacheDir: ".cache/vite", envDir: ".." }'), native],
+  ["publicDir: false", TS("{ publicDir: false }"), native],
+  ["root", { ...TS('{ root: "app" }'), "app/index.html": HTML, "app/.env": "VITE_X=1" }, native],
+  ["root on the command line", { "app/index.html": HTML, "app/vite.config.js": "export default { server: { port: 9 } }" }, native, { args: ["app"], more: { root: "app" } }],
+  ["--config in another folder", { "conf/my.config.js": `${REACT}export default { plugins: [react()], server: { port: 77 } }` }, native, { args: ["--config", "conf/my.config.js"], more: { configFile: "conf/my.config.js" } }],
+  ["base", TS('{ base: "/app/" }'), /the base `\/app\/`/],
+  ["--base", {}, /the base `\/app`/, { args: ["--base", "/app"] }],
+  ["base for the build only", { "vite.config.ts": 'export default ({ command }) => ({ base: command === "serve" ? "/" : "/repo/" })' }, native],
+
+  ["options for the build", TS('{ build: { outDir: "../out", target: "es2020", sourcemap: true, minify: "terser", cssMinify: false, lib: { entry: "src/main.ts" }, rollupOptions: { external: ["react"], output: { manualChunks: (id) => id, globals: { react: "React" } } } } }'), native],
+  ["pages of the build", { ...TS('{ build: { rolldownOptions: { input: { main: resolve(import.meta.dirname, "index.html"), other: resolve(__dirname, "other/index.html") } } } }', 'import { resolve } from "node:path";\n'), "other/index.html": HTML }, native],
+  ["the old name with the new one", TS('{ build: { rolldownOptions: { input: "index.html" }, rollupOptions: { input: "src/main.ts" } } }'), native],
+  ["an input that is not there", TS('{ build: { rollupOptions: { input: "nope.html" } } }'), /rolldownOptions\.input/],
+  ["an output folder in the options", TS('{ build: { rollupOptions: { output: { dir: "x" } } } }'), /rolldownOptions\.output/],
+  ["options of the build from a call", TS("{ build: { rollupOptions: make() } }", "const make = () => ({ input: 'x' });\n"), /a function in vite\.config\.ts:2/],
+  ["assetsInlineLimit", TS("{ build: { assetsInlineLimit: 0 } }"), native],
+  ["assetsInlineLimit as a function", TS("{ build: { assetsInlineLimit: () => false } }"), /assetsInlineLimit/],
+  ["preview and test", { "vite.config.ts": `import { defineConfig } from "vitest/config";\n${REACT}export default defineConfig({ plugins: [react()], preview: { port: 1, proxy: { "/a": "http://x" } }, test: { environment: "jsdom", globals: true, exclude: ["a"] } })` }, native],
+
+  ["server options", TS('{ server: { host: "0.0.0.0", port: 5000, strictPort: false, cors: false, open: false, allowedHosts: ["a.test", ".b.test"], headers: { "X-A": "b" }, hmr: { overlay: false }, warmup: { clientFiles: ["./src/*.ts"] }, fs: { strict: false, allow: [".."] } } }'), native],
+  ["allowedHosts: true", TS("{ server: { allowedHosts: true, host: false } }"), native],
+  ["server.proxy", TS('{ server: { proxy: { "/api": "http://localhost:3000" } } }'), /`server\.proxy` in vite\.config\.ts/],
+  ["server.hmr: false", TS("{ server: { hmr: false } }"), /`server\.hmr`/],
+  ["server.hmr.port", TS("{ server: { hmr: { port: 1 } } }"), /`server\.hmr\.port`/],
+  ["server.https", TS("{ server: { https: {} } }"), /`server\.https`/],
+  ["server.open", TS("{ server: { open: true } }"), /`server\.open`/],
+  ["server.fs.deny", TS('{ server: { fs: { deny: [".env"] } } }'), /`server\.fs\.deny`/],
+  ["server.watch", TS("{ server: { watch: { usePolling: true } } }"), /`server\.watch`/],
+  ["--open", {}, /`--open`/, { args: ["--open"] }],
+  ["--debug", {}, /`--debug`/, { args: ["--debug"] }],
+  ["an unknown option", {}, /`--nope`/, { args: ["--nope"] }],
+  ["DEBUG", {}, /DEBUG=vite:\*/, { env: { DEBUG: "vite:*" } }],
+  ["NODE_ENV=production", {}, /NODE_ENV=production/, { env: { NODE_ENV: "production" } }],
+  ["NODE_ENV=test", {}, native, { env: { NODE_ENV: "test" } }],
+  ["code in NODE_OPTIONS", {}, /NODE_OPTIONS with --import/, { env: { NODE_OPTIONS: "--max-old-space-size=100 --import ./x.mjs" } }],
+  ["memory in NODE_OPTIONS", {}, native, { env: { NODE_OPTIONS: "--max-old-space-size=4000" } }],
+  ["log level and screen", TS('{ logLevel: "warn", clearScreen: false }'), native],
+  ["the same on the command line", TS('{ logLevel: "warn", clearScreen: true }'), native, { args: ["-l", "error", "--no-clearScreen"], more: { logLevel: "error", clearScreen: false } }],
+
+  ...["css", "json", "html", "esbuild", "oxc", "optimizeDeps", "ssr", "worker", "experimental", "environments", "builder", "legacy", "future", "assetsInclude", "customLogger", "appType", "devtools", "input", "notAnOption"].map((key) =>
+    [`the option ${key}`, TS(`{ ${key}: {} }`), new RegExp(`\`${key}\` in vite\\.config\\.ts`)]),
+  ["another plugin", { "vite.config.ts": 'import vue from "@vitejs/plugin-vue";\nexport default { plugins: [vue()] }' }, /`@vitejs\/plugin-vue` in vite\.config\.ts:1/],
+  ["another plugin beside react", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss()] }` }, /`@tailwindcss\/vite` in vite\.config\.ts:2/],
+  ["a plugin in the file", { "vite.config.ts": `${REACT}export default { plugins: [react(), { name: "own", transform: (code) => code }] }` }, /a plugin in vite\.config\.ts/],
+  ["react with options", react('{ jsxRuntime: "classic" }'), /`@vitejs\/plugin-react` with options/],
+  ["react with the compiler", react("{ compiler: true }"), /`@vitejs\/plugin-react` with options/],
+  ["react twice", TS("{ plugins: [react(), react()] }", REACT), /twice/],
+  ["react for the build only", { "vite.config.ts": `${REACT}export default ({ command }) => ({ plugins: [command === "build" && react()] })` }, native],
+  ["react that is not installed", { ...react(), "node_modules/.keep": "" }, /in a version that is not known/, { without: ["@vitejs"] }],
+  ["a patched react", react(), /in a version that is not known/, { patch: { "@vitejs/plugin-react/dist/index.js": (s) => s.replace("return plugins;", "return plugins.slice();") } }],
+  ["a patched runtime of react", react(), /in a version that is not known/, { patch: { "@vitejs/plugin-react/dist/refresh-runtime.js": (s) => `${s} ` } }],
+  ["react with another entry", react(), /in a version that is not known/, { patch: { "@vitejs/plugin-react/package.json": (s) => s.replace('"./dist/index.js"', '"./dist/other.js"') } }],
+  ["a config with a syntax error", { "vite.config.ts": "export default {" }, /a syntax error in vite\.config\.ts/],
+  ["a config that is not there", {}, /the config file `nope\.ts`/, { args: ["-c", "nope.ts"] }],
+
+  ["postcss.config.js", { "postcss.config.js": "export default {}" }, /PostCSS \(postcss\.config\.js\)/],
+  ["tailwind by PostCSS", { "postcss.config.cjs": "module.exports = { plugins: { tailwindcss: {} } }", "tailwind.config.js": "" }, /PostCSS \(postcss\.config\.cjs\)/],
+  [".postcssrc.json", { ".postcssrc.json": "{}" }, /PostCSS \(\.postcssrc\.json\)/],
+  ["postcss in package.json", { "package.json": '{"name":"a","postcss":{}}' }, /PostCSS \(package\.json\)/],
+  ["postcss.config above, in the workspace", { "pnpm-workspace.yaml": "packages: [app]", "postcss.config.mjs": "", "app/index.html": HTML, "app/package.json": "{}" }, /PostCSS \(\.\.\/postcss\.config\.mjs\)/, { cwd: "app" }],
+  ["postcss.config above the workspace", { "postcss.config.mjs": "", "w/pnpm-workspace.yaml": "packages: [app]", "w/app/index.html": HTML, "w/app/package.json": "{}" }, native, { cwd: "w/app" }],
+
+  ["a workspace of npm", { "package.json": '{"workspaces":["packages/*"]}', "packages/app/index.html": HTML, "packages/app/package.json": "{}", "packages/app/vite.config.js": "export default {}" }, native, { cwd: "packages/app" }],
+  ["a workspace of pnpm", { "pnpm-workspace.yaml": "packages: ['*']", "app/index.html": HTML, "app/package.json": "{}", ...{ "app/vite.config.ts": react()["vite.config.ts"] } }, native, { cwd: "app" }],
+  ["pnpm with its store elsewhere", { "node_modules/.modules.yaml": JSON.stringify({ virtualStoreDir: "../../store" }), ".npmrc": "" }, native],
+  ["Plug'n'Play", { ".pnp.cjs": "" }, /Plug'n'Play/],
+  ["no package.json", { "package.json": null }, native],
+  ["a broken package.json", { "package.json": "{", "vite.config.js": "export default {}" }, /package\.json/],
+  ["a folder with a #", {}, /`#`/, { folder: "a#b" }],
+];
+
+let number = 0;
+function make(files, { folder, cwd = ".", without = [], patch = {} } = {}) {
+  const top = path.join(tmp, folder ?? String(++number), "project");
+  for (const [name, text] of Object.entries({ ...BASE, ...files })) {
+    if (text === null) continue;
+    fs.mkdirSync(path.dirname(path.join(top, name)), { recursive: true });
+    fs.writeFileSync(path.join(top, name), text);
+  }
+  const root = path.join(top, cwd);
+  const into = path.join(top, "node_modules");
+  fs.mkdirSync(path.join(into, "@vitejs"), { recursive: true });
+  fs.symlinkSync(packageDir, path.join(into, "vite"));
+  fs.symlinkSync(path.join(modules, "react"), path.join(into, "react"));
+  if (!without.includes("@vitejs")) fs.cpSync(path.join(modules, "@vitejs/plugin-react"), path.join(into, "@vitejs/plugin-react"), { recursive: true });
+  // What the plugin imports, and vitest's defineConfig, which is Vite's
+  fs.symlinkSync(path.join(modules, "@rolldown"), path.join(into, "@rolldown"));
+  fs.mkdirSync(path.join(into, "vitest"));
+  fs.writeFileSync(path.join(into, "vitest/package.json"), '{"name":"vitest","type":"module","exports":{"./config":"./config.js"}}');
+  fs.writeFileSync(path.join(into, "vitest/config.js"), 'export { defineConfig } from "vite";');
+  for (const [name, change] of Object.entries(patch)) {
+    const file = path.join(into, name);
+    const before = fs.readFileSync(file, "utf8");
+    if (change(before) === before) throw new Error(`the patch of ${name} changes nothing`);
+    fs.writeFileSync(file, change(before));
+  }
+  return root;
+}
+
+/** What the program says about a project: { engine, reason } or { engine, config }. */
+function decide(root, { args = [], env = {} } = {}) {
+  const out = execFileSync(program, args, { cwd: root, env: { ...cleanEnv, ...env, BLOOD_VITE_ENGINE: "print", BLOOD_VITE_PACKAGE: packageDir }, encoding: "utf8", timeout: 20_000 });
+  return JSON.parse(out);
+}
+
+const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1)));
+
+/** The same values from Vite. */
+async function resolve(root, { more = {}, env = {} } = {}) {
+  const before = { ...process.env };
+  const cwd = process.cwd();
+  const replace = (all) => { for (const k of Object.keys(process.env)) delete process.env[k]; Object.assign(process.env, all); };
+  replace({ ...cleanEnv, ...env });
+  process.chdir(root);
+  try {
+    const quiet = { info() {}, warn() {}, warnOnce() {}, error() {}, clearScreen() {}, hasErrorLogged: () => false };
+    const c = await vite.resolveConfig({ customLogger: quiet, ...more }, "serve");
+    // As createServer() does it
+    const host = c.server.host;
+    const input = c.build.rolldownOptions.input;
+    return {
+      root: c.root, base: c.base, mode: c.mode, nodeEnv: process.env.NODE_ENV, configFile: c.configFile ?? "", publicDir: c.publicDir, cacheDir: c.cacheDir,
+      outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"),
+      strictPort: !!c.server.strictPort, cors: c.server.cors !== false, allHosts: c.server.allowedHosts === true, overlay: c.server.hmr?.overlay !== false, fsStrict: c.server.fs.strict !== false,
+      forwardConsole: !!(c.server.forwardConsole?.enabled ?? c.server.forwardConsole), clearScreen: c.clearScreen !== false,
+      port: c.server.port, inlineLimit: c.build.assetsInlineLimit, host: host === undefined ? null : host, logLevel: c.logLevel ?? "info",
+      envPrefix: [c.envPrefix ?? "VITE_"].flat(), allowedHosts: c.server.allowedHosts === true ? [] : c.server.allowedHosts, fsAllow: c.server.fs.allow,
+      input: input ? (typeof input === "string" ? [input] : Object.values(input)).map((f) => path.resolve(c.root, f)) : [],
+      env: sorted(Object.fromEntries(Object.entries(c.env).map(([k, v]) => [k, JSON.stringify(v)]))),
+      define: sorted(Object.fromEntries(Object.entries(c.define ?? {}).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v) ?? "undefined"]))),
+      headers: c.server.headers ?? {}, alias: c.resolve.alias.filter((a) => typeof a.find === "string").map((a) => [a.find, a.replacement]),
+    };
+  } finally {
+    process.chdir(cwd);
+    replace(before);
+  }
+}
+
+/** Every value that is not the same, as text. */
+function differences(ours, theirs) {
+  const { force, ...mine } = ours;
+  mine.react = !!mine.react;
+  mine.env = sorted(mine.env);
+  mine.define = sorted(mine.define);
+  // Vite adds the name in `host` more than once.
+  for (const one of [mine, theirs]) one.allowedHosts = one.allHosts ? [] : [...new Set(one.allowedHosts)];
+  const out = [];
+  for (const key of new Set([...Object.keys(mine), ...Object.keys(theirs)])) {
+    const [a, b] = [mine, theirs].map((o) => JSON.stringify(o[key]));
+    if (a !== b) out.push(`${key}: ${a}, in Vite ${b}`);
+  }
+  return out;
+}
+
+let failures = 0;
+let taken = 0;
+const fail = (name, why) => { failures++; console.log(`  FAIL ${name}\n         ${why}`); };
+const rows = table.filter(([name]) => !only || name.includes(only));
+for (const [name, files, reason, how = {}] of rows) {
+  try {
+    const root = make(files, how);
+    const said = decide(root, how);
+    if (reason) {
+      if (said.engine !== "node") fail(name, "the native server takes it");
+      else if (!reason.test(said.reason)) fail(name, `the reason is "${said.reason}"`);
+      continue;
+    }
+    if (said.engine !== "native") { fail(name, `Node has to do it because of ${said.reason}`); continue; }
+    taken++;
+    const wrong = differences(said.config, await resolve(root, how));
+    if (wrong.length) fail(name, wrong.join("\n         "));
+  } catch (error) {
+    fail(name, error.stack);
+  }
+}
+console.log(`${rows.length - failures} of ${rows.length} shapes as they should be: ${taken} are taken and read as Vite reads them, ${rows.length - taken} are for Node.`);
+
+// ---------------------------------------------------------------- made up configs
+
+let state = seed;
+const random = (n) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return Math.floor((state / 2 ** 32) * n); };
+const pick = (list) => list[random(list.length)];
+const some = (list) => list.filter(() => random(3) === 0);
+const texts = () => pick(['"/"', '"src"', '"./src"', '"../x"', '""', "`a${port}b`", "mode", 'command + "x"', "process.env.NOPE", "process.env.SET", "__dirname", "import.meta.dirname", 'process.env.NOPE ?? "d"', 'process.env.SET || "e"']);
+const paths = () => pick([() => `path.resolve(__dirname, ${texts()})`, () => `path.join(__dirname, ${texts()}, ${texts()})`, () => "path.dirname(__filename)", () => 'fileURLToPath(new URL("./src/", import.meta.url))', () => `path.resolve(${texts()}, "/abs", ${texts()})`])();
+const conditions = () => pick(['mode === "development"', 'command !== "serve"', "process.env.NOPE", "process.env.SET", "process.env.NOPE == null", "!port", "port", '"a" == "a"', "undefined === null", "!!shared.server", "shared.nope", 'process.env.NODE_ENV === "development"']);
+const wrap = (value) => pick([value, value, value, `${conditions()} ? ${value} : ${value}`, `(${value})`]);
+const text = () => wrap(texts());
+const flag = () => pick(["true", "false", `!!${conditions().startsWith("(") ? "1" : "port"}`, `!(${conditions()})`, "undefined"]);
+const ports = () => wrap(pick(["port", "4000", "Number(process.env.NUM)", "parseInt(process.env.NUM, 10)", "Number(process.env.NOPE) || 5", "undefined", "shared.server.port"]));
+const object = (parts) => `{ ${parts.filter(Boolean).join(", ")} }`;
+const servers = () => object([...some([`port: ${ports()}`, `strictPort: ${flag()}`, `host: ${pick(["true", '"0.0.0.0"', "undefined", "false"])}`, `cors: ${pick(["true", "false"])}`, `allowedHosts: ${pick(["[]", '["x.test"]', "true"])}`, "...shared.server", `hmr: { overlay: ${flag()} }`, `fs: { strict: ${pick(["true", "false"])}, allow: [${text()}, "."] }`]), random(4) ? "" : "port"]);
+const configs = () => {
+  const parts = some([
+    () => `server: ${servers()}`, () => `server: ${servers()}`, () => "...shared", () => `...(${conditions()} && { server: ${servers()} })`, () => `...(${conditions()} ? { publicDir: ${text()} } : null)`,
+    () => `resolve: { alias: { "@": ${wrap(paths())}, ...(${conditions()} ? { "b": ${paths()} } : {}), "c": ${texts()} } }`, () => `resolve: { alias: [{ find: "a", replacement: ${paths()} }] }`,
+    () => `define: { a: ${text()}, b: JSON.stringify(${text()}), c: JSON.stringify({ x: ${text()}, y: [port, null] }), d: ${flag()}, "a": ${pick(["1", "null", '"z"'])} }`,
+    () => `publicDir: ${pick([text(), "false"])}`, () => `cacheDir: ${text()}`, () => `envDir: ${text()}`, () => 'envPrefix: ["VITE_", "MY_"]', () => `logLevel: ${pick(['"warn"', "undefined"])}`,
+    () => `clearScreen: ${flag()}`, () => `build: { outDir: ${text()}, assetsInlineLimit: ${ports()} }`, () => `plugins: [${pick(["react()", "false", `${conditions()} && react()`, "[react()]"])}]`, () => `mode: ${pick(['"development"', '"other"', "mode"])}`,
+  ]).map((part) => part());
+  const body = object(parts);
+  const top = pick([(b) => `export default defineConfig(({ mode, command }) => (${b}))`, (b) => `export default ({ command, mode }) => { const env = loadEnv(mode, process.cwd(), ""); if (${conditions()}) { return ${b} } return ${object(parts.toReversed())} }`, (b) => `export default defineConfig(async ({ command, mode }) => { return ${b} })`]);
+  return `${REACT}${PATH}import { fileURLToPath } from "node:url";\nimport { defineConfig, loadEnv } from "vite";\nconst port = 3000;\nconst shared = { server: { port: 9, host: true, strictPort: true }, publicDir: "pub" };\n${top(body)}\n`;
+};
+let same = 0;
+const reasons = new Map();
+for (let i = 0; i < fuzz; i++) {
+  const source = configs();
+  const root = make({ "vite.config.js": source, ".env": "VITE_E=1\nMY_E=2" });
+  const how = { env: { SET: "/set", NUM: "4567" } };
+  let theirs;
+  try { theirs = await resolve(root, how); } catch (error) { theirs = error; }
+  const said = decide(root, how);
+  if (said.engine === "node") {
+    const kind = said.reason.replace(/:\d+$/, "").replace(/ in vite\.config\.js.*/, "");
+    reasons.set(kind, (reasons.get(kind) ?? 0) + 1);
+  } else if (theirs instanceof Error) fail(`made up config ${i}`, `Vite refuses it, ${theirs.message}:\n${source}`);
+  else {
+    const wrong = differences(said.config, theirs);
+    if (wrong.length) fail(`made up config ${i}`, `${wrong.join("\n         ")}\n${source}`);
+    else same++;
+  }
+  fs.rmSync(path.dirname(root), { recursive: true, force: true });
+  if (failures > 12) break;
+}
+if (fuzz) console.log(`${fuzz} made up configs (seed ${seed}): ${same} read as Vite reads them, ${[...reasons.values()].reduce((a, b) => a + b, 0)} refused:\n  ${[...reasons].sort((a, b) => b[1] - a[1]).map(([r, n]) => `${n} ${r}`).join("\n  ")}`);
+process.exit(failures ? 1 : 0);

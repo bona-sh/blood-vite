@@ -15,9 +15,28 @@ const cache = path.join(repoRoot, ".conformance");
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 export const { name: PACKAGE, version: VERSION } = readJson(path.join(packageDir, "package.json"));
 
+/** The built native program for this system, or the one that BLOOD_VITE_NATIVE names. */
+export function nativeProgram() {
+  const file = path.resolve(process.env.BLOOD_VITE_NATIVE || path.join(repoRoot, `packages/blood-vite-${process.platform}-${process.arch}/bin/blood-vite`));
+  if (!fs.existsSync(file)) throw new Error(`${file} is not there. Run: node scripts/build.mjs --native`);
+  return file;
+}
+
+/** The package with the native program for this system. There is none for some, and then Node serves everything. */
+export const NATIVE_PACKAGE = `blood-vite-${process.platform}-${process.arch}`;
+export const nativeDir = path.join(repoRoot, "packages", NATIVE_PACKAGE);
+export const hasNative = fs.existsSync(path.join(nativeDir, "package.json"));
+
+/** Packs it, or answers null when there is none for this system. */
+export function packNative() {
+  if (!hasNative) return null;
+  if (!fs.existsSync(path.join(nativeDir, "bin/blood-vite"))) throw new Error(`${nativeDir} is not built. Run: node scripts/build.mjs --native`);
+  return pack(nativeDir);
+}
+
 /** Packs the package. The file name holds a hash of the contents. */
-export function pack() {
-  if (!fs.existsSync(path.join(packageDir, "dist/node/index.js"))) throw new Error("packages/blood-vite is not built. Run: node scripts/build.mjs");
+export function pack(packageDir = path.join(repoRoot, "packages/blood-vite")) {
+  if (path.basename(packageDir) === PACKAGE && !fs.existsSync(path.join(packageDir, "dist/node/index.js"))) throw new Error("packages/blood-vite is not built. Run: node scripts/build.mjs");
   const out = path.join(cache, "tarballs");
   fs.mkdirSync(out, { recursive: true });
   const tmp = fs.mkdtempSync(path.join(out, "pack-"));
@@ -33,14 +52,20 @@ export function pack() {
   }
 }
 
+/**
+ * What to install to have both. From npm the second comes with the first, for which it has to be
+ * published, so here it is named.
+ */
+export const dependencies = () => ({ vite: `file:${pack()}`, ...(hasNative && { [NATIVE_PACKAGE]: `file:${packNative()}` }) });
+
 /** A project where `vite` is the packed blood-vite, cached per tarball. Answers node_modules/vite. */
-export function installAsVite(tarball = pack()) {
-  const dir = path.join(cache, "installed", path.basename(tarball, ".tgz"));
+export function installAsVite(wanted = dependencies()) {
+  const dir = path.join(cache, "installed", Object.values(wanted).map((file) => path.basename(file, ".tgz")).join("+"));
   const vite = path.join(dir, "node_modules/vite");
   if (!fs.existsSync(path.join(dir, "ready"))) {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ private: true, type: "module", dependencies: { vite: `file:${tarball}` } }));
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ private: true, type: "module", dependencies: wanted }));
     execFileSync("npm", ["install", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: dir, stdio: ["ignore", "ignore", "inherit"] });
     assertOurs(vite);
     fs.writeFileSync(path.join(dir, "ready"), "");
@@ -73,6 +98,15 @@ export function assertOurs(dir) {
   // Started as a command, which also needs the permission to run it.
   const says = execFileSync(path.join(dir, "bin/vite.js"), ["--version"], { encoding: "utf8" });
   if (!says.startsWith(`${PACKAGE}/${VERSION} `)) throw new Error(`${dir} is not ${PACKAGE}@${VERSION}, it says ${says}`);
+}
+
+/** Is the command of an installed copy the native program itself, and not the script that starts it? */
+export function isNativeCommand(dir) {
+  const head = Buffer.alloc(4);
+  const fd = fs.openSync(path.join(dir, "bin/blood-vite"), "r");
+  fs.readSync(fd, head, 0, 4, 0);
+  fs.closeSync(fd);
+  return head.toString("latin1") !== "#!/u";
 }
 
 /** Every folder under node_modules that is a package called vite, links not followed. */

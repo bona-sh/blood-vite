@@ -6,10 +6,16 @@ pub fn main() -> u8 {
         let begun = std.sys.Clock.now()
         std.sys.Process.ignore_sigpipe()
         let args = std.os.args()
+        // For who installs it: does it run here, and which one is it?
+        if args.len() == 1 && args[0] == "--native-version" { let _ = try std.sys.Stdio.write_out("${conf.VERSION}\n"); return 0 }
         let cwd = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("The folder it was started in is gone."); return 1 } }
         if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("node") { return hand_over(args, cwd, "", .None) }
         let cli = conf.read_cli(args) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
         let config = conf.load(cli, cwd) catch { conf.Decline { why, quiet, .. } => return hand_over(args, cwd, if quiet { "" } else { why }, .None) }
+        if std.sys.Env.var("BLOOD_VITE_ENGINE") == .Some("print") {
+            let _ = try std.sys.Stdio.write_out("{\"engine\":\"native\",\"config\":${config.to_json()}}\n")
+            return 0
+        }
         let end = serve_project(cli, config, cwd, begun)
         match end {
             .Exit(code) => code
@@ -83,13 +89,14 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
         if lock is .Some(mine) { let held = mine.clone(); held.publish(c, .Some((l.local.clone(), l.network.clone()))); lock = .Some(held) }
         let begin = deps.look(site)
         if again {
+            note("{\"event\":\"restart\",\"engine\":\"native\",\"pid\":${std.sys.Process.pid()},\"port\":${l.port},\"config\":${c.to_json()}}")
             t.info("${t.stamp(.Info)} server restarted.")
             if moved { t.info(""); print_urls(l, c, t) }
         } else {
-            note("{\"event\":\"listen\",\"engine\":\"native\",\"pid\":${std.sys.Process.pid()},\"port\":${l.port}}")
+            note("{\"event\":\"listen\",\"engine\":\"native\",\"pid\":${std.sys.Process.pid()},\"port\":${l.port},\"config\":${c.to_json()}}")
             let mode = if c.cli_mode is .Some(m) && m != "development" { "  ${t.on_green(" ${t.bold(m)} ")}" } else { "" }
             let ms = (std.sys.Clock.now() - begun + 999999) / 1000000
-            t.info("\n  ${t.green("${t.bold("VITE")} v${conf.VERSION}")}$mode  ${t.dim("ready in ${t.reset(t.bold("$ms"))} ms")}\n")
+            t.info("\n  ${t.green("${t.bold(c.product)} v${c.version}")}$mode  ${t.dim("ready in ${t.reset(t.bold("$ms"))} ms")}\n")
             print_urls(l, c, t)
         }
         let next: Option<conf.Config> = .None

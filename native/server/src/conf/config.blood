@@ -59,6 +59,41 @@ pub struct Config {
     react: str
     /// Bundle the dependencies again
     force: bool
+    /// `build.rolldownOptions.input`: full paths. Empty for all pages.
+    input: Vec<str>
+    /// What the terminal says it is
+    product: str
+    version: str
+}
+
+/// What the file, the command line and the environment came to, for the tests that compare it with Vite.
+pub fn Config.to_json(c: Config) -> str {
+    let out: str = "{"
+    for (name, value) in [
+        ("root", c.root.clone()), ("base", c.base.clone()), ("mode", c.mode.clone()), ("nodeEnv", c.node_env.clone()), ("configFile", c.config_file.clone())
+        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone())
+    ] { out.push("${text.quote(name)}:${text.quote(value)},") }
+    for (name, value) in [
+        ("strictPort", c.strict_port), ("cors", c.cors), ("allHosts", c.all_hosts), ("overlay", c.overlay), ("fsStrict", c.fs_strict)
+        ("forwardConsole", c.forward_console), ("clearScreen", c.clear_screen), ("force", c.force)
+    ] { out.push("${text.quote(name)}:${if value { "true" } else { "false" }},") }
+    out.push("\"port\":${c.port},\"inlineLimit\":${c.inline_limit},")
+    out.push("\"host\":${match c.host { .Default => "null", .All => "true", .Off => "false", .Name(n) => text.quote(n) }},")
+    out.push("\"logLevel\":${match c.log_level { .Silent => "\"silent\"", .Error => "\"error\"", .Warn => "\"warn\"", .Info => "\"info\"" }},")
+    for (name, list) in [("envPrefix", c.env_prefixes.clone()), ("allowedHosts", c.allowed_hosts.clone()), ("fsAllow", c.fs_allow.clone()), ("input", c.input.clone())] {
+        out.push("${text.quote(name)}:[")
+        for i in 0..list.len() { if i > 0 { out.push(",") }; out.push(text.quote(list[i])) }
+        out.push("],")
+    }
+    for (name, vars) in [("env", c.env.clone()), ("define", c.define.clone()), ("headers", c.headers.clone())] {
+        out.push("${text.quote(name)}:{")
+        for i in 0..vars.names.len() { if i > 0 { out.push(",") }; out.push("${text.quote(vars.names[i])}:${text.quote(vars.values[i])}") }
+        out.push("},")
+    }
+    out.push("\"alias\":[")
+    for i in 0..c.aliases.len() { if i > 0 { out.push(",") }; out.push("[${text.quote(c.aliases[i].find)},${text.quote(c.aliases[i].to)}]") }
+    out.push("]}")
+    out
 }
 
 pub fn Config.client(c: Config) -> str { "${c.package}/dist/client" }
@@ -245,6 +280,39 @@ priv fn File.vars(f: File, key: str, v: Val) -> Vars fails { Decline } {
     out
 }
 
+/// `output` without a folder of its own
+priv fn harmless(v: Val) -> bool {
+    match v {
+        .Undefined | .Null => true
+        .Object { .. } => if v.get("dir") is .Some(dir) { dir == Val.Undefined } else { true }
+        .List(list) => {
+            for one in list { if !harmless(one) || !(one is .Object { .. }) { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
+/// `build.rolldownOptions.input`
+priv fn File.entries(f: File, v: Val) -> Vec<str> fails { Decline } {
+    let name = "build.rolldownOptions.input"
+    let out: Vec<str> = []
+    match v {
+        .Undefined | .Null => ()
+        .Str(s) => if !s.is_empty() { out.push(s.clone()) }
+        .List(list) => {
+            if list.is_empty() { fail f.no("`$name`") }
+            for one in list { out.push(f.text(name, one)?) }
+        }
+        .Object { values, .. } => {
+            if values.is_empty() { fail f.no("`$name`") }
+            for one in values { out.push(f.text(name, one)?) }
+        }
+        _ => fail f.no("`$name`")
+    }
+    out
+}
+
 /// `new URL(base, "http://vite.dev").pathname`, for a base that this leaves as it is.
 priv fn read_base(given: str) -> str fails { Decline } {
     if given.is_empty() || given == "./" || given == "/" { return "/" }
@@ -323,6 +391,18 @@ priv fn find_package(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.
     fail Decline { why: "the package of Vite is not there" }
 }
 
+/// Somebody may have changed the files of Vite, with `patch-package` or `pnpm patch`. This program does not
+/// run them, so the Node engine has to. The list is made with the package: size and name of each.
+priv fn not_patched(dir: str) needs { std.sys.Fs } fails { Decline } {
+    let list = (try std.sys.Fs.read_text("$dir/blood/files.txt")).ok() ?? { return }
+    for line in list.split("\n") {
+        let at = text.find(line, " ") ?? { continue }
+        let name = line[at + 1..]
+        let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir/$name")) catch { _ => fail Decline { why: "a package of Vite without $name" } }
+        if "${s.len}" != line[0..at] { fail Decline { why: "the change that was made to $name in the package of Vite" } }
+    }
+}
+
 /// Is a coding agent running this? `detectAgent()` of `std-env`.
 priv fn has_agent() -> bool needs { std.sys.Env, std.sys.Stdio } {
     for name in ["AI_AGENT", "CLAUDECODE", "CLAUDE_CODE", "REPL_ID", "GEMINI_CLI", "CODEX_SANDBOX", "CODEX_THREAD_ID", "OPENCODE", "AUGMENT_AGENT", "GOOSE_PROVIDER", "JUNIE_DATA", "JUNIE_SHIM_PATH", "COPILOT_AGENT", "COPILOT_CLI", "CURSOR_AGENT"] {
@@ -358,11 +438,27 @@ priv fn has_prefix(name: str, prefixes: Vec<str>) -> bool {
     false
 }
 
+/// Variables that change what Vite does in a way that is not built.
+priv fn not_asked_for_node() needs { std.sys.Env } fails { Decline } {
+    for name in ["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS", "VP_RUN_NODE_CLIENT_PATH", "VITE_USER_NODE_ENV"] {
+        if !(std.sys.Env.var(name) ?? "").is_empty() { fail Decline { why: "the variable $name" } }
+    }
+    let debug = std.sys.Env.var("DEBUG") ?? ""
+    if debug.contains("vite") || debug.contains("*") { fail Decline { why: "Vite's own debug output (DEBUG=$debug)" } }
+    // Code that somebody wants to have in the Node process of Vite
+    for word in (std.sys.Env.var("NODE_OPTIONS") ?? "").split(" ") {
+        for name in ["-r", "--require", "--import", "--loader", "--experimental-loader", "--inspect", "--inspect-brk", "--inspect-wait"] {
+            if word == name || word.starts_with("$name=") { fail Decline { why: "NODE_OPTIONS with $name" } }
+        }
+    }
+}
+
 /// Everything that is known before the server listens, or why Node has to do it.
 pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Decline } {
     let node_env = std.sys.Env.var("NODE_ENV") ?? ""
     if node_env.is_empty() { node_env = "development" }
-    if node_env == "production" { fail Decline { why: "NODE_ENV is production" } }
+    if node_env == "production" { fail Decline { why: "NODE_ENV=production" } }
+    not_asked_for_node()?
     let started = resolve_path(cwd, cli.root)
     let path = find_config(cli, cwd, started)?
     let mode: str = cli.mode.clone() ?? "development"
@@ -384,7 +480,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
         all_hosts: false, allowed_hosts: [], headers: Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
         package: "", token: "", forward_console: has_agent(), log_level: cli.log_level ?? term.Level.Info, clear_screen: cli.clear_screen ?? true
         lock: !cli.bypass_lock, cli_mode: cli.mode.clone(), sources: [], seen: "", out_dir: "dist"
-        react: "", force: cli.force
+        react: "", force: cli.force, input: [], product: "VITE", version: VERSION
     }
     let root = if cli.root.is_empty() { cwd.clone() } else { started.clone() }
     let base: str = "/"
@@ -424,8 +520,16 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
             "resolve" => found.resolve(v, mut c)?
             "server" => found.server(v, cli, mut c)?
             "build" => {
-                if v.get("assetsInlineLimit") is .Some(n) { c.inline_limit = found.count("build.assetsInlineLimit", n)? }
-                if v.get("outDir") is .Some(.Str(dir)) { c.out_dir = dir.clone() }
+                if !(v is .Object { .. }) { fail found.no("`build`") }
+                if v.get("assetsInlineLimit") is .Some(n) && n != Val.Undefined { c.inline_limit = found.count("build.assetsInlineLimit", n)? }
+                if v.get("outDir") is .Some(dir) && dir != Val.Undefined { c.out_dir = found.text("build.outDir", dir)? }
+                // Where the search for dependencies begins. The second is the old name of the first.
+                let options: Val = if v.get("rolldownOptions") is .Some(o) && o != Val.Undefined && o != Val.Null { o.to_owned() } else if v.get("rollupOptions") is .Some(o) { o.to_owned() } else { .Undefined }
+                if options is .Object { .. } {
+                    if options.get("input") is .Some(input) { c.input = found.entries(input.to_owned())? }
+                    // Its folders are not watched.
+                    if options.get("output") is .Some(output) && !harmless(output) { fail found.no("`build.rolldownOptions.output`") }
+                } else if options != Val.Undefined && options != Val.Null { fail found.no("`build.rolldownOptions`") }
             }
             // Nothing in these has to do with the dev server.
             "preview" | "test" => ()
@@ -438,7 +542,15 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     if !is_dir(c.root) { fail Decline { why: "the folder `$root` is not there" } }
     // Vite says something about a path with these.
     if c.root.contains("#") || c.root.contains("?") || c.root.contains("%") || c.root.contains("\\") { fail Decline { why: "the folder of the project has `#`, `?`, `%` or `\\` in its name" } }
+    for i in 0..c.input.len() {
+        let path = resolve_path(c.root, c.input[i])
+        if !is_file(path) { fail found.no("`build.rolldownOptions.input`") }
+        c.input[i] = path
+    }
     c.workspace = workspace_root(c.root)
+    for from in [c.root.clone(), if path.is_empty() { c.root.clone() } else { url.dir(found.path).to_owned() }] {
+        if package_dir(from) is .Some(dir) && read_json("$dir/package.json").is_none() { fail Decline { why: "a package.json that cannot be read ($dir/package.json)" } }
+    }
     if c.mode == "local" { fail Decline { why: "the mode `local`" } }
     if public is .Some(name) { c.public_dir = resolve_path(c.root, name) }
     c.cache_dir = if !cache.is_empty() { resolve_path(c.root, cache) }
@@ -460,6 +572,12 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     c.env.set("PROD", "false")
     if postcss_config(c.root, c.workspace) is .Some(file) { fail Decline { why: "PostCSS (${url.relative(c.root, file)})" } }
     c.package = find_package(c.root)?
+    not_patched(c.package)?
+    // `DISPLAY_VERSION` of the Node engine
+    if read_json("${c.package}/package.json") is .Some(p) && p.get_view("name") is .Some(name) && name.as_str() == .Some("blood-vite") && p.get_view("version") is .Some(v) && v.as_str() is .Some(own) {
+        c.product = "BLOOD-VITE"
+        c.version = "$own (Vite $VERSION)"
+    }
     if c.fs_allow.is_empty() { c.fs_allow.push(c.workspace.clone()) }
     c.pnpm_store()?
     let dirs: Vec<str> = []
@@ -493,13 +611,42 @@ priv fn token() -> str needs { std.sys.Random } fails { std.os.Errno } {
     text.of(move out)
 }
 
-/// The builds of `@vitejs/plugin-react` that `serve/react.blood` does the same as: its `index.js` and its
+/// The builds of `@vitejs/plugin-react` that `react.blood` does the same as: its `index.js` and its
 /// `refresh-runtime.js`, by their SHA-256. A version says nothing about what is in the files.
+/// Without options they only differ in the runtime, which is read from the project.
 priv fn known_react() -> Vec<str> {
     [
+        // 6.0.0 to 6.0.2
+        "3a306e86bf8b18492697a55aa5e482cdeeea537c15af23e2b472ad65c3cf0814 270319f407d58b9e243d30f92590c0aace8ab5401ec771e33be2c8b2500c4ee3"
+        // 6.0.3
+        "1686a439497c7e235f5de5e3c189d465c2329d6c2dc8bb33ef8842106035556e 270319f407d58b9e243d30f92590c0aace8ab5401ec771e33be2c8b2500c4ee3"
+        // 6.0.4
+        "57513401a0960733e0604371f9136a8c89a3adf070878d65b8cc0f5c826de921 270319f407d58b9e243d30f92590c0aace8ab5401ec771e33be2c8b2500c4ee3"
+        // 6.0.5
+        "fa8730bf9d6d314b343e1197699b3ad13263ff4f577e89da7d22366f0439e2de 270319f407d58b9e243d30f92590c0aace8ab5401ec771e33be2c8b2500c4ee3"
+        // 6.1.0
+        "24bbc86bb899dac4b10e46a20a89644fcab962e6f454bc884235abf3e702e8a9 270319f407d58b9e243d30f92590c0aace8ab5401ec771e33be2c8b2500c4ee3"
+        // 6.1.1
+        "843c8567286d06945301c9c5568cad44b1a2f74cd00969152cbd210c2ff07117 270319f407d58b9e243d30f92590c0aace8ab5401ec771e33be2c8b2500c4ee3"
+        // 6.1.2
+        "ef1c54fcb1f85f26688a807f32099ff7cd49027791f0d9d8b9b4baebf0fb87c2 b4dfcb2433dd969943159fe9508b2d4a7b589537e0c334f7b0d5966c30886628"
+        // 6.2.0
+        "11d2091bf6a4e51e8a0c7ad333d191770104190beedcef7c0465ec713b9335d9 5b04651ce20f5e19b4ea3453ce0df76101dc02959a27ce7ac1f651eabb03f345"
+        // 6.2.1
+        "df93d2738166f11d76776e924d52752aedccaf7a5c6fc319ac706ea40c93b42a 5b04651ce20f5e19b4ea3453ce0df76101dc02959a27ce7ac1f651eabb03f345"
+        // 6.3.0
+        "7ab361d80dbb6215b12fafacc7fa96321a60d74f7478f2d665176e7d8ebe9afb 5b04651ce20f5e19b4ea3453ce0df76101dc02959a27ce7ac1f651eabb03f345"
+        // 6.3.1
+        "4d1e6b7a9733220113c87531fc8a9cbab501f677b8e34a908737dc7ddccb4c20 5b04651ce20f5e19b4ea3453ce0df76101dc02959a27ce7ac1f651eabb03f345"
         // 6.4.0
         "2d629f11457c8c27e577c8daf4b547e06262cd17c796ba82a7735399fe8869a9 5b04651ce20f5e19b4ea3453ce0df76101dc02959a27ce7ac1f651eabb03f345"
     ]
+}
+
+/// The file that `import "@vitejs/plugin-react"` gets
+priv fn is_plain_package(p: std.json.Value) -> bool {
+    if p.get_view("exports") is .Some(e) && e.get_view(".") is .Some(main) { return main.as_str() == .Some("./dist/index.js") }
+    false
 }
 
 /// `@vitejs/plugin-react` as the config file gets it, when it is one that is known.
@@ -509,6 +656,8 @@ priv fn react_dir(config: str) -> Option<str> needs { std.sys.Fs } {
         let here = "$dir/node_modules/@vitejs/plugin-react"
         if is_dir(here) {
             let real = (try std.sys.Fs.resolve(here)).ok() ?? { return .None }
+            let manifest = read_json("$real/package.json") ?? { return .None }
+            if !is_plain_package(manifest) { return .None }
             let index = (try std.sys.Fs.read_text("$real/dist/index.js")).ok() ?? { return .None }
             let runtime = (try std.sys.Fs.read_text("$real/dist/refresh-runtime.js")).ok() ?? { return .None }
             let both = "${text.hash(index, 64)} ${text.hash(runtime, 64)}"
@@ -578,6 +727,7 @@ priv fn File.server(f: File, given: Val, cli: Cli, mut c: Config) fails { Declin
             "cors" => { let on = f.flag("server.cors", v)?; if cli.cors.is_none() { c.cors = on; c.cors_any = on } }
             "host" => {
                 let host = if v is .Bool(b) { if b { Host.All } else { Host.Off } } else { Host.Name(f.text("server.host", v)?) }
+                if host == Host.Name("") { fail f.no("`server.host`") }
                 if cli.host == Host.Default { c.host = move host }
             }
             "open" => if v != Val.Bool(false) { fail f.no("`server.open`") }
@@ -593,7 +743,7 @@ priv fn File.server(f: File, given: Val, cli: Cli, mut c: Config) fails { Declin
                 let .Object { keys: k, values: w } = v else { fail f.no("`server.hmr`") }
                 for j in 0..k.len() {
                     if k[j] != "overlay" { fail f.no("`server.hmr.${k[j]}`") }
-                    c.overlay = w[j] != Val.Bool(false)
+                    if w[j] != Val.Undefined { c.overlay = f.flag("server.hmr.overlay", w[j])? }
                 }
             }
             "fs" => {

@@ -34,6 +34,23 @@ pub fn Val.get(v: Val, key: str) -> Option<view Val> {
     .None
 }
 
+/// Names that every object has something for
+priv fn is_inherited(name: str) -> bool {
+    let names: Vec<str> = ["constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "toString", "valueOf"]
+    name.starts_with("__") || names.contains(name)
+}
+
+/// `{ ...o, [name]: v }`: a name that is there already keeps its place.
+priv fn put(mut keys: Vec<str>, mut values: Vec<Val>, name: str, move v: Val, n: std.json.Value) fails { Unproven } {
+    // JavaScript puts numbers in front of the others.
+    let number = !name.is_empty()
+    for i in 0..name.len() { if !text.is_digit(name.byte(i)) { number = false } }
+    if number { fail no("a name that is a number", n) }
+    for i in 0..keys.len() { if keys[i] == name { values[i] = move v; return } }
+    keys.push(name.clone())
+    values.push(move v)
+}
+
 priv struct Scope {
     names: Vec<str>
     values: Vec<Val>
@@ -77,7 +94,7 @@ priv fn may_import(package: str, name: str) -> bool {
 }
 
 /// The value of `export default` of `source`.
-pub fn read_static(file: str, source: str, mode: str) -> Val needs { tools.Native, std.sys.Env } fails { Unproven } {
+pub fn read_static(file: str, source: str, mode: str) -> Val needs { tools.Native, std.sys.Env, std.sys.Fs } fails { Unproven } {
     let json = tools.syntax_tree(file, source) catch { tools.Failed { .. } => fail Unproven { why: "a syntax error", at: 0 } }
     let tree = std.json.Value.parse(json) catch { std.json.Bad { .. } => fail Unproven { why: "its syntax tree", at: 0 } }
     let r = Reader { file: file.clone(), source: source.clone(), mode: mode.clone(), scope: Scope { names: [], values: [] } }
@@ -107,6 +124,9 @@ priv fn Reader.import(mut r: Reader, s: std.json.Value) fails { Unproven } {
     let package = child(child(s, "source")?, "value")?.as_str() ?? ""
     let list = child(s, "specifiers")?
     if list.len() == 0 { fail no("`$package`, which can do anything", s) }
+    // `import { type A } from "x"` may be an import that runs `x`: that is for the tsconfig to say.
+    let known: Vec<str> = ["vite", "vitest/config", "@vitejs/plugin-react", "path", "node:path", "url", "node:url", "process", "node:process"]
+    if !known.contains(package) { fail no("`$package`", s) }
     for i in 0..list.len() {
         let .Some(one) = list.at_view(i) else { continue }
         if one.get_view("importKind") is .Some(k) && k.as_str() == .Some("type") { continue }
@@ -121,7 +141,7 @@ priv fn Reader.import(mut r: Reader, s: std.json.Value) fails { Unproven } {
     }
 }
 
-priv fn Reader.declare(mut r: Reader, s: std.json.Value) needs { std.sys.Env } fails { Unproven } {
+priv fn Reader.declare(mut r: Reader, s: std.json.Value) needs { std.sys.Env, std.sys.Fs } fails { Unproven } {
     if child(s, "kind")?.as_str() != .Some("const") { fail no("a variable that can change", s) }
     let list = child(s, "declarations")?
     for i in 0..list.len() {
@@ -151,7 +171,7 @@ priv fn runs(n: std.json.Value) -> bool {
 }
 
 /// The object, or what a function of `{ command, mode }` returns.
-priv fn Reader.config(mut r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } fails { Unproven } {
+priv fn Reader.config(mut r: Reader, n: std.json.Value) -> Val needs { std.sys.Env, std.sys.Fs } fails { Unproven } {
     let k = kind_of(n)
     if k == "CallExpression" {
         let callee = r.value(child(n, "callee")?)?
@@ -165,7 +185,7 @@ priv fn Reader.config(mut r: Reader, n: std.json.Value) -> Val needs { std.sys.E
     r.value(n)?
 }
 
-priv fn Reader.call(mut r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } fails { Unproven } {
+priv fn Reader.call(mut r: Reader, n: std.json.Value) -> Val needs { std.sys.Env, std.sys.Fs } fails { Unproven } {
     let env = Val.Object { keys: ["command", "mode", "isSsrBuild", "isPreview"], values: [Val.Str("serve"), Val.Str(r.mode.clone()), Val.Bool(false), Val.Bool(false)] }
     let params = child(n, "params")?
     if params.len() > 1 { fail no("a function of more than one value", n) }
@@ -187,16 +207,44 @@ priv fn Reader.call(mut r: Reader, n: std.json.Value) -> Val needs { std.sys.Env
     }
     let body = child(n, "body")?
     if kind_of(body) != "BlockStatement" { return r.value(body)? }
-    let list = child(body, "body")?
+    r.statements(body)? ?? { fail no("a function that returns nothing", n) }
+}
+
+/// What a block returns, or nothing when it goes on after it.
+priv fn Reader.statements(mut r: Reader, block: std.json.Value) -> Option<Val> needs { std.sys.Env, std.sys.Fs } fails { Unproven } {
+    if kind_of(block) == "ReturnStatement" { return .Some(r.value(child(block, "argument")?)?) }
+    if kind_of(block) != "BlockStatement" { fail no("a statement that has to run", block) }
+    let list = child(block, "body")?
+    // What is declared in it ends with it.
+    let outside = r.scope.names.len()
+    let back: Option<Val> = .None
     for i in 0..list.len() {
         let .Some(s) = list.at_view(i) else { continue }
         match kind_of(s) {
             "VariableDeclaration" => r.declare(s)?
-            "ReturnStatement" => return r.value(child(s, "argument")?)?
+            "ReturnStatement" => back = .Some(r.value(child(s, "argument")?)?)
+            "IfStatement" => {
+                let .Some(yes) = truth(r.value(child(s, "test")?)?) else { fail no("a condition", s) }
+                if yes { back = r.statements(child(s, "consequent")?)? }
+                else if s.get_view("alternate") is .Some(other) && !other.is_null() { back = r.otherwise(other)? }
+            }
+            "EmptyStatement" => ()
             _ => fail no("a statement that has to run", s)
         }
+        if back.is_some() { break }
     }
-    fail no("a function that returns nothing", n)
+    r.scope.names.truncate(outside)
+    r.scope.values.truncate(outside)
+    back
+}
+
+/// `else`, with a block or the next `if`
+priv fn Reader.otherwise(mut r: Reader, s: std.json.Value) -> Option<Val> needs { std.sys.Env, std.sys.Fs } fails { Unproven } {
+    if kind_of(s) != "IfStatement" { return r.statements(s)? }
+    let .Some(yes) = truth(r.value(child(s, "test")?)?) else { fail no("a condition", s) }
+    if yes { return r.statements(child(s, "consequent")?)? }
+    if s.get_view("alternate") is .Some(other) && !other.is_null() { return r.otherwise(other)? }
+    .None
 }
 
 /// `truthy`, or nothing for what is not known here.
@@ -206,6 +254,11 @@ priv fn truth(v: Val) -> Option<bool> {
         .Bool(b) => .Some(b)
         .Str(s) => .Some(!s.is_empty())
         .List(_) | .Object { .. } => .Some(true)
+        .Number(s) => {
+            if s == "NaN" { return .Some(false) }
+            for i in 0..s.len() { if !text.is_digit(s.byte(i)) { return .None } }
+            .Some(s != "0" && (s.len() == 1 || !s.starts_with("0")))
+        }
         _ => .None
     }
 }
@@ -216,7 +269,7 @@ priv fn known(move v: Val) -> Val fails { Unproven } {
     v
 }
 
-priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } fails { Unproven } {
+priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env, std.sys.Fs } fails { Unproven } {
     match kind_of(n) {
         "ParenthesizedExpression" | "TSAsExpression" | "TSSatisfiesExpression" | "TSNonNullExpression" => return r.value(child(n, "expression")?)?
         "Literal" => {
@@ -252,6 +305,7 @@ priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } 
                 "process" => Val.Import("process.default")
                 "URL" => Val.Import("url.URL")
                 "JSON" => Val.Import("JSON.default")
+                "Number" | "parseInt" => Val.Import("global.$name")
                 _ => fail no("`$name`", n)
             }
         }
@@ -276,7 +330,7 @@ priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } 
                 if kind_of(p) == "SpreadElement" {
                     let v = r.value(child(p, "argument")?)?
                     match v {
-                        .Object { keys: k, values: w } => { for j in 0..k.len() { keys.push(k[j].clone()); values.push(w[j].clone()) } }
+                        .Object { keys: k, values: w } => for j in 0..k.len() { put(mut keys, mut values, k[j], w[j].clone(), p)? }
                         .Undefined | .Null | .Bool(_) => ()
                         _ => fail no("an object with `...`", p)
                     }
@@ -293,8 +347,7 @@ priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } 
                     .Ok(v) => v
                     .Err(e) => if runs(value) { fail e } else { Val.Unknown { why: "`$name`", at: at_of(p) } }
                 }
-                keys.push(name)
-                values.push(move v)
+                put(mut keys, mut values, name, move v, p)?
             }
             return .Object { keys, values }
         }
@@ -320,13 +373,23 @@ priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } 
             let op = child(n, "operator")?.as_str() ?? ""
             let a = r.value(child(n, "left")?)?
             let b = r.value(child(n, "right")?)?
-            if (op == "===" || op == "!==" || op == "==" || op == "!=") && plain(a) && plain(b) { return .Bool((a == b) == op.starts_with("=")) }
+            if op == "===" || op == "!==" || op == "==" || op == "!=" {
+                if !plain(a) || !plain(b) { fail no("`$op`", n) }
+                let same = a == b
+                if op.len() == 2 && !same {
+                    // `undefined == null`, and nothing else is converted here.
+                    let nothing = is_nothing(a) || is_nothing(b)
+                    if nothing { same = is_nothing(a) && is_nothing(b) }
+                    else if !(a is .Str(_) && b is .Str(_)) { fail no("`$op`", n) }
+                }
+                return .Bool(same == op.starts_with("="))
+            }
             if op == "+" && a is .Str(x) && b is .Str(y) { return .Str("$x$y") }
             fail no("`$op`", n)
         }
         "MemberExpression" => {
-            if is_true(n, "computed") && kind_of(child(n, "property")?) != "Literal" { fail no("a computed name", n) }
             let p = child(n, "property")?
+            if is_true(n, "computed") && (kind_of(p) != "Literal" || child(p, "value")?.as_str().is_none()) { fail no("a computed name", n) }
             let name = if kind_of(p) == "Literal" { child(p, "value")?.as_str() ?? "" } else { name_of(p) }
             let o = child(n, "object")?
             if kind_of(o) == "MetaProperty" {
@@ -341,15 +404,22 @@ priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } 
             if v is .Import(module) {
                 if module == "process.default" || module == "node:process.default" {
                     if name == "env" { return .Import("process.env") }
+                    if name == "cwd" { return .Import("process.cwd") }
                     if name == "platform" { return .Str(if std.os.target() is .MacOs { "darwin" } else { "linux" }) }
                     fail no("`process.$name`", n)
                 }
-                if module == "process.env" { return if std.sys.Env.var(name) is .Some(x) { Val.Str(x.clone()) } else { Val.Undefined } }
+                if module == "process.env" {
+                    let value = std.sys.Env.var(name)
+                    // Vite has set this one before it reads the file.
+                    if name == "NODE_ENV" && (value ?? "").is_empty() { return .Str("development") }
+                    if value.is_none() && is_inherited(name) { fail no("`$name`", n) }
+                    return if value is .Some(x) { Val.Str(x.clone()) } else { Val.Undefined }
+                }
                 if module.ends_with("path.default") || module.ends_with("path.*") { return .Import("path.$name") }
                 if module == "JSON.default" && name == "stringify" { return .Import("JSON.stringify") }
                 fail no("`$name`", n)
             }
-            if v is .Object { .. } { return if v.get(name) is .Some(x) { known(x.to_owned())? } else { Val.Undefined } }
+            if v is .Object { .. } { return if v.get(name) is .Some(x) { known(x.to_owned())? } else if is_inherited(name) { fail no("`.$name`", n) } else { Val.Undefined } }
             fail no("`.$name`", n)
         }
         "NewExpression" => {
@@ -363,9 +433,11 @@ priv fn Reader.value(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } 
     }
 }
 
+priv fn is_nothing(v: Val) -> bool { v == Val.Undefined || v == Val.Null }
+
 priv fn plain(v: Val) -> bool { !(v is .List(_)) && !(v is .Object { .. }) && !(v is .Import(_)) && !(v is .Plugin { .. }) && !(v is .Unknown { .. }) && !(v is .Number(_)) }
 
-priv fn Reader.text(r: Reader, n: std.json.Value) -> str needs { std.sys.Env } fails { Unproven } {
+priv fn Reader.text(r: Reader, n: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs } fails { Unproven } {
     match r.value(n)? {
         .Str(s) => s.clone()
         .Number(s) => {
@@ -377,7 +449,7 @@ priv fn Reader.text(r: Reader, n: std.json.Value) -> str needs { std.sys.Env } f
 }
 
 /// `new URL("./src", import.meta.url)`, as a `file:` URL.
-priv fn Reader.new_url(r: Reader, n: std.json.Value) -> str needs { std.sys.Env } fails { Unproven } {
+priv fn Reader.new_url(r: Reader, n: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs } fails { Unproven } {
     let args = child(n, "arguments")?
     if args.len() != 2 { fail no("`new URL`", n) }
     let .Some(a) = args.at_view(0) else { fail no("`new URL`", n) }
@@ -388,10 +460,12 @@ priv fn Reader.new_url(r: Reader, n: std.json.Value) -> str needs { std.sys.Env 
     if !(path.starts_with("./") || path.starts_with("../") || path == ".") || !base.starts_with("file:///") { fail no("`new URL`", n) }
     for i in 0..path.len() { let c = path.byte(i); if !text.is_word(c) && c != '.' && c != '/' && c != '-' && c != '@' { fail no("`new URL`", n) } }
     let whole = "${url.dir(base[7..])}/$path"
-    "file://${url.normalize(whole)}"
+    let there = url.normalize(whole)
+    let folder = path == "." || path == ".." || path.ends_with("/.") || path.ends_with("/..")
+    "file://$there${if folder && !there.ends_with("/") { "/" } else { "" }}"
 }
 
-priv fn Reader.called(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env } fails { Unproven } {
+priv fn Reader.called(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env, std.sys.Fs } fails { Unproven } {
     let args = child(n, "arguments")?
     let callee = child(n, "callee")?
     let .Import(name) = r.value(callee)? else { fail no("a call", n) }
@@ -407,6 +481,26 @@ priv fn Reader.called(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env }
         if v == Val.Undefined { return .Undefined }
         return .Str(to_json(v) ?? { fail no("`JSON.stringify()` of this", n) })
     }
+    if name == "process.cwd" {
+        if args.len() != 0 { fail no("`cwd()`", n) }
+        return .Str(std.sys.Fs.resolve(".") catch { _ => fail no("`cwd()`", n) })
+    }
+    if name == "vite.loadEnv" { return r.load_env(n, args)? }
+    if name == "global.Number" || name == "global.parseInt" {
+        if args.len() != 1 && !(name == "global.parseInt" && args.len() == 2 && args.at_view(1) is .Some(base) && r.value(base)? == Val.Number("10")) { fail no("`$name()`", n) }
+        let .Some(a) = args.at_view(0) else { fail no("a call", n) }
+        match r.value(a)? {
+            .Undefined => return .Number("NaN")
+            .Number(s) | .Str(s) => {
+                // Only a number that is written in one way
+                let plain = !s.is_empty() && s.len() < 16 && (s == "0" || !s.starts_with("0"))
+                for i in 0..s.len() { if !text.is_digit(s.byte(i)) { plain = false } }
+                if plain { return .Number(s.clone()) }
+            }
+            _ => ()
+        }
+        fail no("a number that is made of this", n)
+    }
     let function: str = if text.rfind(name, ".") is .Some(at) { name[at + 1..].clone() } else { "" }
     let package: str = name[0..name.len() - function.len()].clone()
     if package.ends_with("url.") && function == "fileURLToPath" && args.len() == 1 {
@@ -419,15 +513,46 @@ priv fn Reader.called(r: Reader, n: std.json.Value) -> Val needs { std.sys.Env }
     }
     if package.ends_with("path.") && (function == "resolve" || function == "join" || function == "dirname") {
         let whole: str = ""
+        if args.len() == 0 || (function == "dirname" && args.len() != 1) { fail no("`$function()`", n) }
         for i in 0..args.len() {
             let .Some(a) = args.at_view(i) else { continue }
             let part = r.text(a)?
+            if part.is_empty() { continue }
             if function == "resolve" && part.starts_with("/") { whole = part } else if whole.is_empty() { whole = part } else { whole = "$whole/$part" }
         }
         if !whole.starts_with("/") { fail no("a path from the current folder", n) }
-        if function == "dirname" { return .Str(url.dir(whole).to_owned()) }
+        if function == "dirname" {
+            if whole.contains("//") || whole.ends_with("/") { fail no("`dirname()` of this", n) }
+            let dir = url.dir(whole).to_owned()
+            return .Str(if dir.is_empty() { "/" } else { dir })
+        }
         let path = url.normalize(whole)
         return .Str(if function == "resolve" && path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path })
     }
     fail no("`$function()`", n)
+}
+
+/// `loadEnv(mode, folder, prefixes)`
+priv fn Reader.load_env(r: Reader, n: std.json.Value, args: std.json.Value) -> Val needs { std.sys.Env, std.sys.Fs } fails { Unproven } {
+    let texts: Vec<str> = []
+    let prefixes: Vec<str> = ["VITE_"]
+    for i in 0..args.len() {
+        let .Some(a) = args.at_view(i) else { continue }
+        let v = r.value(a)?
+        if i < 2 { if v is .Str(s) { texts.push(s.clone()); continue }; fail no("`loadEnv()` like this", n) }
+        if v == Val.Undefined { continue }
+        prefixes = []
+        if v is .Str(s) { prefixes.push(s.clone()); continue }
+        let .List(list) = v else { fail no("`loadEnv()` like this", n) }
+        for one in list { if one is .Str(s) { prefixes.push(s.clone()) } else { fail no("`loadEnv()` like this", n) } }
+    }
+    // Vite does not take the mode `local`.
+    if texts.len() != 2 || args.len() > 3 || texts[0] == "local" { fail no("`loadEnv()` like this", n) }
+    let here = std.sys.Fs.resolve(".") catch { _ => fail no("`loadEnv()`", n) }
+    let vars = load_env(resolve_path(here, texts[1]), texts[0], prefixes) catch { Decline { why, .. } => fail no("`loadEnv()` with $why", n) }
+    // Vite has set it by now.
+    if has_prefix("NODE_ENV", prefixes) && (vars.find("NODE_ENV") ?? "").is_empty() { vars.set("NODE_ENV", "development") }
+    let values: Vec<Val> = []
+    for v in vars.values { values.push(Val.Str(v.clone())) }
+    .Object { keys: vars.names.clone(), values }
 }

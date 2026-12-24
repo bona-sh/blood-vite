@@ -9,5 +9,11 @@ packages/blood-vite/*
 !packages/blood-vite/README.md
 !packages/blood-vite/LICENSE
 !packages/blood-vite/NOTICE.md
+packages/blood-vite-darwin-*/bin/
+packages/blood-vite-darwin-*/NOTICE.md
+packages/blood-vite-darwin-*/LICENSES.txt
+packages/blood-vite-linux-*/bin/
+packages/blood-vite-linux-*/NOTICE.md
+packages/blood-vite-linux-*/LICENSES.txt
 packages/*/*.tgz
 package.tar

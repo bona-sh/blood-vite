@@ -168,7 +168,8 @@ priv fn Scan.visit(mut s: Scan, spec: str, importer: str, kind: tools.Asked) nee
 pub fn scan(site: state.Site) -> Vec<Found> needs { tools.Native, std.sys.Fs, std.sys.Stdio } fails { NotScanned } {
     let c = site.config
     let entries: Vec<str> = []
-    pages(c.root, "", url.relative(c.root, c.out_dir), 0, mut entries)
+    if c.input.is_empty() { pages(c.root, "", url.relative(c.root, c.out_dir), 0, mut entries) }
+    else { for one in c.input { if is_scannable(one) { entries.push(one.clone()) } } }
     let s = Scan { site: site.clone(), deps: [], missing: [], seen: Set.new(), asked: Map.new(), next: [] }
     if entries.is_empty() && included(c).is_empty() {
         site.term.warn(site.term.yellow("(!) Could not auto-determine entry point from rolldownOptions or html files and there are no explicit optimizeDeps.include patterns. Skipping dependency pre-bundling."))

@@ -1,0 +1,13 @@
+The Rust crates in the native program of blood-vite, and their licenses.
+Those under MPL-2.0 are used unchanged; their source is on https://crates.io at the version named here.
+
+{{#each licenses}}
+================================================================================
+{{{name}}}, for:
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}  {{{crate.repository}}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

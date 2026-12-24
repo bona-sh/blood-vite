@@ -47,14 +47,29 @@ priv fn again(site: state.Site, file: str) -> bool needs { state.State, tools.Na
     let t = site.term
     say_once(t, "${t.green("${url.relative(site.cwd, file)} changed, restarting server...")}")
     let next = conf.load(site.cli, site.cwd) catch { conf.Decline { why, broken, .. } => {
-        if broken.is_empty() { state.State.stop(why); return true }
+        // Vite keeps its server when the file throws. Only Node can tell that.
+        let trouble = if broken.is_empty() { thrown(site) } else { broken }
+        if trouble.is_empty() { state.State.stop(why); return true }
         t.error(t.red("failed to load config from ${site.config.config_file}"))
-        t.error("${t.stamp(.Error)} $broken")
+        t.error("${t.stamp(.Error)} $trouble")
         t.error("${t.stamp(.Error)} server restart failed")
         return false
     } }
     state.State.restart(move next)
     true
+}
+
+/// What Node says when it loads the config file and that fails, or `""`.
+priv fn thrown(site: state.Site) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let c = site.config
+    let script = "${c.package}/blood/check-config.js"
+    if !conf.is_file(script) { return "" }
+    let cmd = std.sys.command("/usr/bin/env")
+    let file: str = if site.cli.config.is_some() { c.config_file.clone() } else { "" }
+    cmd.args = [std.sys.Env.var("BLOOD_VITE_NODE") ?? "node", script, site.cli.mode.clone() ?? "development", c.root.clone(), file]
+    cmd.timeout_ns = 30000000000
+    let out = (try std.sys.run_bytes(cmd, 65536)).ok() ?? { return "" }
+    if out.status is .Code { code } && code == 3 { text.trim(std.text.from_utf8_lossy(out.stderr.view_of())).to_owned() } else { "" }
 }
 
 /// A line of what happens, on an empty screen. The same one again only counts.
