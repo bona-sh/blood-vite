@@ -112,6 +112,8 @@ priv fn asset(site: state.Site, id: str, move l: Loaded, mut files: Vec<graph.St
     }
     let root = site.config.root
     let module = if public { bare } else if bare.starts_with("$root/") { bare[root.len()..].clone() } else { "/@fs$bare" }
+    let time = state.State.changed_at(state.State.url_of(id) ?? id) ?? 0
+    if time > 0 { module = url.inject(module, "t=$time") }
     resolve.browser_url(site.config, module)
 }
 

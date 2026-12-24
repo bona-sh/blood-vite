@@ -166,7 +166,12 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
             let with = if t.browser == spec { source[a..b].clone() } else { text.quote(t.browser) }
             edits.push(Edit { from: a, to: b, with, module: graph.plain(t.module), direct: !dynamic })
             imported.push(t.module.clone())
-            if !dynamic { warm.push(url.without(t.module, "import")); direct.push(t.module.clone()) }
+            if !dynamic {
+                warm.push(url.without(t.module, "import"))
+                // Vite looks for the URL without `?import` here and does not find it: a change of an asset
+                // builds those that import it again.
+                if !url.is_import(t.module) { direct.push(t.module.clone()) }
+            }
             continue
         }
         if url.is_in(site.config.client(), id) { continue }
