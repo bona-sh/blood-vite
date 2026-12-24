@@ -14,6 +14,11 @@ pub fn main() -> u8 {
         let end = serve_project(config, cwd, begun)
         match end {
             .Exit(code) => code
+            // Whoever started this is to see that it was the signal. The one of `std` is closed by now.
+            .Interrupted => {
+                let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), 2)
+                130
+            }
             .Node { why, port } => hand_over(args, config.root, why, .Some(port))
         }
     }
@@ -21,13 +26,15 @@ pub fn main() -> u8 {
 
 priv enum Ended {
     Exit(u8)
+    /// Ctrl-C
+    Interrupted
     /// Something is not built here.
     Node { why: str, port: u16 }
 }
 
 /// `logStartupError`
 priv fn not_started(t: term.Term, message: str) -> Ended needs { std.sys.Stdio } {
-    t.error(t.red("error when starting dev server:\nError: $message"))
+    t.error(t.red("error when starting dev server:\n  Error: ${message.replace("\n", "\n  ")}"))
     .Exit(1)
 }
 
@@ -78,7 +85,7 @@ priv fn started(c: conf.Config, cwd: str, begun: u64, t: term.Term, mut lock: Op
     }
     match ran {
         .Ok(end) => match end {
-            .Signal(s) => Ended.Exit(if s == .Int { 130 } else { 143 })
+            .Signal(s) => if s == .Int { Ended.Interrupted } else { Ended.Exit(143) }
             .Stopped(why) => Ended.Node { why, port: l.port }
         }
         .Err(e) => { t.error(t.red("$e")); Ended.Exit(1) }

@@ -165,12 +165,17 @@ pub enum Then {
     Close
 }
 
+/// A part of a file that is too large to be held.
+pub struct Part { path: str, from: u64, len: u64 }
+
 pub struct Answer {
     status: u64
     /// Instead of the usual words
     reason: str = ""
     headers: Vec<Header> = []
     body: Vec<u8> = []
+    /// Sent instead of `body`, a piece at a time. The length is among the headers.
+    part: Option<Part> = .None
     length: Length = .Added
     then: Then = .Next
 }

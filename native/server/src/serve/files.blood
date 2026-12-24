@@ -9,6 +9,9 @@ priv fn put(mut a: http.Answer, name: str, value: str) {
 
 priv fn put_all(mut a: http.Answer, v: conf.Vars) { for i in 0..v.names.len() { put(mut a, v.names[i], v.values[i]) } }
 
+/// More than this is not held in memory.
+priv const LARGE: u64 = 1048576
+
 /// `parseInt`
 priv fn number(s: str) -> u64 {
     let t = text.trim(s)
@@ -77,7 +80,8 @@ priv fn send_file(site: state.Site, r: http.Request, vary: Vec<http.Header>, pat
     }
     let body: Vec<u8> = []
     if r.method != "HEAD" {
-        if a.status == 206 {
+        if to - from > LARGE { a.part = .Some(http.Part { path: full.clone(), from, len: to - from }) }
+        else if a.status == 206 {
             let part = try {
                 let fd = std.sys.Fs.open(full, .Read)?
                 defer std.sys.Fs.close_quiet(move fd)
@@ -98,7 +102,7 @@ priv fn send_file(site: state.Site, r: http.Request, vary: Vec<http.Header>, pat
     a.with("ETag", etag)
     a.with("Cache-Control", "no-cache")
     for h in more { a.with(h.name, h.value) }
-    let unique = http.Answer { status: a.status, headers: vary.clone(), length: .Own, body: move body }
+    let unique = http.Answer { status: a.status, headers: vary.clone(), length: .Own, body: move body, part: a.part.clone() }
     for i in vary.len()..a.headers.len() { put(mut unique, a.headers[i].name, given_value(given, a.headers[i])) }
     .Some(move unique)
 }
