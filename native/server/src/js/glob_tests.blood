@@ -1,0 +1,131 @@
+namespace js
+
+test "expand_braces expands simple, nested, and escaped brace groups" {
+    assert expand_braces("./pages/*.{ts,tsx}") == ["./pages/*.ts", "./pages/*.tsx"]
+    assert expand_braces("./{a,{b,c}}.ts") == ["./a.ts", "./b.ts", "./c.ts"]
+    assert expand_braces("./plain.ts") == ["./plain.ts"]
+    assert expand_braces("./\\{a,b\\}.ts") == ["./\\{a,b\\}.ts"]
+}
+
+test "glob_match supports *, ?, **, char classes, braces, dot and case options" {
+    assert glob_match("/app/src/pages/*.ts", "/app/src/pages/one.ts")
+    assert !glob_match("/app/src/pages/*.ts", "/app/src/pages/sub/one.ts")
+    assert glob_match("/app/src/**/*.ts", "/app/src/one.ts")
+    assert glob_match("/app/src/**/*.ts", "/app/src/a/b/one.ts")
+    assert glob_match("**/b.ts", "/app/src/pages/b.ts")
+    assert !glob_match("**/b.ts", "/app/src/pages/ab.ts")
+    assert glob_match("/app/src/p?.ts", "/app/src/p1.ts")
+    assert !glob_match("/app/src/p?.ts", "/app/src/p12.ts")
+    assert glob_match("/app/src/[a-c].ts", "/app/src/b.ts")
+    assert !glob_match("/app/src/[!a-c].ts", "/app/src/b.ts")
+    assert glob_match("/app/src/*.{ts,js}", "/app/src/x.js")
+    // Dotfiles excluded unless dot=true or explicitly prefixed with `.`
+    assert !glob_match("/app/src/**/*.ts", "/app/src/.hidden/a.ts", GlobMatchOptions { dot: false, case_sensitive: true })
+    assert glob_match("/app/src/**/*.ts", "/app/src/.hidden/a.ts", GlobMatchOptions { dot: true, case_sensitive: true })
+    assert glob_match("/app/src/.hidden/*.ts", "/app/src/.hidden/a.ts", GlobMatchOptions { dot: false, case_sensitive: true })
+    // Case sensitivity
+    assert !glob_match("/app/src/*.TS", "/app/src/a.ts", GlobMatchOptions { dot: false, case_sensitive: true })
+    assert glob_match("/app/src/*.TS", "/app/src/a.ts", GlobMatchOptions { dot: false, case_sensitive: false })
+}
+
+test "rule_matches handles positive, negative, and node_modules exclusions" {
+    let rule = GlobRule {
+        affirmed: ["/app/src/pages/*.ts"]
+        negated: ["**/b.ts"]
+        exhaustive: false
+        case_sensitive: true
+    }
+    assert rule_matches(rule, "/app/src/pages/a.ts")
+    assert !rule_matches(rule, "/app/src/pages/b.ts")
+    assert !rule_matches(rule, "/app/src/other/a.ts")
+
+    let deep = GlobRule {
+        affirmed: ["/app/**/*.ts"]
+        negated: []
+        exhaustive: false
+        case_sensitive: true
+    }
+    assert !rule_matches(deep, "/app/node_modules/pkg/index.ts")
+    let exhaustive = GlobRule {
+        affirmed: ["/app/**/*.ts"]
+        negated: []
+        exhaustive: true
+        case_sensitive: true
+    }
+    assert rule_matches(exhaustive, "/app/node_modules/pkg/index.ts")
+}
+
+test "glob_base_dir extracts static prefix before wildcards" {
+    assert glob_base_dir("/app/src/pages/*.ts", "/app") == "/app/src/pages"
+    assert glob_base_dir("/app/src/**/*.ts", "/app") == "/app/src"
+    assert glob_base_dir("**/b.ts", "/app") == "/app"
+    assert glob_base_dir("/app/src/pages/one.ts", "/app") == "/app/src/pages"
+}
+
+test "split_template_query splits only outside template expressions" {
+    let (p1, q1) = split_template_query("./pages/$${a ? 'x' : 'y'}.ts")
+    assert p1 == "./pages/$${a ? 'x' : 'y'}.ts" && q1 == ""
+    let (p2, q2) = split_template_query("./pages/$${a ? 'x' : 'y'}.ts?raw")
+    assert p2 == "./pages/$${a ? 'x' : 'y'}.ts" && q2 == "raw"
+}
+
+test "walk_glob discovers and sorts files while skipping self and negated patterns" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bv-glob-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$root/src/pages/nested")?
+        std.sys.Fs.make_dir_all("$root/node_modules/pkg")?
+        std.sys.write_text("$root/src/pages/b.ts", "export const b = 2\n")?
+        std.sys.write_text("$root/src/pages/a.ts", "export const a = 1\n")?
+        std.sys.write_text("$root/src/pages/skip.ts", "export const s = 0\n")?
+        std.sys.write_text("$root/src/pages/nested/c.ts", "export const c = 3\n")?
+        std.sys.write_text("$root/node_modules/pkg/d.ts", "export const d = 4\n")?
+
+        let rule = GlobRule {
+            affirmed: ["$root/src/**/*.ts"]
+            negated: ["**/skip.ts"]
+            exhaustive: false
+            case_sensitive: true
+            root: root.clone()
+        }
+        let files = walk_glob(rule, root, "$root/src/pages/a.ts")
+        assert std.text.join(files, ",") == "$root/src/pages/b.ts,$root/src/pages/nested/c.ts"
+    }
+}
+
+test "dynamic_import_to_glob parses valid variable templates and rejects invalid ones" {
+    provide { tools.Native } {
+        let .Some(d1) = dynamic_import_to_glob("`./pages/$${name}.ts`") else { assert false; return }
+        assert d1.user_pattern == "./pages/*.ts"
+        assert d1.raw_pattern == "./pages/$${name}.ts"
+        assert d1.glob_params == ""
+
+        let .Some(d2) = dynamic_import_to_glob("`./pages/$${a}/$${b}.ts?raw`") else { assert false; return }
+        assert d2.user_pattern == "./pages/*/*.ts"
+        assert d2.glob_params == ", {\"query\":\"?raw\",\"import\":\"*\"}"
+
+        assert dynamic_import_to_glob("`$${x}`").is_none()
+        assert dynamic_import_to_glob("`./$${x}`").is_none()
+        assert dynamic_import_to_glob("`./pages/$${x}/`").is_none()
+    }
+}
+
+test "graph HMR reloads on glob create/delete including nested dirs (OJ trap #17)" {
+    let g = graph.Graph.new()
+    let m = g.enter("/src/main.ts", "/app/src/main.ts", true)
+    g.set_globs(m, [GlobRule {
+        affirmed: ["/app/src/pages/**/*.ts"]
+        negated: ["**/ignored.ts"]
+        exhaustive: false
+        case_sensitive: true
+    }])
+    // Creating a matching file in a nested folder triggers full reload.
+    assert g.change(.Create, "/app/src/pages/sub/three.ts", "src/pages/sub/three.ts", 1000) is .Reload { path: "*", .. }
+    // Updating an unimported matching file does not trigger glob reload.
+    assert g.change(.Update, "/app/src/pages/sub/three.ts", "src/pages/sub/three.ts", 1001) is .Unknown
+    // Creating an excluded file does not trigger reload.
+    assert g.change(.Create, "/app/src/pages/ignored.ts", "src/pages/ignored.ts", 1002) is .Unknown
+    // Deleting a matching file (even if never fetched/imported) triggers full reload.
+    assert g.change(.Delete, "/app/src/pages/sub/three.ts", "src/pages/sub/three.ts", 1003) is .Reload { path: "*", .. }
+}

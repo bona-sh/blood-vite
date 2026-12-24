@@ -215,7 +215,23 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
         at = read_tag(s, at, mut attrs)?
         if is_end { continue }
         if attr_of(attrs, "vite-ignore").is_some() { fail odd("`vite-ignore`") }
-        if attr_of(attrs, "style") is .Some(i) && (attrs[i].value.contains("url(") || attrs[i].value.contains("image-set(")) { fail odd("a `style` with a URL") }
+        if attr_of(attrs, "style") is .Some(i) && (attrs[i].value.contains("url(") || attrs[i].value.contains("image-set(")) {
+            let style_files: Vec<graph.Stamp> = []
+            let css_id = "$file?html-proxy&inline-css&index=$index.css"
+            index += 1
+            let wrapped = "x{${attrs[i].value}}"
+            let compiled = css.compile(site, css_id, wrapped, mut style_files) catch {
+                state.Broken { .. } => fail odd("a broken `style` attribute")
+                state.Unsupported { why } => fail state.Unsupported { why }
+            }
+            let out_css = if compiled.code.starts_with("x{") && compiled.code.ends_with("}") {
+                compiled.code[2..compiled.code.len() - 1].clone()
+            } else { compiled.code.clone() }
+            if out_css != attrs[i].value {
+                let escaped = out_css.replace("&", "&amp;").replace("\"", "&quot;")
+                edits.push(Edit { from: attrs[i].from, to: attrs[i].to, with: escaped })
+            }
+        }
         if tag == "script" || tag == "style" || tag == "title" || tag == "textarea" || tag == "xmp" || tag == "iframe" || tag == "noembed" || tag == "noframes" || tag == "plaintext" {
             // Their content is text up to their end.
             let from = at
@@ -230,12 +246,22 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
             let content: str = s[from..end].clone()
             let ignored: Vec<Attr> = []
             at = read_tag(s, end + 2 + tag.len(), mut ignored)?
-            if tag == "style" && (content.contains("url(") || content.contains("image-set(") || content.contains("@import")) { fail odd("a `<style>` with a URL or an import") }
+            if tag == "style" && (content.contains("url(") || content.contains("image-set(") || content.contains("@import")) {
+                let style_files: Vec<graph.Stamp> = []
+                let compiled = css.compile(site, "$file?html-proxy&inline-css&index=0.css", content, mut style_files) catch {
+                    state.Broken { .. } => fail odd("a broken `<style>`")
+                    state.Unsupported { why } => fail state.Unsupported { why }
+                }
+                if compiled.code != content {
+                    edits.push(Edit { from, to: end, with: compiled.code })
+                }
+                continue
+            }
             if tag != "script" { continue }
             // `<!--` changes where a script ends.
             if content.contains("<!--") { fail odd("`<!--` in a script") }
             let kind = if attr_of(attrs, "type") is .Some(i) { attrs[i].value.clone() } else { "" }
-            if text.lower(kind) == "importmap" { fail odd("an import map") }
+            if text.lower(kind) == "importmap" { continue }
             let is_module = kind == "module"
             if attr_of(attrs, "src") is .Some(i) {
                 site.visit(attrs[i], path, original, fallback, if is_module { "module" } else { "classic" }, mut edits, mut warm)?
@@ -257,7 +283,9 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
         }
         if tag == "template" || tag == "select" || tag == "math" { if tag != "template" { fail odd("`<$tag>`") } }
         for key in ["srcset", "imagesrcset"] {
-            if attr_of(attrs, key).is_some() && ((key == "srcset" && (tag == "img" || tag == "source")) || (key == "imagesrcset" && tag == "link")) { fail odd("`$key`") }
+            if attr_of(attrs, key) is .Some(i) && ((key == "srcset" && (tag == "img" || tag == "source")) || (key == "imagesrcset" && tag == "link")) {
+                site.visit_srcset(attrs[i], path, original, fallback, mut edits, mut warm)?
+            }
         }
         if tag == "meta" && !is_meta_url(attrs) { continue }
         for key in url_attrs(tag) {
@@ -278,7 +306,88 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
         let pre = if site.config.base == "/" { react.preamble() } else { url.replace_first(react.preamble(), "\"${react.RUNTIME}\"", "\"${resolve.browser_url(site.config, react.RUNTIME)}\"") }
         page = put_script(page, "<script type=\"module\">$pre</script>")
     }
+    page = move_importmap(page)
     Page { html: page, warm, inline }
+}
+
+/// `postImportMapHook`: moves `<script type="importmap">...</script>` before the first
+/// `<script type="module">` or `<link rel="modulepreload">` so browsers accept it.
+priv fn move_importmap(s: str) -> str {
+    let low = text.lower(s)
+    let .Some(im_tag) = find_script_by_type(s, low, "importmap") else { return s.clone() }
+    let (im_start, im_end) = im_tag
+    let .Some(mod_start) = find_first_module_or_preload(s, low) else { return s.clone() }
+    if im_start <= mod_start { return s.clone() }
+    let block: str = s[im_start..im_end].clone()
+    let without = "${s[0..im_start]}${s[im_end..]}"
+    "${without[0..mod_start]}$block\n${without[mod_start..]}"
+}
+
+priv fn find_script_by_type(s: str, low: str, kind: str) -> Option<(u64, u64)> {
+    let from: u64 = 0
+    while text.find(low, "<script", from) is .Some(open) {
+        from = open + 7
+        if from >= s.len() || (s.byte(from) != '>' && text.space_at(s, from) == 0) { continue }
+        let .Some(gt) = text.find(s, ">", from) else { return .None }
+        let attrs: Vec<Attr> = []
+        let _ = try read_tag(s, from, mut attrs)
+        let is_match = if attr_of(attrs, "type") is .Some(i) { text.lower(attrs[i].value) == kind } else { false }
+        if !is_match { continue }
+        let .Some(close) = text.find(low, "</script>", gt + 1) else { return .None }
+        let line_start = open
+        while line_start > 0 && (s.byte(line_start - 1) == ' ' || s.byte(line_start - 1) == '\t') { line_start -= 1 }
+        return .Some((line_start, close + 9))
+    }
+    .None
+}
+
+priv fn find_first_module_or_preload(s: str, low: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    if find_script_by_type(s, low, "module") is .Some((at, _)) { best = .Some(at) }
+    let from: u64 = 0
+    while text.find(low, "<link", from) is .Some(open) {
+        from = open + 5
+        if from >= s.len() || (s.byte(from) != '>' && text.space_at(s, from) == 0) { continue }
+        let attrs: Vec<Attr> = []
+        let _ = try read_tag(s, from, mut attrs)
+        if link_kind(attrs) == "script" {
+            let line_start = open
+            while line_start > 0 && (s.byte(line_start - 1) == ' ' || s.byte(line_start - 1) == '\t') { line_start -= 1 }
+            if best is .Some(b) { if line_start < b { best = .Some(line_start) } } else { best = .Some(line_start) }
+            break
+        }
+    }
+    best
+}
+
+/// Processes comma-separated `srcset` / `imagesrcset` URLs.
+priv fn state.Site.visit_srcset(site: state.Site, a: Attr, path: str, original: str, fallback: bool, mut edits: Vec<Edit>, mut warm: Vec<str>) needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
+    if a.value.is_empty() { return }
+    let parts = a.value.split(",")
+    let changed = false
+    let out: Vec<str> = []
+    for raw_part in parts {
+        let trimmed: str = text.trim(raw_part).to_owned()
+        if trimmed.is_empty() { out.push(raw_part.clone()); continue }
+        let ws: u64 = 0
+        while ws < trimmed.len() && text.space_at(trimmed, ws) == 0 { ws += 1 }
+        let u: str = trimmed[0..ws].clone()
+        let desc: str = trimmed[ws..].clone()
+        let sub_edits: Vec<Edit> = []
+        let sub_attr = Attr { name: "src", value: u.clone(), from: 0, to: u.len(), has_value: true }
+        site.visit(sub_attr, path, original, fallback, "", mut sub_edits, mut warm)?
+        if !sub_edits.is_empty() {
+            changed = true
+            let lead_len = text.find(raw_part, u) ?? 0
+            out.push("${raw_part[0..lead_len]}${sub_edits[0].with}$desc")
+        } else {
+            out.push(raw_part.clone())
+        }
+    }
+    if changed {
+        if !a.has_value { fail odd("a URL without a value") }
+        edits.push(Edit { from: a.from, to: a.to, with: std.text.join(out, ",") })
+    }
 }
 
 /// Is there an `import(`?

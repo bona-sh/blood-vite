@@ -76,6 +76,8 @@ pub struct Module {
     building: bool
     /// Counts the changes, so that what was built of the text before is not kept.
     turn: u64
+    /// `import.meta.glob` matchers for create/delete HMR invalidation.
+    globs: Vec<js.GlobRule> = []
 }
 
 pub struct Graph {
@@ -160,6 +162,7 @@ pub fn Graph.forget(mut g: Graph, id: str) {
     for u in g.by_url.keys_view() { if g.by_url.lookup(u) == .Some(i) { urls.push(u.clone()) } }
     for u in urls { let _ = g.by_url.remove(u) }
     let _ = g.unresolved.remove(i)
+    g.modules[i].globs = []
     let rest: Vec<u64> = []
     for k in g.of_file(g.modules[i].file) { if k != i { rest.push(k) } }
     g.by_file.insert(g.modules[i].file.clone(), rest)
@@ -274,6 +277,9 @@ pub enum Effect {
     Update { message: str, paths: Vec<str> }
 }
 
+/// Records the `import.meta.glob` rules of module `i`.
+pub fn Graph.set_globs(mut g: Graph, i: u64, rules: Vec<js.GlobRule>) { g.modules[i].globs = rules.clone() }
+
 /// A file is new, changed or gone: `handleHMRUpdate` without its plugins. `short` is its name in the project.
 pub fn Graph.change(mut g: Graph, kind: watch.Kind, file: str, short: str, now: u64) -> Effect {
     let time = g.tick(now)
@@ -285,6 +291,13 @@ pub fn Graph.change(mut g: Graph, kind: watch.Kind, file: str, short: str, now: 
         for i in roots { g.invalidate(i, mut seen, 0, false) }
     } else if kind == .Create {
         for i in g.unresolved.items() { if !roots.contains(i) { roots.push(i) } }
+    }
+    if kind == .Create || kind == .Delete {
+        for m in 0..g.modules.len() {
+            if !g.modules[m].globs.is_empty() && js.glob_any_matches(g.modules[m].globs, file) {
+                if !roots.contains(m) { roots.push(m) }
+            }
+        }
     }
     if roots.is_empty() { return .Unknown }
     g.update(roots, short, time, "")

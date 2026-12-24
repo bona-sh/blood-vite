@@ -100,6 +100,8 @@ pub shareable service State {
     fn link(id: str, imported: Vec<str>, direct: Vec<str>, accepted: Vec<str>, self_accepting: bool, now: u64) -> Vec<str>
     /// Something it imports is not there: it is built again when a file appears.
     fn unresolved(id: str)
+    /// Records the `import.meta.glob` rules of a module for create/delete HMR invalidation.
+    fn set_globs(id: str, rules: Vec<js.GlobRule>)
     fn importer_of(id: str) -> Option<str>
 
     /// A file changed. What the pages have to know, and `short` is how they know it.
@@ -344,6 +346,7 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         } }
     }
     fn unresolved(id: str) { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_id(id) is .Some(i) { d.graph.fail_import(i) } } }
+    fn set_globs(id: str, rules: Vec<js.GlobRule>) { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_id(id) is .Some(i) { d.graph.set_globs(i, rules) } } }
     fn change(kind: watch.Kind, file: str, short: str, now: u64) -> graph.Effect { std.sync.Shared.with_mutex(data) { mut d => d.graph.change(kind, file, short, now) } }
     fn refuse(asked: str) -> Option<Refused> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.refuse(asked) is .Some(i) { Option.Some(Refused { module: i, file: d.graph.modules[i].file.clone() }) } else { Option.None } } }
     fn update_importers(module: u64, short: str, first: str) -> graph.Effect { std.sync.Shared.with_mutex(data) { mut d => d.graph.update_importers(module, short, first) } }

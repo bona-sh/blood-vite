@@ -192,7 +192,6 @@ priv fn Scan.look_at(mut s: Scan, spec: str, importer: str, kind: tools.Asked) n
     if url.is_external(spec) || url.is_data(spec) || spec.is_empty() { return }
     if spec.starts_with(resolve.HELPERS) { s.strange = resolve.helper(spec); return }
     if url.has_word(spec, "raw") || url.has_word(spec, "url") { return }
-    for word in ["worker", "sharedworker"] { if url.has_word(spec, word) { s.strange = "`?$word`"; return } }
     let file = url.clean(spec).to_owned()
     if url.is_css(spec) {
         if s.resolve(spec, importer, kind)? is .Some(id) && id.starts_with("/") {
@@ -208,14 +207,9 @@ priv fn Scan.look_at(mut s: Scan, spec: str, importer: str, kind: tools.Asked) n
 
 /// The same for what is in a file, beside its imports
 priv fn Scan.look_in(mut s: Scan, name: str, code: str, records: tools.Records) {
+    let _ = records
     let file = url.base_name(url.clean(name)).to_owned()
     if code.contains("sourceMappingURL=") { s.strange = "a source map in $file" }
-    if code.contains("import.meta.url") && code.contains("new URL") { s.strange = "`new URL(..., import.meta.url)` in $file" }
-    for n in 0..records.imports_len() {
-        let i = records.import_at(n)
-        if i.kind == .Meta && code[i.end.to_u64()..].starts_with(".glob") { s.strange = "`import.meta.glob`" }
-        if i.kind != .Meta && !i.type_only && i.glob { s.strange = "a dynamic import with variables" }
-    }
 }
 
 /// Follows the imports of the pages as `scan` does, but not for longer than `ns`, and looks for what this

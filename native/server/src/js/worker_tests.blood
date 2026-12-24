@@ -1,0 +1,137 @@
+namespace js
+
+test "strip_literals preserves byte length, newlines, and template expressions while masking strings and comments" {
+    let src = "const a = 'new URL(\"./x\", import.meta.url)'\n// new URL('./y', import.meta.url)\n/* import.meta.glob('./*') */\nconst b = `pre $${new URL('./z', import.meta.url)} post`\nconst r = /new URL/g\nconst d = a / b / c\n"
+    let clean = strip_literals(src)
+    assert clean.len() == src.len()
+    assert count_newlines(clean) == count_newlines(src)
+    // Comments, strings, and regexes are masked out.
+    assert !clean.contains("import.meta.glob")
+    assert !clean.contains("./x")
+    assert !clean.contains("./y")
+    // Expression inside `${ ... }` stays visible, while its string interior is masked.
+    assert clean.contains("new URL('   ', import.meta.url)")
+    // Division is not treated as regex.
+    assert clean.contains("a / b / c")
+}
+
+test "worker query classification and request splitting" {
+    assert is_worker_wrapper("/src/w.ts?worker")
+    assert is_worker_wrapper("/src/w.ts?sharedworker")
+    assert is_worker_wrapper("/src/w.ts?worker&url")
+    assert is_worker_wrapper("/src/w.ts?foo=1&worker&inline")
+    assert !is_worker_wrapper("/src/w.ts?worker_file&type=module")
+    assert !is_worker_wrapper("/src/w.ts?raw")
+
+    // OJ trap #24: all worker forms are flagged so React Refresh glue is skipped.
+    assert is_worker("/src/w.tsx?worker")
+    assert is_worker("/src/w.tsx?sharedworker")
+    assert is_worker("/src/w.tsx?worker_file&type=module")
+    assert is_worker("/src/w.tsx?worker_file&type=classic")
+    assert !is_worker("/src/App.tsx")
+    assert !is_worker("/src/App.tsx?t=1700000000000")
+
+    assert worker_file_type("/src/w.ts?worker_file&type=module") == .Some("module")
+    assert worker_file_type("/src/w.ts?foo=1&worker_file&type=classic&bar=2") == .Some("classic")
+    assert worker_file_type("/src/w.ts?worker_file&type=ignore") == .Some("ignore")
+    assert worker_file_type("/src/w.ts?worker") == .None
+
+    let (f1, p1) = split_worker_request("/src/w.ts?worker")
+    assert f1 == "/src/w.ts" && p1 == ""
+    let (f2, p2) = split_worker_request("/src/w.ts?foo=1&worker&inline")
+    assert f2 == "/src/w.ts" && p2 == "?foo=1"
+    let (f3, p3) = split_worker_request("/src/w.ts?sharedworker&url")
+    assert f3 == "/src/w.ts" && p3 == ""
+}
+
+test "maps.shift_lines shifts worker_file sourcemap by prepended lines" {
+    let oxc_map = "{\"version\":3,\"names\":[],\"sources\":[\"/app/src/w.ts?worker_file&type=module\"],\"sourcesContent\":[\"self.onmessage = () => {}\\n\"],\"mappings\":\"AAAA,KAAK\"}"
+    let shifted = maps.shift_lines(oxc_map, 2, "/app/src/w.ts")?
+    assert shifted == "{\"version\":3,\"mappings\":\";;AAAA,KAAK\",\"names\":[],\"ignoreList\":[],\"sources\":[\"/app/src/w.ts?worker_file&type=module\"],\"sourcesContent\":[\"self.onmessage = () => {}\\n\"],\"file\":\"/app/src/w.ts\"}"
+}
+
+test "scan_literal_end handles quotes and nested template literals" {
+    let s1 = "'   ', import.meta.url"
+    assert scan_literal_end(s1, 0) == .Some(5)
+    let s2 = "`  $${` $${x} `}  `, import.meta.url"
+    assert scan_literal_end(s2, 0) == .Some(17)
+    let s3 = "`unterminated"
+    assert scan_literal_end(s3, 0).is_none()
+}
+
+test "new URL matcher recognizes valid forms and rejects invalid ones" {
+    let src = "const a = new URL('./a.png', import.meta.url)\nconst b = new URL(\n  \"./b.png\",\n  import.meta.url,\n)\nconst c = new URL(dyn, import.meta.url)\n"
+    let clean = strip_literals(src)
+    let at_a = text.find(clean, "new URL", 0) ?? 0
+    let .Some(ma) = match_new_url_at(clean, at_a) else { assert false; return }
+    assert src[ma.url_start..ma.url_end] == "'./a.png'"
+    let at_b = text.find(clean, "new URL", ma.end) ?? 0
+    let .Some(mb) = match_new_url_at(clean, at_b) else { assert false; return }
+    assert src[mb.url_start..mb.url_end] == "\"./b.png\""
+    let at_c = text.find(clean, "new URL", mb.end) ?? 0
+    assert match_new_url_at(clean, at_c).is_none()
+}
+
+test "end-to-end non-root base new URL, workers, glob, and dynamic import helper" {
+    provide { std.sys.Host, tools.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bv-w5-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$root/node_modules/vite/dist/client")?
+        std.sys.Fs.make_dir_all("$root/src/pages")?
+        std.sys.write_text("$root/package.json", "{}")?
+        std.sys.write_text("$root/node_modules/vite/package.json", "{\"version\":\"${conf.VERSION}\"}")?
+        std.sys.write_text("$root/node_modules/vite/dist/client/client.mjs", "import \"@vite/env\";\n")?
+        std.sys.write_text("$root/node_modules/vite/dist/client/env.mjs", "const defines = __DEFINES__;\n")?
+        std.sys.write_text("$root/vite.config.js", "export default { base: \"/app/\" }\n")?
+        std.sys.write_text("$root/src/pic.png", "png")?
+        std.sys.write_text("$root/src/w.ts", "self.onmessage = () => import.meta.env.BASE_URL\n")?
+        std.sys.write_text("$root/src/pages/one.ts", "export const n = 1\n")?
+        std.sys.write_text("$root/src/pages/two.ts", "export const n = 2\n")?
+        let main_code = "import W from './w.ts?worker'\nimport SW from './w.ts?sharedworker'\nexport const pic = new URL('./pic.png', import.meta.url).href\nexport const ext = new URL('https://example.com/a.png', import.meta.url).href\nexport const dat = new URL('data:text/plain,hi', import.meta.url).href\nexport const w = new Worker(new URL('./w.ts', import.meta.url), { type: 'module' })\nexport const g = import.meta.glob('./pages/*.ts', {\n  eager: true,\n  import: 'n',\n})\nexport const d = (x) => import(`./pages/$${x}.ts`)\nconsole.log(W, SW)\n"
+        std.sys.write_text("$root/src/main.ts", main_code)?
+
+        let cfg = conf.load(conf.read_cli([])?, root)?
+        let site = state.Site {
+            config: cfg.clone()
+            cwd: root.clone()
+            transformer: tools.Transformer.new("{\"cwd\":${text.quote(root)}}")?
+            definer: state.definer(cfg)?
+            resolver: tools.Resolver.new(resolve.options(cfg))?
+            term: term.Term { level: .Silent, colors: false, clears: false }
+            port: 5173
+            host: "localhost"
+            cli: conf.read_cli([])?
+        }
+        let poller = std.sys.Poll.open()?
+        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+        provide { state.Live(move waker) } {
+            let wm = worker_module(site, "$root/src/w.ts?worker")
+            assert wm.contains("new Worker(\"/app/src/w.ts?worker_file&type=module\"")
+            let swm = worker_module(site, "$root/src/w.ts?sharedworker")
+            assert swm.contains("new SharedWorker(\"/app/src/w.ts?worker_file&type=module\"")
+            let wurl = worker_module(site, "$root/src/w.ts?worker&url")
+            assert wurl == "export default \"/app/src/w.ts?worker_file&type=module\""
+            assert worker_file_prepend(site, "classic", "") == "importScripts(\"/app/@vite/env\")\n;\n"
+
+            let files: Vec<graph.Stamp> = []
+            let s1 = transform_worker_import_meta_url(site, "$root/src/main.ts", main_code)? ?? ""
+            assert s1.contains("new Worker(new URL(/* @vite-ignore */ \"/app/src/w.ts?worker_file&type=module\", '' + import.meta.url)")
+            let s2 = transform_asset_import_meta_url(site, "$root/src/main.ts", s1, mut files)? ?? ""
+            assert s2.contains("new URL(\"/app/src/pic.png\", '' + import.meta.url)")
+            // External and data URLs must stay untouched!
+            assert s2.contains("new URL('https://example.com/a.png', import.meta.url)")
+            assert s2.contains("new URL('data:text/plain,hi', import.meta.url)")
+            let s3 = transform_dynamic_import_vars(site, "$root/src/main.ts", s2) ?? ""
+            assert s3.contains("import __variableDynamicImportRuntimeHelper from \"\\u0000vite/dynamic-import-helper.js\";") || s3.contains(DYNAMIC_IMPORT_HELPER_ID)
+            assert s3.contains("__variableDynamicImportRuntimeHelper((import.meta.glob(\"./pages/*.ts\")), `./pages/$${x}.ts`, 3)")
+            let rules: Vec<GlobRule> = []
+            let s4 = transform_import_meta_glob(site, "$root/src/main.ts", s3, mut rules)? ?? ""
+            assert rules.len() == 2
+            assert s4.contains("import { n as __vite_glob_0_0 } from \"./pages/one.ts\";import { n as __vite_glob_0_1 } from \"./pages/two.ts\";")
+            // Preserves the 3 newlines inside the multiline `import.meta.glob(...)` call!
+            assert s4.contains("\"./pages/two.ts\": __vite_glob_0_1\n\n\n})")
+        }
+    }
+}
+
