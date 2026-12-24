@@ -6,5 +6,9 @@ Package {
             libs: ["bv_native"]
             lib_dirs: ["lib/macos"]
         }
+        linux: Link {
+            libs: ["bv_native", "m", "pthread", "dl"]
+            lib_dirs: ["lib/linux"]
+        }
     }
 }

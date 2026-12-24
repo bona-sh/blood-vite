@@ -8,14 +8,30 @@ cd "$(dirname "$0")"
 host=$(rustc -vV | sed -n 's/^host: //p')
 target=${1:-$host}
 profile=${PROFILE:-release}
+case $host/$target in
+  *-apple-*/*-linux-gnu)
+    name=$(echo "$target" | tr - _)
+    export "CC_$name=$PWD/zig/cc.sh" "AR_$name=$PWD/zig/ar.sh"
+    export "CMAKE_TOOLCHAIN_FILE_$name=$PWD/zig/linux.cmake"
+    # A static library is not linked. oxc_sourcemap also makes a .so, which nothing here uses.
+    export "CARGO_TARGET_$(echo "$name" | tr a-z A-Z)_LINKER=$PWD/zig/no-linker.sh"
+    rustup target add "$target" ;;
+esac
 cargo build --profile "$profile" --locked --target "$target"
 case $target in
   *-apple-darwin) to=blood/lib/macos ;;
-  *-linux-*) to=blood/lib/linux ;;
+  # Blood has one place for all Linux: the last one built is the one that is linked.
+  *-linux-gnu) to=blood/lib/linux ;;
   *) echo "no place for $target" >&2; exit 1 ;;
 esac
+built="target/$target/$profile/libbv_native.a"
+# The C in here goes missing without an error when the wrong `ar` is used.
+if ! LC_ALL=C grep -q "static.c.o" "$built"; then
+  echo "$built has no mimalloc in it" >&2
+  exit 1
+fi
 mkdir -p "$to"
 # Beside it first, so that a link never sees half a file.
-cp "target/$target/$profile/libbv_native.a" "$to/new.a"
+cp "$built" "$to/new.a"
 mv "$to/new.a" "$to/libbv_native.a"
 ls -l "$to/libbv_native.a"

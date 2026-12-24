@@ -29,13 +29,22 @@ anyhow = "1"
 arcstr = "1"
 dashmap = "6"
 futures = "0.3"
-mimalloc-safe = { version = "0.2", features = ["skip_collect_on_exit", "v3"] }
 indexmap = { version = "2", features = ["serde"] }
 rayon = "1"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+
+# The allocator of rolldown's npm package, with the features it has there for each system.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+mimalloc-safe = { version = "0.2", features = ["skip_collect_on_exit", "v3"] }
+
+[target.'cfg(all(target_os = "linux", not(target_arch = "aarch64")))'.dependencies]
+mimalloc-safe = { version = "0.2", features = ["skip_collect_on_exit", "local_dynamic_tls", "v3"] }
+
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
+mimalloc-safe = { version = "0.2", features = ["skip_collect_on_exit", "no_opt_arch", "local_dynamic_tls", "v3"] }
 
 # The same as rolldown's release profile.
 [profile.release]
