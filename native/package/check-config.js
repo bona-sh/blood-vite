@@ -9,6 +9,7 @@ try {
   await loadConfigFromFile({ command: "serve", mode, isSsrBuild: false, isPreview: false }, file || undefined, root, "silent");
   process.exit(0);
 } catch (error) {
-  console.error(error.stack || error);
+  // What Vite says of it
+  console.error(String(error?.message));
   process.exit(3);
 }

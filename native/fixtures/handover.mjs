@@ -1,6 +1,8 @@
 // The server gives itself to Node while a browser has a page of it open.
 //
-//   node native/fixtures/handover.mjs <a vanilla-ts project with blood-vite as vite> [<the server>]
+//   node native/fixtures/handover.mjs [<a vanilla-ts project with blood-vite as vite> [<the server>]]
+//
+// Without a project it is the template with the packed blood-vite, as in test/templates.
 //
 // Something that the native engine does not have is put into the project after the first load. The
 // next load has to end, without a hand on it, in a page that Vite made: same port, same process.
@@ -8,9 +10,11 @@ import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { launchBrowser } from "../../test/templates/projects.mjs";
+import { dependencies } from "../../test/package.mjs";
+import { launchBrowser, prepare } from "../../test/templates/projects.mjs";
 
-const [source, server = "node_modules/.bin/vite"] = process.argv.slice(2).map((p) => path.resolve(p));
+const [given, server = "node_modules/.bin/vite"] = process.argv.slice(2).map((p) => path.resolve(p));
+const source = given ?? (await prepare("vanilla-ts", dependencies())).blood;
 const PORT = 5394;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mark = "\ndocument.querySelector('h1')!.textContent = 'MARK ' + m\n";
