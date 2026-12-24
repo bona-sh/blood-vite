@@ -1,0 +1,679 @@
+/// Native Vue 3 SFC (`.vue`, `@vitejs/plugin-vue`) compiler service: disk-cached SFC compilation
+/// with an on-demand persistent Node worker (`vue-worker.mjs`) that is only spawned on cache miss
+/// or live edit, keeping warm boots at zero Node processes while Blood owns HTTP/TS/CSS/HMR.
+namespace vue
+
+priv const CACHE_VERSION: u64 = 1
+
+/// Virtual helper ID emitted by `@vitejs/plugin-vue` for attaching render/scopeId/file props.
+pub const EXPORT_HELPER_ID: str = "\0plugin-vue:export-helper"
+
+/// Runtime code for `\0plugin-vue:export-helper`.
+pub const EXPORT_HELPER_CODE: str = "export default (sfc, props) => {\n  const target = sfc.__vccOpts || sfc;\n  for (const [key, val] of props) {\n    target[key] = val;\n  }\n  return target;\n}\n"
+
+/// One `<style>` block extracted from a `.vue` file.
+@derive(Eq, std.Json)
+pub struct StyleBlock {
+    index: u64
+    lang: str
+    scoped: bool
+    pre_scoped: bool
+    needs_scope: bool
+    module_name: str
+    code: str
+}
+
+/// On-disk stamp of one input file (or an absent file that would invalidate the cache if created).
+@derive(Eq, std.Json)
+pub struct FileStamp {
+    path: str
+    exists: bool
+    len: u64
+    mtime_ns: i64
+    hash: str
+}
+
+/// Metadata + compiled payload written to `<cache_dir>/blood-vue/<key>.json`.
+@derive(std.Json)
+pub struct CacheEntry {
+    version: u64
+    file: str
+    root: str
+    vue_dir: str
+    sfc_id: str
+    script_lang: str
+    body: str
+    export_code: str
+    script_hash: str
+    template_hash: str
+    deps: Vec<str>
+    styles: Vec<StyleBlock>
+    files: Vec<FileStamp>
+}
+
+/// Cached scoped CSS transform result for `<style scoped lang="scss">` or `@import` styles.
+@derive(std.Json)
+pub struct ScopeCacheEntry {
+    version: u64
+    file: str
+    scope_id: str
+    scoped: bool
+    source_hash: str
+    css: str
+    files: Vec<FileStamp>
+}
+
+/// Result of compiling a main `.vue` module ready for Blood's native oxc + import analysis.
+pub struct CompiledMain {
+    code: str
+    lang: Option<tools.Lang>
+    deps: Vec<str>
+}
+
+/// Result of fetching one `<style>` block for a virtual `?vue&type=style&index=N&...` request.
+pub struct CompiledStyle {
+    code: str
+    scope_id: str
+    scoped: bool
+    needs_scope: bool
+}
+
+/// Raw reply returned by `vue-worker.mjs` for `cmd: "compile"`.
+pub struct CompileReply {
+    ok: bool
+    sfc_id: str
+    script_lang: str
+    body: str
+    export_code: str
+    script_hash: str
+    template_hash: str
+    deps: Vec<str>
+    styles: Vec<StyleBlock>
+    message: str
+    file: str
+    line: u64
+    column: u64
+}
+
+/// Raw reply returned by `vue-worker.mjs` for `cmd: "scope"`.
+pub struct ScopeReply {
+    ok: bool
+    css: str
+    message: str
+    file: str
+    line: u64
+    column: u64
+}
+
+/// Service owning the lazy persistent Node Vue SFC worker process so it stays alive across live
+/// edits and terminates cleanly on server exit/restart (and on parent SIGKILL via stdin EOF).
+pub shareable service Worker default Off {
+    fn compile(c: conf.Config, file: str, source: str) -> CompileReply fails { state.Broken }
+    fn scope(c: conf.Config, file: str, scope_id: str, source: str, scoped: bool) -> ScopeReply fails { state.Broken }
+}
+
+priv linear struct WorkerSlot {
+    children: Vec<std.sys.IoChild>
+    next_id: u64
+    pending: std.bytes.Bytes
+}
+
+priv fn shutdown_slot(move s: WorkerSlot) needs { std.sys.Process } {
+    let WorkerSlot { children, next_id: _, pending: _ } = move s
+    Vec.drain_with(move children) { move child => {
+        let c = move child
+        c.close_stdin()
+        let _ = try c.wait_within(500000000)
+        c.abort()
+    } }
+}
+
+priv fn close_slot(move slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>>) needs { std.sys.Process } {
+    std.sync.Shared.release_mutex_with(move slot) { move s => shutdown_slot(move s) }
+}
+
+/// Resolves the `node` executable and `vue-worker.mjs` script once before spawning worker threads.
+pub fn resolve_worker(c: conf.Config) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
+    let node = std.sys.Env.var("BLOOD_VITE_NODE") ?? "node"
+    let script = if std.sys.Env.var("BLOOD_VITE_VUE_WORKER") is .Some(p) && !p.is_empty() && conf.is_file(p) {
+        p
+    } else if conf.is_file("${c.package}/blood/vue-worker.mjs") {
+        "${c.package}/blood/vue-worker.mjs"
+    } else {
+        ""
+    }
+    (node, script)
+}
+
+/// Live worker layer: spawns zero child processes until a cache miss occurs, then reuses one
+/// persistent `node vue-worker.mjs` child and tears it down in `defer`.
+pub layer Live(node: str, script: str): Worker needs { std.sys.Process } {
+    let slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>> = std.sync.Shared.new_mutex<WorkerSlot>(WorkerSlot {
+        children: Vec.new_linear<std.sys.IoChild>()
+        next_id: 1
+        pending: std.bytes.Bytes.new()
+    })
+    defer close_slot(move slot)
+
+    fn compile(c: conf.Config, file: str, source: str) -> CompileReply fails { state.Broken } {
+        std.sync.Shared.with_mutex(slot) { mut s => run_compile(mut s, node, script, c, file, source)? }
+    }
+    fn scope(c: conf.Config, file: str, scope_id: str, source: str, scoped: bool) -> ScopeReply fails { state.Broken } {
+        std.sync.Shared.with_mutex(slot) { mut s => run_scope(mut s, node, script, c, file, scope_id, source, scoped)? }
+    }
+}
+
+/// No-op worker layer used when Vue is disabled or in unit tests that do not spawn Node.
+pub layer Off: Worker {
+    fn compile(_c: conf.Config, file: str, source: str) -> CompileReply fails { state.Broken } {
+        fail broken_vue(file, source, "Vue SFC worker is not available", .None)
+    }
+    fn scope(_c: conf.Config, file: str, _scope_id: str, source: str, _scoped: bool) -> ScopeReply fails { state.Broken } {
+        fail broken_vue(file, source, "Vue SFC worker is not available", .None)
+    }
+}
+
+priv fn spawn_worker(node: str, script: str, c: conf.Config, file: str, source: str) -> std.sys.IoChild needs { std.sys.Process } fails { state.Broken } {
+    if script.is_empty() {
+        fail broken_vue(file, source, "Vue SFC worker script (blood/vue-worker.mjs) was not found", .None)
+    }
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = [node.clone(), script.clone()]
+    cmd.cwd = c.root.clone()
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+        detached: false
+    }
+    std.sys.spawn_io(cmd, opts) catch { e =>
+        fail broken_vue(file, source, "Failed to start Vue SFC worker: $e", .None)
+    }
+}
+
+priv fn encode_compile_req(id: u64, c: conf.Config, file: str, source: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(source.len() + 256)
+    out.push_str("{\"id\":$id,\"cmd\":\"compile\",\"file\":")
+    text.push_quoted(mut out, file)
+    out.push_str(",\"source\":")
+    text.push_quoted(mut out, source)
+    out.push_str(",\"root\":")
+    text.push_quoted(mut out, c.root)
+    out.push_str(",\"vueDir\":")
+    text.push_quoted(mut out, c.vue)
+    out.push_str("}\n")
+    text.of(move out)
+}
+
+priv fn encode_scope_req(id: u64, c: conf.Config, file: str, scope_id: str, source: str, scoped: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(source.len() + 256)
+    out.push_str("{\"id\":$id,\"cmd\":\"scope\",\"file\":")
+    text.push_quoted(mut out, file)
+    out.push_str(",\"scopeId\":")
+    text.push_quoted(mut out, scope_id)
+    out.push_str(",\"source\":")
+    text.push_quoted(mut out, source)
+    out.push_str(",\"scoped\":${if scoped { "true" } else { "false" }},\"root\":")
+    text.push_quoted(mut out, c.root)
+    out.push_str(",\"vueDir\":")
+    text.push_quoted(mut out, c.vue)
+    out.push_str("}\n")
+    text.of(move out)
+}
+
+priv fn read_line(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes) -> Option<str> {
+    let timeout_ns: u64 = 60000000000
+    loop {
+        let view = pending.view_of()
+        let nl: Option<u64> = .None
+        for i in 0..view.len() {
+            if view[i] == '\n' { nl = .Some(i); break }
+        }
+        if nl is .Some(at) {
+            let line = std.text.from_utf8_lossy(view[0..at])
+            let rest = std.bytes.Bytes.with_capacity(view.len() - at - 1)
+            if at + 1 < view.len() { rest.push_bytes(view[at + 1..view.len()]) }
+            pending = move rest
+            return .Some(line)
+        }
+        let got = child.read_stdout_within(mut pending, timeout_ns) catch { std.sys.IoError { .. } => return .None }
+        if got == 0 { return .None }
+    }
+}
+
+priv fn send_req(mut slot: WorkerSlot, node: str, script: str, c: conf.Config, file: str, source: str, is_compile: bool, scope_id: str, scoped: bool) -> str needs { std.sys.Process } fails { state.Broken } {
+    for attempt in 0..2 {
+        let child = if !Vec.is_empty_linear(slot.children) {
+            Vec.pop_linear(mut slot.children) catch { _ => spawn_worker(node, script, c, file, source)? }
+        } else {
+            slot.pending.clear()
+            spawn_worker(node, script, c, file, source)?
+        }
+        let id = slot.next_id
+        slot.next_id += 1
+        let req = if is_compile {
+            encode_compile_req(id, c, file, source)
+        } else {
+            encode_scope_req(id, c, file, scope_id, source, scoped)
+        }
+        let write_ok = (try child.write_all(std.bytes.of_str(req))).is_ok()
+        let line_opt: Option<str> = if write_ok { read_line(mut child, mut slot.pending) } else { .None }
+        if line_opt is .Some(line) {
+            Vec.push_linear(mut slot.children, move child)
+            return line
+        }
+        child.abort()
+        slot.pending.clear()
+        if attempt == 1 {
+            fail broken_vue(file, source, "Vue SFC worker exited unexpectedly while compiling ${url.base_name(file)}", .None)
+        }
+    }
+    fail broken_vue(file, source, "Vue SFC worker failed", .None)
+}
+
+priv fn run_compile(mut slot: WorkerSlot, node: str, script: str, c: conf.Config, file: str, source: str) -> CompileReply needs { std.sys.Process } fails { state.Broken } {
+    let line = send_req(mut slot, node, script, c, file, source, true, "", false)?
+    parse_compile_reply(line, file, source)?
+}
+
+priv fn run_scope(mut slot: WorkerSlot, node: str, script: str, c: conf.Config, file: str, scope_id: str, source: str, scoped: bool) -> ScopeReply needs { std.sys.Process } fails { state.Broken } {
+    let line = send_req(mut slot, node, script, c, file, source, false, scope_id, scoped)?
+    parse_scope_reply(line, file, source)?
+}
+
+priv fn parse_compile_reply(line: str, file: str, source: str) -> CompileReply fails { state.Broken } {
+    let v = std.json.Value.parse(line) catch { _ =>
+        fail broken_vue(file, source, "Invalid JSON from Vue SFC worker", .None)
+    }
+    let ok = if v.get_view("ok") is .Some(x) { x.as_bool() ?? false } else { false }
+    if !ok {
+        let message = if v.get_view("message") is .Some(x) { x.as_str() ?? "Vue SFC compilation failed" } else { "Vue SFC compilation failed" }
+        let err_file = if v.get_view("file") is .Some(x) { x.as_str() ?? file.clone() } else { file.clone() }
+        let line_num = if v.get_view("line") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+        let col_num = if v.get_view("column") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+        return CompileReply {
+            ok: false, sfc_id: "", script_lang: "js", body: "", export_code: "", script_hash: "", template_hash: ""
+            deps: [], styles: [], message, file: if err_file.is_empty() { file.clone() } else { err_file }, line: line_num, column: col_num
+        }
+    }
+    let sfc_id = if v.get_view("sfcId") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let script_lang = if v.get_view("scriptLang") is .Some(x) { x.as_str() ?? "js" } else { "js" }
+    let body = if v.get_view("body") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let export_code = if v.get_view("exportCode") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let script_hash = if v.get_view("scriptHash") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let template_hash = if v.get_view("templateHash") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let deps: Vec<str> = []
+    if v.get_view("deps") is .Some(arr) {
+        for i in 0..arr.len() {
+            if arr.at_view(i) is .Some(item) && item.as_str() is .Some(s) { deps.push(s) }
+        }
+    }
+    let styles: Vec<StyleBlock> = []
+    if v.get_view("styles") is .Some(arr) {
+        for i in 0..arr.len() {
+            let .Some(item) = arr.at_view(i) else { continue }
+            let idx = if item.get_view("index") is .Some(x) { x.as_u64() ?? i } else { i }
+            let lang = if item.get_view("lang") is .Some(x) { x.as_str() ?? "css" } else { "css" }
+            let scoped = if item.get_view("scoped") is .Some(x) { x.as_bool() ?? false } else { false }
+            let pre_scoped = if item.get_view("preScoped") is .Some(x) { x.as_bool() ?? false } else { false }
+            let needs_scope = if item.get_view("needsScope") is .Some(x) { x.as_bool() ?? false } else { false }
+            let module_name = if item.get_view("moduleName") is .Some(x) { x.as_str() ?? "" } else { "" }
+            let code = if item.get_view("code") is .Some(x) { x.as_str() ?? "" } else { "" }
+            styles.push(StyleBlock { index: idx, lang, scoped, pre_scoped, needs_scope, module_name, code })
+        }
+    }
+    CompileReply { ok: true, sfc_id, script_lang, body, export_code, script_hash, template_hash, deps, styles, message: "", file: "", line: 0, column: 0 }
+}
+
+priv fn parse_scope_reply(line: str, file: str, source: str) -> ScopeReply fails { state.Broken } {
+    let v = std.json.Value.parse(line) catch { _ =>
+        fail broken_vue(file, source, "Invalid JSON from Vue SFC worker", .None)
+    }
+    let ok = if v.get_view("ok") is .Some(x) { x.as_bool() ?? false } else { false }
+    if !ok {
+        let message = if v.get_view("message") is .Some(x) { x.as_str() ?? "Vue scoped style compilation failed" } else { "Vue scoped style compilation failed" }
+        let err_file = if v.get_view("file") is .Some(x) { x.as_str() ?? file.clone() } else { file.clone() }
+        let line_num = if v.get_view("line") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+        let col_num = if v.get_view("column") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+        return ScopeReply { ok: false, css: "", message, file: if err_file.is_empty() { file.clone() } else { err_file }, line: line_num, column: col_num }
+    }
+    let css = if v.get_view("css") is .Some(x) { x.as_str() ?? "" } else { "" }
+    ScopeReply { ok: true, css, message: "", file: "", line: 0, column: 0 }
+}
+
+/// Builds a `state.Broken` with `plugin: "vite:vue"` so Vite renders the error overlay and returns 500.
+pub fn broken_vue(file: str, source: str, message: str, loc: Option<state.Loc>) -> state.Broken {
+    let frame: str = ""
+    if loc is .Some(l) && l.line > 0 && !source.is_empty() {
+        let offset = offset_of(source, l.line, l.column)
+        frame = text.frame(source, offset)
+    }
+    state.Broken { message: message.clone(), id: file.clone(), frame, plugin: "vite:vue", code: source.clone(), loc: loc.clone() }
+}
+
+priv fn offset_of(source: str, line: u64, column: u64) -> u64 {
+    let cur: u64 = 1
+    let i: u64 = 0
+    while i < source.len() && cur < line {
+        if source.byte(i) == '\n' { cur += 1 }
+        i += 1
+    }
+    let col: u64 = 0
+    while i < source.len() && source.byte(i) != '\n' && col < column {
+        i += 1
+        col += 1
+    }
+    i
+}
+
+/// Cache directory inside Vite's cache folder (`node_modules/.vite/blood-vue`).
+pub fn cache_dir(c: conf.Config) -> str { "${c.cache_dir}/blood-vue" }
+
+/// Deterministic cache key for a `.vue` file under `root`.
+pub fn cache_key(root: str, file: str) -> str { text.hash("$root\0$file", 16) }
+
+/// Deterministic cache key for a scoped style transform.
+pub fn scope_cache_key(file: str, scope_id: str, scoped: bool, source_hash: str) -> str {
+    text.hash("$file\0$scope_id\0${if scoped { "1" } else { "0" }}\0$source_hash", 16)
+}
+
+/// Computes an on-disk stamp for `path`.
+pub fn stamp_file(path: str) -> FileStamp needs { std.sys.Fs } {
+    let os = std.path.OsPath.from_str(path)
+    if (try std.sys.Fs.stat_follow_os(os)).ok() is .Some(s) && s.kind == .File {
+        let bytes = (try std.sys.Fs.read(path)).ok() ?? []
+        let h = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+        return FileStamp { path: path.clone(), exists: true, len: s.len, mtime_ns: s.modified.ns, hash: h }
+    }
+    FileStamp { path: path.clone(), exists: false, len: 0, mtime_ns: 0, hash: "" }
+}
+
+/// Validates a file stamp via `(len, mtime_ns)` fast path, falling back to SHA-256 content hash.
+pub fn file_stamp_valid(stamp: FileStamp) -> bool needs { std.sys.Fs } {
+    let os = std.path.OsPath.from_str(stamp.path)
+    let stat_opt = (try std.sys.Fs.stat_follow_os(os)).ok()
+    if !stamp.exists {
+        if stat_opt is .Some(s) && s.kind == .File { return false }
+        return true
+    }
+    let .Some(s) = stat_opt else { return false }
+    if s.kind != .File { return false }
+    if s.len == stamp.len && s.modified.ns == stamp.mtime_ns { return true }
+    let bytes = (try std.sys.Fs.read(stamp.path)).ok() ?? { return false }
+    let h = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    h == stamp.hash
+}
+
+priv fn package_manifest(from: str, pkg: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = from.clone()
+    loop {
+        let p = "$dir/node_modules/$pkg/package.json"
+        if conf.is_file(p) { return .Some(p) }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+/// Collects Vue toolchain manifest paths that invalidate the disk cache on upgrade.
+pub fn toolchain_inputs(c: conf.Config) -> Vec<str> needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    if !c.vue.is_empty() {
+        let p = "${c.vue}/package.json"
+        if seen.insert(p.clone()) { out.push(p) }
+        for pkg in ["vue", "@vue/compiler-sfc"] {
+            if package_manifest(c.root, pkg) is .Some(mp) && seen.insert(mp.clone()) { out.push(mp) }
+            else if package_manifest(c.vue, pkg) is .Some(mp) && seen.insert(mp.clone()) { out.push(mp) }
+        }
+    }
+    out
+}
+
+/// Probes the filesystem clock inside `dir` to prevent concurrent-save cache poisoning.
+pub fn fs_clock_ns(dir: str) -> i64 needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let probe = "$dir/.clock.${std.sys.Process.pid()}.${std.sys.Clock.now()}"
+    let ok = (try std.sys.Fs.write(probe, [])).is_ok()
+    if ok {
+        let mtime: Option<i64> = if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(probe))).ok() is .Some(s) {
+            .Some(s.modified.ns)
+        } else {
+            .None
+        }
+        let _ = try std.sys.Fs.remove(probe)
+        if mtime is .Some(ns) { return ns }
+    }
+    std.sys.Clock.wall().ns
+}
+
+/// Loads and validates a cached `.vue` compilation from disk (zero Node processes on hit).
+pub fn load_cache(c: conf.Config, file: str) -> Option<CacheEntry> needs { std.sys.Fs } {
+    let dir = cache_dir(c)
+    let key = cache_key(c.root, file)
+    let raw = (try std.sys.Fs.read_text("$dir/$key.json")).ok() ?? { return .None }
+    let entry = (try std.json.decode<CacheEntry>(raw)).ok() ?? { return .None }
+    if entry.version != CACHE_VERSION { return .None }
+    if entry.file != file || entry.root != c.root || entry.vue_dir != c.vue { return .None }
+    for f in entry.files {
+        if !file_stamp_valid(f) { return .None }
+    }
+    .Some(entry)
+}
+
+/// Atomically writes a `.vue` cache entry unless any input was modified at or after `compile_start_ns`.
+pub fn save_cache(c: conf.Config, file: str, reply: CompileReply, compile_start_ns: i64) -> bool needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    let all_files: Vec<str> = []
+    if seen.insert(file.clone()) { all_files.push(file.clone()) }
+    for d in reply.deps { if seen.insert(d.clone()) { all_files.push(d.clone()) } }
+    for imp in toolchain_inputs(c) { if seen.insert(imp.clone()) { all_files.push(imp.clone()) } }
+
+    let stamps: Vec<FileStamp> = []
+    for p in all_files {
+        let st = stamp_file(p)
+        if st.exists && st.mtime_ns >= compile_start_ns { return false }
+        stamps.push(st)
+    }
+
+    let dir = cache_dir(c)
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    let key = cache_key(c.root, file)
+    let entry = CacheEntry {
+        version: CACHE_VERSION
+        file: file.clone()
+        root: c.root.clone()
+        vue_dir: c.vue.clone()
+        sfc_id: reply.sfc_id.clone()
+        script_lang: reply.script_lang.clone()
+        body: reply.body.clone()
+        export_code: reply.export_code.clone()
+        script_hash: reply.script_hash.clone()
+        template_hash: reply.template_hash.clone()
+        deps: reply.deps.clone()
+        styles: reply.styles.clone()
+        files: stamps
+    }
+    let encoded = std.json.encode<CacheEntry>(entry)
+    (try std.sys.Fs.write_atomic("$dir/$key.json", std.bytes.of_str(encoded))).is_ok()
+}
+
+priv fn load_scope_cache(c: conf.Config, file: str, scope_id: str, scoped: bool, source_hash: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = cache_dir(c)
+    let key = scope_cache_key(file, scope_id, scoped, source_hash)
+    let raw = (try std.sys.Fs.read_text("$dir/scope_$key.json")).ok() ?? { return .None }
+    let entry = (try std.json.decode<ScopeCacheEntry>(raw)).ok() ?? { return .None }
+    if entry.version != CACHE_VERSION { return .None }
+    if entry.file != file || entry.scope_id != scope_id || entry.scoped != scoped || entry.source_hash != source_hash { return .None }
+    for f in entry.files {
+        if !file_stamp_valid(f) { return .None }
+    }
+    .Some(entry.css)
+}
+
+priv fn save_scope_cache(c: conf.Config, file: str, scope_id: str, scoped: bool, source_hash: str, css: str, compile_start_ns: i64) -> bool needs { std.sys.Fs } {
+    let stamps: Vec<FileStamp> = []
+    for imp in toolchain_inputs(c) {
+        let st = stamp_file(imp)
+        if st.exists && st.mtime_ns >= compile_start_ns { return false }
+        stamps.push(st)
+    }
+    let dir = cache_dir(c)
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    let key = scope_cache_key(file, scope_id, scoped, source_hash)
+    let entry = ScopeCacheEntry {
+        version: CACHE_VERSION
+        file: file.clone()
+        scope_id: scope_id.clone()
+        scoped
+        source_hash: source_hash.clone()
+        css: css.clone()
+        files: stamps
+    }
+    let encoded = std.json.encode<ScopeCacheEntry>(entry)
+    (try std.sys.Fs.write_atomic("$dir/scope_$key.json", std.bytes.of_str(encoded))).is_ok()
+}
+
+/// Loads from disk cache or compiles `file` via the persistent Vue SFC worker.
+priv fn get_entry(site: state.Site, file: str, source: str, mut files: Vec<graph.Stamp>) -> CacheEntry needs { Worker, state.State, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { state.Broken } {
+    let c = site.config
+    if load_cache(c, file) is .Some(hit) {
+        record_deps(mut files, hit.deps)
+        return hit
+    }
+    let start_ns = fs_clock_ns(cache_dir(c))
+    let reply = Worker.compile(c, file, source)?
+    if !reply.ok {
+        let loc: Option<state.Loc> = if reply.line > 0 {
+            .Some(state.Loc { file: reply.file.clone(), line: reply.line, column: reply.column })
+        } else {
+            .None
+        }
+        let err_source = if reply.file == file { source.clone() } else { (try std.sys.Fs.read_text(reply.file)).ok() ?? source.clone() }
+        fail broken_vue(reply.file, err_source, reply.message, loc)
+    }
+    let _ = save_cache(c, file, reply, start_ns)
+    record_deps(mut files, reply.deps)
+    CacheEntry {
+        version: CACHE_VERSION
+        file: file.clone()
+        root: c.root.clone()
+        vue_dir: c.vue.clone()
+        sfc_id: reply.sfc_id
+        script_lang: reply.script_lang
+        body: reply.body
+        export_code: reply.export_code
+        script_hash: reply.script_hash
+        template_hash: reply.template_hash
+        deps: reply.deps
+        styles: reply.styles
+        files: []
+    }
+}
+
+priv fn record_deps(mut files: Vec<graph.Stamp>, deps: Vec<str>) needs { state.State, std.sys.Fs } {
+    for d in deps {
+        state.State.allow(d)
+        if serve.stamp_of(d) is .Some(s) {
+            let have = for existing in files { if existing.path == s.path { break true } } else { false }
+            if !have { files.push(s) }
+        }
+    }
+}
+
+priv fn script_lang_to_oxc(lang: str) -> Option<tools.Lang> {
+    match lang {
+        "ts" => .Some(.Ts)
+        "tsx" => .Some(.Tsx)
+        "jsx" => .Some(.Jsx)
+        _ => .None
+    }
+}
+
+/// Assembles the final JS/TS module for a `.vue` file, including Vite/Vue HMR runtime glue.
+pub fn assemble_main(file: str, sfc_id: str, body: str, export_code: str, rerender_only: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(body.len() + export_code.len() + 512)
+    out.push_str(body)
+    out.push_str("\n_sfc_main.__hmrId = ")
+    text.push_quoted(mut out, sfc_id)
+    out.push_str("\ntypeof __VUE_HMR_RUNTIME__ !== 'undefined' && __VUE_HMR_RUNTIME__.createRecord(_sfc_main.__hmrId, _sfc_main)")
+    out.push_str("\nimport.meta.hot.on('file-changed', ({ file }) => {\n  __VUE_HMR_RUNTIME__.CHANGED_FILE = file\n})")
+    if rerender_only {
+        out.push_str("\nexport const _rerender_only = __VUE_HMR_RUNTIME__.CHANGED_FILE === ")
+        text.push_quoted(mut out, file)
+    }
+    out.push_str("\nimport.meta.hot.accept(mod => {\n  if (!mod) return\n  const { default: updated, _rerender_only } = mod\n  if (_rerender_only) {\n    __VUE_HMR_RUNTIME__.rerender(updated.__hmrId, updated.render)\n  } else {\n    __VUE_HMR_RUNTIME__.reload(updated.__hmrId, updated)\n  }\n})\n")
+    out.push_str(export_code)
+    out.push_byte('\n')
+    text.of(move out)
+}
+
+/// Compiles a `.vue` file into its main JS/TS module with Vue HMR runtime hooks.
+pub fn compile_main(site: state.Site, id: str, file: str, source: str, mut files: Vec<graph.Stamp>) -> CompiledMain needs { Worker, state.State, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { state.Broken } {
+    let entry = get_entry(site, file, source, mut files) catch {
+        state.Broken { message, id: bid, frame, plugin, code: bcode, loc } => {
+            state.State.vue_clear_prev(file)
+            state.State.mark_analyzed(id)
+            fail state.Broken { message, id: bid, frame, plugin, code: bcode, loc }
+        }
+    }
+    let rerender_only = state.State.vue_check_rerender(file, entry.script_hash, entry.template_hash)
+    let code = assemble_main(file, entry.sfc_id, entry.body, entry.export_code, rerender_only)
+    CompiledMain { code, lang: script_lang_to_oxc(entry.script_lang), deps: entry.deps }
+}
+
+/// Returns the `<style>` block at `index` for a `?vue&type=style&index=N&...` sub-module.
+pub fn compile_style_block(site: state.Site, id: str, file: str, source: str, index: u64, mut files: Vec<graph.Stamp>) -> Option<CompiledStyle> needs { Worker, state.State, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { state.Broken } {
+    let entry = get_entry(site, file, source, mut files) catch {
+        state.Broken { message, id: bid, frame, plugin, code: bcode, loc } => {
+            state.State.mark_analyzed(id)
+            fail state.Broken { message, id: bid, frame, plugin, code: bcode, loc }
+        }
+    }
+    for s in entry.styles {
+        if s.index == index {
+            return .Some(CompiledStyle {
+                code: s.code.clone()
+                scope_id: "data-v-${entry.sfc_id}"
+                scoped: s.scoped
+                needs_scope: s.needs_scope
+            })
+        }
+    }
+    .None
+}
+
+/// Applies Vue's `@vue/compiler-sfc` `compileStyleAsync` scoping / `v-bind()` rewrite to already
+/// preprocessed CSS (e.g. from `<style scoped lang="scss">` after Blood's native Sass compiler),
+/// backed by `<cache_dir>/blood-vue/scope_*.json` so warm boots spawn zero Node processes.
+pub fn scope_style(site: state.Site, file: str, scope_id: str, css_source: str, scoped: bool) -> str needs { Worker, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { state.Broken } {
+    let c = site.config
+    let src_hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(css_source).view_of()))
+    if load_scope_cache(c, file, scope_id, scoped, src_hash) is .Some(hit) {
+        return hit
+    }
+    let start_ns = fs_clock_ns(cache_dir(c))
+    let reply = Worker.scope(c, file, scope_id, css_source, scoped)?
+    if !reply.ok {
+        let loc: Option<state.Loc> = if reply.line > 0 {
+            .Some(state.Loc { file: reply.file.clone(), line: reply.line, column: reply.column })
+        } else {
+            .None
+        }
+        fail broken_vue(reply.file, css_source, reply.message, loc)
+    }
+    let _ = save_scope_cache(c, file, scope_id, scoped, src_hash, reply.css, start_ns)
+    reply.css
+}
+
+/// Whether `u` is a Vue virtual style sub-module request (`?vue&type=style&...`).
+pub fn is_style_request(u: str) -> bool {
+    url.has(u, "vue") && url.query_param(u, "type") == .Some("style")
+}
+
+/// Parses `index=N` from a Vue virtual sub-module request.
+pub fn style_index(u: str) -> Option<u64> {
+    let raw = url.query_param(u, "index") ?? { return .None }
+    (try std.num.parse_u64(raw)).ok()
+}

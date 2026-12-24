@@ -35,6 +35,8 @@ test "read_static takes what a config file has for certain" {
         assert proven("export default {}") == "{}"
         assert proven("import { defineConfig } from 'vite'\nimport react from '@vitejs/plugin-react'\n// https://vite.dev/config/\nexport default defineConfig({ plugins: [react()], server: { port: 3000 } })\n")
             == "{plugins:[plugin(@vitejs/plugin-react 0),],server:{port:3000,},}"
+        assert proven("import { defineConfig } from 'vite'\nimport vue from '@vitejs/plugin-vue'\nexport default defineConfig({ plugins: [vue()] })\n")
+            == "{plugins:[plugin(@vitejs/plugin-vue 0),],}"
         assert proven("import { defineConfig } from 'vite'\nimport react from '@vitejs/plugin-react'\nimport tailwindcss from '@tailwindcss/vite'\nexport default defineConfig({ plugins: [react(), tailwindcss()] })\n")
             == "{plugins:[plugin(@vitejs/plugin-react 0),plugin(@tailwindcss/vite 0),],}"
         assert proven("import path from 'node:path'\nexport default { resolve: { alias: { '@': path.resolve(__dirname, './src') } } }")
@@ -90,7 +92,7 @@ test "read_static keeps the rules of JavaScript" {
 
 test "read_static refuses what it cannot prove" {
     provide { std.sys.Host, tools.Native } {
-        assert proven("import vue from '@vitejs/plugin-vue'\nexport default { plugins: [vue()] }") == "`@vitejs/plugin-vue` @0"
+        assert proven("import svelte from '@sveltejs/vite-plugin-svelte'\nexport default { plugins: [svelte()] }") == "`@sveltejs/vite-plugin-svelte` @0"
         assert proven("import 'dotenv/config'\nexport default {}") == "`dotenv/config`, which can do anything @0"
         assert proven("console.log(1)\nexport default {}") == "a statement that has to run @0"
         assert proven("let port = 1\nexport default { server: { port } }") == "a variable that can change @0"

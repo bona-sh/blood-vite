@@ -98,6 +98,9 @@ priv fn changed(site: state.Site, kind: watch.Kind, file: str) needs { state.Sta
         state.State.say("{\"type\":\"full-reload\",\"path\":\"*\"}", true)
     }
     if kind != .Update && !c.public_dir.is_empty() && file.starts_with("${c.public_dir}/") { state.State.put_public(file[c.public_dir.len()..].clone(), kind == .Create) }
+    if !c.vue.is_empty() && file.ends_with(".vue") {
+        state.State.say("{\"type\":\"custom\",\"event\":\"file-changed\",\"data\":{\"file\":${text.quote(file)}}}", false)
+    }
     let short = short_name(c.root, file)
     tell(site, state.State.change(kind, file, short, js.now()), file, short, "")
 }

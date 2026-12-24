@@ -141,6 +141,13 @@ pub shareable service State {
     fn failed_tailwind(id: str, file: str)
     /// Invalidates all registered Tailwind stylesheets in memory.
     fn invalidate_tailwind()
+    /// Marks a module as analyzed after a first-load compile failure so fixing the file triggers recovery.
+    fn mark_analyzed(id: str)
+    /// Records the latest Vue SFC hashes for `file` and returns `true` if a live edit only changed
+    /// template/unscoped styles (same script hash & style signature) so HMR can rerender without losing state.
+    fn vue_check_rerender(file: str, script_hash: str, template_hash: str) -> bool
+    /// Clears cached Vue SFC HMR hashes for `file` after a compile failure so recovery reloads cleanly.
+    fn vue_clear_prev(file: str)
     /// Increments the TanStack Start SSR module generation counter on file edits.
     fn bump_tanstack_gen() -> u64
     /// Current TanStack Start SSR module generation counter.
@@ -237,9 +244,15 @@ priv struct TailwindSheet {
     scanned: Vec<str>
 }
 
+priv struct VuePrev {
+    script_hash: str
+    template_hash: str
+}
+
 priv struct Data {
     graph: graph.Graph
     tailwind_sheets: Map<str, TailwindSheet>
+    vue_prev: Map<str, VuePrev>
     waiting: Map<str, Vec<Job>>
     urgent: Vec<Job>
     warm: Vec<Job>
@@ -322,7 +335,7 @@ priv fn begin_at(mut d: Data, i: u64, is_warm: bool, move job: Job) -> Begin {
 
 priv fn nothing_yet() -> Data {
     Data {
-        graph: graph.Graph.new(), tailwind_sheets: Map.new(), waiting: Map.new(), urgent: [], warm: [], warm_queued: Set.new(), urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
+        graph: graph.Graph.new(), tailwind_sheets: Map.new(), vue_prev: Map.new(), waiting: Map.new(), urgent: [], warm: [], warm_queued: Set.new(), urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
         replies: [], sockets: 0, kept: .None, error: .None, error_at: 0, publics: Set.new(), outside: Set.new(), to_watch: [], line: "", lines: 0, config: .None, over: false, leaving: false
         book: deps.Book {}, deps_dir: "", stamp: "", batch: 1, parked: [], found_at: .None, scanned: false, building: 0, stirs: 0, tanstack_gen: 0
     }
@@ -475,6 +488,23 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         std.sync.Shared.with_mutex(data) { mut d => {
             for key in d.tailwind_sheets.keys_view() { d.graph.invalidate_id(key) }
         } }
+    }
+    fn mark_analyzed(id: str) {
+        std.sync.Shared.with_mutex(data) { mut d => d.graph.mark_analyzed(id) }
+    }
+    fn vue_check_rerender(file: str, script_hash: str, template_hash: str) -> bool {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            let rerender = if d.vue_prev.lookup(file) is .Some(prev) {
+                prev.script_hash == script_hash
+            } else {
+                false
+            }
+            d.vue_prev.insert(file.clone(), VuePrev { script_hash: script_hash.clone(), template_hash: template_hash.clone() })
+            rerender
+        } }
+    }
+    fn vue_clear_prev(file: str) {
+        std.sync.Shared.with_mutex(data) { mut d => { let _ = d.vue_prev.remove(file) } }
     }
     fn bump_tanstack_gen() -> u64 {
         std.sync.Shared.with_mutex(data) { mut d => { d.tanstack_gen += 1; d.tanstack_gen } }

@@ -59,13 +59,14 @@ export async function startCommand(file, root, { args = [], env = {}, native, on
   return {
     child, url, origin, port: Number(port), events: () => readLines(log),
     /** Who has served until now: `node` is the reason why it is Node, or null. `wrong` when not everything says the same. */
-    who({ allowCssWorker = false, allowTanstackSsrWorker = false } = {}) {
+    who({ allowCssWorker = false, allowVueWorker = false, allowTanstackSsrWorker = false } = {}) {
       const events = readLines(log);
       const node = events.find((e) => e.event === "fallback")?.reason ?? null;
       const is = program(child.pid, port);
-      const extraChildren = (allowCssWorker || allowTanstackSsrWorker)
+      const extraChildren = (allowCssWorker || allowVueWorker || allowTanstackSsrWorker)
         ? is.startedArgs.filter((a) =>
             !(allowCssWorker && a.includes("blood/css-worker.mjs")) &&
+            !(allowVueWorker && a.includes("blood/vue-worker.mjs")) &&
             !(allowTanstackSsrWorker && a.includes("blood/tanstack-ssr-worker.mjs")))
         : is.started;
       const wrong = child.exitCode !== null ? `it had ended with ${child.exitCode}`
@@ -96,7 +97,7 @@ export async function valuesOf(vite, inline = {}) {
   const input = c.input ?? c.build.rolldownOptions.input;
   return {
     root: c.root, base: c.base, mode: c.mode, nodeEnv: process.env.NODE_ENV, configFile: c.configFile ?? "", publicDir: c.publicDir, cacheDir: c.cacheDir,
-    outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"), tailwind: c.plugins.some((p) => p.name === "@tailwindcss/vite:scan"),
+    outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"), vue: c.plugins.some((p) => p.name === "vite:vue"), tailwind: c.plugins.some((p) => p.name === "@tailwindcss/vite:scan"),
     tsconfigPathsPlugin: c.plugins.some((p) => p.name === "vite-tsconfig-paths"),
     tanstackStart: c.plugins.some((p) => p.name === "tanstack-react-start:config"),
     strictPort: !!c.server.strictPort, cors: c.server.cors !== false, allHosts: c.server.allowedHosts === true, overlay: c.server.hmr?.overlay !== false, tsconfigPaths: !!c.resolve.tsconfigPaths, fsStrict: c.server.fs.strict !== false,
@@ -134,6 +135,7 @@ export async function valuesOf(vite, inline = {}) {
 export function differences(ours, theirs) {
   const { force, ...mine } = ours;
   mine.react = !!mine.react;
+  mine.vue = !!mine.vue;
   mine.tailwind = !!mine.tailwind;
   mine.tsconfigPathsPlugin = !!mine.tsconfigPathsPlugin;
   mine.tanstackStart = !!mine.tanstackStart;

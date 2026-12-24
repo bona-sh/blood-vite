@@ -257,22 +257,61 @@ pub fn is_js(u: str) -> bool {
 
 pub fn is_css(u: str) -> bool { css_language(u).is_some() }
 
-/// `css` of `/a/b.css?x`. The query starts at the first `?` behind such an extension.
+/// `css` of `/a/b.css?x`, or of Vue virtual style sub-modules like `/a/b.vue?vue&type=style&index=0&lang.scss`.
 pub fn css_language(u: str) -> Option<str> {
     let end = u.len()
     for i in 0..u.len() { if u.byte(i) == '?' { end = i; break } }
     let ext = extension(u[0..end])
-    if ext.is_empty() { return .None }
-    let name: view str = ext[1..]
-    if one_of(name, ["css", "less", "sass", "scss", "styl", "stylus", "pcss", "postcss", "sss"]) { .Some(name.to_owned()) } else { .None }
+    if !ext.is_empty() {
+        let name: view str = ext[1..]
+        if one_of(name, ["css", "less", "sass", "scss", "styl", "stylus", "pcss", "postcss", "sss"]) { return .Some(name.to_owned()) }
+    }
+    if end < u.len() && has(u, "vue") {
+        let hash = text.find(u, "#", end) ?? u.len()
+        let q: str = u[end + 1..hash].clone()
+        for part in q.split("&") {
+            if part.starts_with("lang.") {
+                let lext = extension(part)
+                if !lext.is_empty() {
+                    let lname: view str = lext[1..]
+                    if one_of(lname, ["css", "less", "sass", "scss", "styl", "stylus", "pcss", "postcss", "sss"]) { return .Some(lname.to_owned()) }
+                }
+            }
+        }
+    }
+    .None
 }
 
-/// `x.module.css`
+/// `x.module.css` or Vue virtual CSS module (`?vue&type=style&index=0&lang.module.css`)
 pub fn is_css_module(u: str) -> bool {
     if !is_css(u) { return false }
     let file = clean(u)
     let ext = extension(file)
-    file[0..file.len() - ext.len()].ends_with(".module")
+    if !ext.is_empty() && file[0..file.len() - ext.len()].ends_with(".module") { return true }
+    if has(u, "vue") {
+        let end = clean_len(u)
+        let hash = text.find(u, "#", end) ?? u.len()
+        if end < hash {
+            let q: str = u[end + 1..hash].clone()
+            for part in q.split("&") {
+                if part.starts_with("lang.module.") { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Returns the value of a `key=value` query parameter in `u`, if present.
+pub fn query_param(u: str, key: str) -> Option<str> {
+    let end = clean_len(u)
+    if end >= u.len() || u.byte(end) != '?' { return .None }
+    let hash = text.find(u, "#", end) ?? u.len()
+    let q: str = u[end + 1..hash].clone()
+    let prefix = "$key="
+    for part in q.split("&") {
+        if part.starts_with(prefix) { return .Some(part[prefix.len()..].clone()) }
+    }
+    .None
 }
 
 /// The files that Vite serves as an asset when they are imported, without `assetsInclude`.

@@ -71,6 +71,27 @@ pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Imp
         if spec == react.RUNTIME { return .Some(spec.clone()) }
         if spec == react.PREAMBLE || spec == "\0${react.PREAMBLE}" { return .Some("\0${react.PREAMBLE}") }
     }
+    if !c.vue.is_empty() {
+        if spec == vue.EXPORT_HELPER_ID { return .Some(vue.EXPORT_HELPER_ID) }
+        if url.has(spec, "vue") {
+            let clean_len = url.clean_len(spec)
+            let base_part: str = spec[0..clean_len].clone()
+            let query_part: view str = spec[clean_len..]
+            let abs: str = if base_part.starts_with("/@fs/") {
+                url.normalize(base_part[4..].clone())
+            } else if base_part.starts_with("${c.root}/") {
+                url.normalize(base_part)
+            } else if base_part.starts_with("/") {
+                if conf.is_file(base_part) { url.normalize(base_part) } else { conf.resolve_path(c.root, base_part[1..].clone()) }
+            } else if base_part.starts_with(".") && importer.starts_with("/") {
+                conf.resolve_path(url.dir(url.clean(importer)).to_owned(), base_part)
+            } else {
+                ""
+            }
+            if !abs.is_empty() && conf.is_file(abs) { return .Some("$abs$query_part") }
+            return .None
+        }
+    }
     if !c.tanstack_start.is_empty() {
         if spec == tanstack.DEV_CLIENT_ENTRY || spec == tanstack.DEV_CLIENT_ENTRY_VIRTUAL { return .Some(tanstack.DEV_CLIENT_ENTRY_VIRTUAL) }
         if spec == tanstack.PLUGIN_ADAPTERS || spec == tanstack.PLUGIN_ADAPTERS_VIRTUAL { return .Some(tanstack.PLUGIN_ADAPTERS_VIRTUAL) }
