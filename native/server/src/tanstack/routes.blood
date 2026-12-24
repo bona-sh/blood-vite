@@ -1,0 +1,1263 @@
+/// TanStack Router file-based route scanner and `routeTree.gen.ts` generator.
+/// Matches `@tanstack/router-generator` conventions: `__root.tsx`, `index.tsx`,
+/// `$param.tsx`, `$.tsx` (splat), `_layout.tsx`, `_layout/child.tsx`, `route.tsx`,
+/// `.lazy.tsx`, dot-separated flat routes (`posts.$postId.tsx`, `_layout.about.tsx`),
+/// `(group)` pathless groups, `-ignored` files/dirs, and deterministic ordering.
+namespace tanstack
+
+/// Error raised when a route tree cannot be generated (e.g. missing `__root`,
+/// disallowed `(group).tsx` route file, or duplicate full paths).
+pub struct RouteError {
+    message: str
+}
+
+/// Configuration for route scanning and TypeScript generation.
+pub struct Options {
+    routes_dir: str = "src/routes"
+    generated_route_tree: str = "src/routeTree.gen.ts"
+    route_file_ignore_prefix: str = "-"
+    index_token: str = "index"
+    route_token: str = "route"
+    target_pkg: str = "@tanstack/react-router"
+    disable_types: bool = false
+}
+
+/// Classification of a route file based on its file-system conventions.
+@derive(Copy, Eq, Show)
+pub enum FsRouteType {
+    Root
+    Static
+    Layout
+    PathlessLayout
+    Lazy
+    Loader
+    Component
+    PendingComponent
+    ErrorComponent
+    NotFoundComponent
+}
+
+/// Public metadata for a resolved route in the generated tree.
+@derive(Eq, Show)
+pub struct RouteInfo {
+    id: str
+    path: str
+    full_path: str
+    to: str
+    parent_id: str
+    variable_name: str
+    resolved_variable: str
+    import_path: str
+    file_path: str
+    is_virtual: bool
+    is_non_path: bool
+    has_lazy: bool
+    lazy_import_path: str
+    has_children: bool
+}
+
+/// Output of route-tree generation: structured metadata and full `routeTree.gen.ts` source.
+pub struct Generated {
+    root_file_path: str
+    root_import_path: str
+    routes: Vec<RouteInfo>
+    code: str
+}
+
+/// Internal representation of a discovered route node during tree assembly.
+priv struct Node {
+    file_path: str
+    route_path: str
+    original_route_path: str
+    variable_name: str
+    fs_type: FsRouteType
+    is_virtual: bool = false
+    parent: Option<u64> = .None
+    children: Vec<u64> = []
+    path: str = ""
+    cleaned_path: str = ""
+    is_non_path: bool = false
+    lazy_file: str = ""
+    loader_file: str = ""
+    component_file: str = ""
+    error_component_file: str = ""
+    not_found_component_file: str = ""
+    pending_component_file: str = ""
+}
+
+/// Pieces attached to a single `route_path` (`.lazy.tsx`, `.loader.tsx`, etc.).
+priv struct Pieces {
+    lazy_file: str = ""
+    loader_file: str = ""
+    component_file: str = ""
+    error_component_file: str = ""
+    not_found_component_file: str = ""
+    pending_component_file: str = ""
+}
+
+// ---------------------------------------------------------------------------
+// String & path utilities
+// ---------------------------------------------------------------------------
+
+priv fn cmp_str(a: str, b: str) -> Ordering {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba < bb { return .Less }
+        if ba > bb { return .Greater }
+    }
+    if a.len() < b.len() { .Less }
+    else if a.len() > b.len() { .Greater }
+    else { .Equal }
+}
+
+priv fn cmp_u64(a: u64, b: u64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn cmp_i64(a: i64, b: i64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn replace_backslashes(s: str) -> str {
+    if !s.contains("\\") { return s.clone() }
+    s.replace("\\", "/")
+}
+
+priv fn strip_leading_dot_slash(s: str) -> str {
+    let cur = replace_backslashes(s)
+    while cur.starts_with("./") { cur = cur[2..].clone() }
+    cur
+}
+
+priv fn is_route_extension(file_path: str) -> bool {
+    file_path.ends_with(".tsx") || file_path.ends_with(".ts") || file_path.ends_with(".jsx") || file_path.ends_with(".js")
+}
+
+priv fn remove_ext(s: str) -> str {
+    let dot = text.rfind(s, ".")
+    let slash = text.rfind(s, "/")
+    if dot is .Some(d) {
+        if slash is .Some(sl) {
+            if d <= sl { return s.clone() }
+        }
+        return s[0..d].clone()
+    }
+    s.clone()
+}
+
+priv fn clean_slashes(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let prev_slash = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '/' {
+            if !prev_slash { out.push_byte('/') }
+            prev_slash = true
+        } else {
+            out.push_byte(b)
+            prev_slash = false
+        }
+    }
+    text.of(move out)
+}
+
+priv fn trim_path_left(p: str) -> str {
+    if p == "/" { return "/" }
+    let i: u64 = 0
+    while i < p.len() && p.byte(i) == '/' { i += 1 }
+    p[i..].clone()
+}
+
+priv fn remove_trailing_slash(s: str) -> str {
+    if s.len() > 0 && s.byte(s.len() - 1) == '/' { s[0..s.len() - 1].clone() } else { s.clone() }
+}
+
+priv fn split_non_empty(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == sep {
+            if i > start { out.push(s[start..i].clone()) }
+            start = i + 1
+        }
+    }
+    if start < s.len() { out.push(s[start..].clone()) }
+    out
+}
+
+priv fn split_keep_empty(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == sep {
+            out.push(s[start..i].clone())
+            start = i + 1
+        }
+    }
+    out.push(s[start..].clone())
+    out
+}
+
+priv fn count_slash_parts(p: str) -> u64 {
+    let count: u64 = 1
+    for i in 0..p.len() {
+        if p.byte(i) == '/' { count += 1 }
+    }
+    count
+}
+
+priv fn last_non_empty_segment(p: str) -> str {
+    let segs = split_non_empty(p, '/')
+    if segs.is_empty() { return "" }
+    segs[segs.len() - 1].clone()
+}
+
+priv fn remove_last_segment(p: str) -> str {
+    let slash = text.rfind(p, "/")
+    if slash is .Some(i) { p[0..i].clone() } else { "" }
+}
+
+priv fn is_group_segment(seg: str) -> bool {
+    seg.len() >= 3 && seg.byte(0) == '(' && seg.byte(seg.len() - 1) == ')'
+}
+
+priv fn is_disallowed_group_file(file_path: str) -> bool {
+    let base: str = if text.rfind(file_path, "/") is .Some(i) { file_path[i + 1..].clone() } else { file_path.clone() }
+    if !is_route_extension(base) { return false }
+    let stem = remove_ext(base)
+    if stem.len() < 3 || stem.byte(0) != '(' || stem.byte(stem.len() - 1) != ')' { return false }
+    // Ensure there is no closing ')' before the end (matches /\(([^)]+)\)\.(ts|js|tsx|jsx)/).
+    for i in 1..stem.len() - 1 {
+        if stem.byte(i) == ')' { return false }
+    }
+    true
+}
+
+priv fn is_ignored_path(file_path: str, ignore_prefix: str) -> bool {
+    for seg in split_non_empty(file_path, '/') {
+        if seg.starts_with(".") { return true }
+        if !ignore_prefix.is_empty() && seg.starts_with(ignore_prefix) { return true }
+    }
+    false
+}
+
+/// Split `file_path_no_ext` on dots `.` outside `[...]` brackets (`/(?<!\[)\.(?!\])/`).
+priv fn split_dots_outside_brackets(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == '.' {
+            let prev_lbracket = i > 0 && s.byte(i - 1) == '['
+            let next_rbracket = i + 1 < s.len() && s.byte(i + 1) == ']'
+            if !prev_lbracket && !next_rbracket {
+                out.push(s[start..i].clone())
+                start = i + 1
+            }
+        }
+    }
+    out.push(s[start..].clone())
+    out
+}
+
+priv fn is_disallowed_escape_char(b: u8) -> bool {
+    b == '/' || b == '\\' || b == '?' || b == '#' || b == ':' || b == '*' || b == '<' || b == '>' || b == '|' || b == '!' || b == '$' || b == '%'
+}
+
+/// Unwrap `[...]` bracket escapes in a single segment, validating disallowed characters.
+priv fn unwrap_brackets_in_part(part: str, route_path: str) -> str fails { RouteError } {
+    let out = std.bytes.Bytes.with_capacity(part.len())
+    let i: u64 = 0
+    while i < part.len() {
+        if part.byte(i) == '[' {
+            let close = text.find(part, "]", i + 1)
+            if close is .Some(j) {
+                let inner: view str = part[i + 1..j]
+                if inner.len() == 1 && is_disallowed_escape_char(inner.byte(0)) {
+                    fail RouteError { message: "Disallowed escaped character `${inner}` in route path `${route_path}`" }
+                }
+                out.push_str(inner)
+                i = j + 1
+                continue
+            }
+        }
+        out.push_byte(part.byte(i))
+        i += 1
+    }
+    text.of(move out)
+}
+
+priv fn is_fully_escaped_segment(seg: str) -> bool {
+    if seg.len() < 2 || seg.byte(0) != '[' || seg.byte(seg.len() - 1) != ']' { return false }
+    for i in 1..seg.len() - 1 {
+        let b = seg.byte(i)
+        if b == '[' || b == ']' { return false }
+    }
+    true
+}
+
+priv fn unwrap_bracket_segment(seg: str) -> str {
+    if seg.len() >= 2 && seg.byte(0) == '[' && seg.byte(seg.len() - 1) == ']' { seg[1..seg.len() - 1].clone() } else { seg.clone() }
+}
+
+priv fn has_escaped_leading_underscore(orig_seg: str) -> bool {
+    orig_seg.starts_with("[_]") || (orig_seg.starts_with("[_") && is_fully_escaped_segment(orig_seg))
+}
+
+priv fn has_escaped_trailing_underscore(orig_seg: str) -> bool {
+    orig_seg.ends_with("[_]") || (orig_seg.ends_with("_]") && is_fully_escaped_segment(orig_seg))
+}
+
+priv fn is_segment_pathless(seg: str, orig_seg: str) -> bool {
+    seg.starts_with("_") && !has_escaped_leading_underscore(orig_seg)
+}
+
+priv fn remove_underscores_for_var(s: str) -> str {
+    let cur = s.clone()
+    if cur.len() > 0 && cur.byte(0) == '_' { cur = cur[1..].clone() }
+    if cur.len() > 0 && cur.byte(cur.len() - 1) == '_' { cur = cur[0..cur.len() - 1].clone() }
+    // Replace `/_` and `_/` with `/` (matching `/(\/_|_\/)/gi`).
+    let out = std.bytes.Bytes.with_capacity(cur.len())
+    let i: u64 = 0
+    while i < cur.len() {
+        let b = cur.byte(i)
+        if b == '/' && i + 1 < cur.len() && cur.byte(i + 1) == '_' {
+            out.push_byte('/')
+            i += 2
+        } else if b == '_' && i + 1 < cur.len() && cur.byte(i + 1) == '/' {
+            out.push_byte('/')
+            i += 2
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    text.of(move out)
+}
+
+priv fn is_alnum_or_underscore(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn capitalize_first(s: str) -> str {
+    if s.is_empty() { return "" }
+    let b = s.byte(0)
+    if b >= 'a' && b <= 'z' {
+        let out = std.bytes.Bytes.with_capacity(s.len())
+        out.push_byte(b - 32)
+        out.push_str_range(s, 1, s.len() - 1)
+        return text.of(move out)
+    }
+    s.clone()
+}
+
+/// Matches `@tanstack/router-generator`'s `routePathToVariable`.
+priv fn route_path_to_variable(route_path: str) -> str {
+    let cleaned = remove_underscores_for_var(route_path)
+    if cleaned.is_empty() { return "" }
+    let s = cleaned.replace("/$/", "/splat/")
+    if s.ends_with("$") { s = "${s[0..s.len() - 1]}splat" }
+    s = s.replace(r"${$}", "splat")
+    s = s.replace("$", "")
+
+    // Split on `/` or `-`.
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '/' || b == '-' {
+            parts.push(s[start..i].clone())
+            start = i + 1
+        }
+    }
+    parts.push(s[start..].clone())
+
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    for idx in 0..parts.len() {
+        let seg = if idx > 0 { capitalize_first(parts[idx]) } else { parts[idx].clone() }
+        for j in 0..seg.len() {
+            let ch = seg.byte(j)
+            if is_alnum_or_underscore(ch) { out.push_byte(ch) }
+            else if ch == '.' { out.push_str("Dot") }
+            else if ch == '-' { out.push_str("Dash") }
+            else if ch == '@' { out.push_str("At") }
+            else if ch == '(' || ch == ')' || ch == ' ' { () }
+            else {
+                out.push_str("Char")
+                out.push_u64(ch.to_u64())
+            }
+        }
+    }
+    let res = text.of(move out)
+    if !res.is_empty() && text.is_digit(res.byte(0)) { return "R$res" }
+    res
+}
+
+/// Remove `(group)` segments (matching `/\([^/]+\)\/?/g`).
+priv fn remove_groups(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '(' {
+            let j = i + 1
+            let found = false
+            while j < s.len() && s.byte(j) != '/' {
+                if s.byte(j) == ')' { found = true; break }
+                j += 1
+            }
+            if found && j > i + 1 {
+                i = j + 1
+                if i < s.len() && s.byte(i) == '/' { i += 1 }
+                continue
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    text.of(move out)
+}
+
+/// Remove pathless `_layout` segments and unescaped leading/trailing underscores.
+priv fn remove_layout_and_underscores(route_path: str, orig_path: str) -> str {
+    let r_segs = split_keep_empty(route_path, '/')
+    let o_segs = split_keep_empty(orig_path, '/')
+    let kept: Vec<str> = []
+    for i in 0..r_segs.len() {
+        let seg: view str = r_segs[i]
+        let o_seg: str = if i < o_segs.len() { o_segs[i].clone() } else { "" }
+        if is_segment_pathless(seg, o_seg) { continue }
+        let cur = seg.to_owned()
+        if cur.starts_with("_") && !has_escaped_leading_underscore(o_seg) { cur = cur[1..].clone() }
+        if cur.ends_with("_") && !has_escaped_trailing_underscore(o_seg) { cur = cur[0..cur.len() - 1].clone() }
+        kept.push(move cur)
+    }
+    std.text.join(kept, "/")
+}
+
+/// Compute relative path from `from_dir` to `to_path` (POSIX `/`-separated).
+priv fn relative_posix(from_dir: str, to_path: str) -> str {
+    let from_segs = split_non_empty(strip_leading_dot_slash(from_dir), '/')
+    let to_segs = split_non_empty(strip_leading_dot_slash(to_path), '/')
+    let common: u64 = 0
+    while common < from_segs.len() && common < to_segs.len() && from_segs[common] == to_segs[common] {
+        common += 1
+    }
+    let parts: Vec<str> = []
+    for _ in common..from_segs.len() { parts.push("..") }
+    for i in common..to_segs.len() { parts.push(to_segs[i].clone()) }
+    if parts.is_empty() { return "." }
+    std.text.join(parts, "/")
+}
+
+priv fn dirname_posix(p: str) -> str {
+    let norm = strip_leading_dot_slash(p)
+    if text.rfind(norm, "/") is .Some(i) {
+        if i == 0 { "/" } else { norm[0..i].clone() }
+    } else {
+        "."
+    }
+}
+
+priv fn import_specifier_for(file_path: str, opts: Options) -> str {
+    let gen_dir = dirname_posix(opts.generated_route_tree)
+    let target = "${strip_leading_dot_slash(opts.routes_dir)}/${remove_ext(file_path)}"
+    let rel = relative_posix(gen_dir, target)
+    if rel.starts_with(".") { rel } else { "./$rel" }
+}
+
+// ---------------------------------------------------------------------------
+// Route node classification & sorting (matching `@tanstack/router-generator`)
+// ---------------------------------------------------------------------------
+
+priv fn is_piece_type(t: FsRouteType) -> bool {
+    t == .Lazy || t == .Loader || t == .Component || t == .PendingComponent || t == .ErrorComponent || t == .NotFoundComponent
+}
+
+priv fn is_special_suffix(seg: str) -> bool {
+    seg == "component" || seg == "errorComponent" || seg == "notFoundComponent" || seg == "pendingComponent" || seg == "loader" || seg == "lazy"
+}
+
+priv fn strip_trailing_segment(path: str, seg: str) -> str {
+    let suffix = "/$seg"
+    if path.ends_with(suffix) { path[0..path.len() - suffix.len()].clone() } else { path.clone() }
+}
+
+priv fn is_valid_pathless_layout(route_path: str, orig_path: str, fs_type: FsRouteType, opts: Options) -> bool {
+    if fs_type == .Lazy { return false }
+    let segs = split_non_empty(route_path, '/')
+    let orig_segs = split_non_empty(orig_path, '/')
+    if segs.is_empty() { return false }
+    let last: view str = segs[segs.len() - 1]
+    let last_orig: str = if orig_segs.len() > 0 { orig_segs[orig_segs.len() - 1].clone() } else { "" }
+    if last == "__root" { return false }
+    if last == opts.route_token && segs.len() >= 2 && orig_segs.len() >= 2 {
+        let prev: view str = segs[segs.len() - 2]
+        let prev_orig: view str = orig_segs[orig_segs.len() - 2]
+        if has_escaped_leading_underscore(prev_orig) { return false }
+        return prev.starts_with("_")
+    }
+    if has_escaped_leading_underscore(last_orig) { return false }
+    last != opts.index_token && last != opts.route_token && last.starts_with("_")
+}
+
+priv fn filename_has_token(file_path: str, token: str) -> bool {
+    // Matches `[./]<token>[.]` on a normalized `/<file_path>`.
+    let padded = "/$file_path"
+    padded.contains("/$token.") || padded.contains(".$token.")
+}
+
+priv fn filename_has_piece(file_path: str) -> bool {
+    filename_has_token(file_path, "component") ||
+        filename_has_token(file_path, "errorComponent") ||
+        filename_has_token(file_path, "notFoundComponent") ||
+        filename_has_token(file_path, "pendingComponent") ||
+        filename_has_token(file_path, "loader") ||
+        filename_has_token(file_path, "lazy")
+}
+
+priv fn is_segment_escaped_as(last_orig: str, suffix: str) -> bool {
+    last_orig.starts_with("[") && last_orig.ends_with("]") && unwrap_bracket_segment(last_orig) == suffix
+}
+
+priv fn parse_route_file(raw_file_path: str, opts: Options) -> Option<Node> fails { RouteError } {
+    let file_path = strip_leading_dot_slash(raw_file_path)
+    if file_path.is_empty() || !is_route_extension(file_path) { return .None }
+    if is_ignored_path(file_path, opts.route_file_ignore_prefix) { return .None }
+    if is_disallowed_group_file(file_path) {
+        fail RouteError { message: "A route configuration for a route group was found at `${file_path}`. This is not supported. Did you mean to use a layout/pathless route instead?" }
+    }
+
+    let no_ext = remove_ext(file_path)
+    let dot_parts = split_dots_outside_brackets(no_ext)
+    let orig_joined = clean_slashes("/${std.text.join(dot_parts, "/")}")
+    let unwrapped_parts: Vec<str> = []
+    for part in dot_parts {
+        unwrapped_parts.push(unwrap_brackets_in_part(part, no_ext)?)
+    }
+    let route_path = clean_slashes("/${std.text.join(unwrapped_parts, "/")}")
+    let orig_route_path = orig_joined
+
+    // Determine metadata (`getRouteMeta`).
+    let orig_segs = split_non_empty(orig_route_path, '/')
+    let route_segs = split_non_empty(route_path, '/')
+    let last_orig: str = if orig_segs.is_empty() { "" } else { orig_segs[orig_segs.len() - 1].clone() }
+    let last_route: str = if route_segs.is_empty() { "" } else { route_segs[route_segs.len() - 1].clone() }
+
+    let unwrapped_last_orig = unwrap_bracket_segment(last_orig)
+    let is_route_token_escaped = last_orig != unwrapped_last_orig && unwrapped_last_orig == opts.route_token
+
+    let fs_type: FsRouteType =
+        if last_route == opts.route_token && !is_route_token_escaped { .Layout }
+        else if route_path.ends_with("/lazy") && !is_segment_escaped_as(last_orig, "lazy") { .Lazy }
+        else if route_path.ends_with("/loader") && !is_segment_escaped_as(last_orig, "loader") { .Loader }
+        else if route_path.ends_with("/component") && !is_segment_escaped_as(last_orig, "component") { .Component }
+        else if route_path.ends_with("/pendingComponent") && !is_segment_escaped_as(last_orig, "pendingComponent") { .PendingComponent }
+        else if route_path.ends_with("/errorComponent") && !is_segment_escaped_as(last_orig, "errorComponent") { .ErrorComponent }
+        else if route_path.ends_with("/notFoundComponent") && !is_segment_escaped_as(last_orig, "notFoundComponent") { .NotFoundComponent }
+        else { .Static }
+
+    let has_fully_escaped = for seg in orig_segs {
+        if is_fully_escaped_segment(seg) { break true }
+    } else { false }
+    let variable_name = route_path_to_variable(if has_fully_escaped { orig_route_path } else { route_path })
+
+    if fs_type == .Lazy {
+        route_path = strip_trailing_segment(route_path, "lazy")
+        orig_route_path = strip_trailing_segment(orig_route_path, "lazy")
+    }
+    if is_valid_pathless_layout(route_path, orig_route_path, fs_type, opts) {
+        fs_type = .PathlessLayout
+    }
+
+    // Strip special suffix or route token if not bracket-escaped.
+    let updated_orig_segs = split_non_empty(orig_route_path, '/')
+    let last_orig_for_suffix: str = if updated_orig_segs.is_empty() { "" } else { updated_orig_segs[updated_orig_segs.len() - 1].clone() }
+    let updated_route_segs = split_non_empty(route_path, '/')
+    let last_route_for_suffix: str = if updated_route_segs.is_empty() { "" } else { updated_route_segs[updated_route_segs.len() - 1].clone() }
+
+    let suffix_escaped = last_orig_for_suffix.starts_with("[") && last_orig_for_suffix.ends_with("]") && unwrap_bracket_segment(last_orig_for_suffix) == last_route_for_suffix
+    let should_strip_special = is_special_suffix(last_route_for_suffix) && !suffix_escaped
+    let route_cand = unwrap_bracket_segment(last_orig_for_suffix)
+    let route_cand_escaped = last_orig_for_suffix != route_cand && route_cand == opts.route_token
+    let should_strip_route_token = last_route_for_suffix == opts.route_token && !route_cand_escaped
+
+    if should_strip_special || should_strip_route_token {
+        route_path = strip_trailing_segment(route_path, last_route_for_suffix)
+        orig_route_path = strip_trailing_segment(orig_route_path, last_route_for_suffix)
+    }
+
+    // Strip trailing index token (e.g. `/index` -> `/`, `/posts/index` -> `/posts/`).
+    let idx_orig_segs = split_non_empty(orig_route_path, '/')
+    let last_idx_orig: str = if idx_orig_segs.is_empty() { "" } else { idx_orig_segs[idx_orig_segs.len() - 1].clone() }
+    let idx_cand = unwrap_bracket_segment(last_idx_orig)
+    let idx_escaped = last_idx_orig != idx_cand && idx_cand == opts.index_token
+    if !idx_escaped {
+        let idx_route_segs = split_non_empty(route_path, '/')
+        let last_idx_route: str = if idx_route_segs.is_empty() { "" } else { idx_route_segs[idx_route_segs.len() - 1].clone() }
+        if last_idx_route == opts.index_token {
+            let trimmed = strip_trailing_segment(route_path, last_idx_route)
+            let is_layout = fs_type == .Layout
+            route_path = if trimmed.is_empty() { if is_layout { "" } else { "/" } } else { "$trimmed/" }
+            let trimmed_orig = strip_trailing_segment(orig_route_path, idx_cand)
+            orig_route_path = if trimmed_orig.is_empty() { if is_layout { "" } else { "/" } } else { "$trimmed_orig/" }
+        }
+    }
+
+    .Some(Node {
+        file_path
+        route_path
+        original_route_path: orig_route_path
+        variable_name
+        fs_type
+    })
+}
+
+priv fn cmp_pre_sort(a: Node, b: Node, opts: Options) -> Ordering {
+    let c1 = cmp_i64(if a.route_path == "/" { -1 } else { 1 }, if b.route_path == "/" { -1 } else { 1 })
+    if c1 != .Equal { return c1 }
+    let c2 = cmp_u64(count_slash_parts(a.route_path), count_slash_parts(b.route_path))
+    if c2 != .Equal { return c2 }
+    let c3 = cmp_i64(if filename_has_token(a.file_path, opts.index_token) { 1 } else { -1 }, if filename_has_token(b.file_path, opts.index_token) { 1 } else { -1 })
+    if c3 != .Equal { return c3 }
+    let c4 = cmp_i64(if filename_has_piece(a.file_path) { 1 } else { -1 }, if filename_has_piece(b.file_path) { 1 } else { -1 })
+    if c4 != .Equal { return c4 }
+    let c5 = cmp_i64(if filename_has_token(a.file_path, opts.route_token) { -1 } else { 1 }, if filename_has_token(b.file_path, opts.route_token) { -1 } else { 1 })
+    if c5 != .Equal { return c5 }
+    let c6 = cmp_i64(if a.route_path.ends_with("/") { -1 } else { 1 }, if b.route_path.ends_with("/") { -1 } else { 1 })
+    if c6 != .Equal { return c6 }
+    let c7 = cmp_str(a.route_path, b.route_path)
+    if c7 != .Equal { return c7 }
+    cmp_str(a.file_path, b.file_path)
+}
+
+priv fn cmp_final_sort(a: Node, b: Node, opts: Options) -> Ordering {
+    let c1 = cmp_i64(if a.route_path.contains("/__root") { -1 } else { 1 }, if b.route_path.contains("/__root") { -1 } else { 1 })
+    if c1 != .Equal { return c1 }
+    let c2 = cmp_u64(count_slash_parts(a.route_path), count_slash_parts(b.route_path))
+    if c2 != .Equal { return c2 }
+    let a_idx = last_non_empty_segment(a.route_path) == opts.index_token
+    let b_idx = last_non_empty_segment(b.route_path) == opts.index_token
+    let c3 = cmp_i64(if a_idx { -1 } else { 1 }, if b_idx { -1 } else { 1 })
+    if c3 != .Equal { return c3 }
+    let c4 = cmp_str(a.route_path, b.route_path)
+    if c4 != .Equal { return c4 }
+    cmp_str(a.file_path, b.file_path)
+}
+
+priv fn infer_path(node: Node) -> str {
+    if node.cleaned_path == "/" { return "/" }
+    remove_trailing_slash(node.cleaned_path)
+}
+
+priv fn strip_full_path(node: Node) -> str {
+    let full = remove_groups(remove_layout_and_underscores(node.route_path, node.original_route_path))
+    if full.is_empty() { return "/" }
+    if node.route_path.ends_with("/") { return full }
+    remove_trailing_slash(full)
+}
+
+priv fn infer_full_path(node: Node) -> str {
+    let s = strip_full_path(node)
+    if s.is_empty() { "/" } else { s }
+}
+
+priv fn infer_to(node: Node) -> str {
+    let full = infer_full_path(node)
+    if full == "/" { return "/" }
+    remove_trailing_slash(full)
+}
+
+priv fn resolved_var_name(node: Node) -> str {
+    if !node.children.is_empty() { "${node.variable_name}RouteWithChildren" } else { "${node.variable_name}Route" }
+}
+
+priv fn parent_var_name(nodes: Vec<Node>, node: Node) -> str {
+    if node.parent is .Some(pid) { "${nodes[pid].variable_name}Route" } else { "rootRouteImport" }
+}
+
+priv fn parent_route_id(nodes: Vec<Node>, node: Node) -> str {
+    if node.parent is .Some(pid) { nodes[pid].route_path.clone() } else { "__root__" }
+}
+
+priv fn strip_prefix_path(full: str, prefix: str) -> str {
+    if !prefix.is_empty() && full.starts_with(prefix) {
+        let rest: str = full[prefix.len()..].clone()
+        if rest.is_empty() { "/" } else { rest }
+    } else {
+        if full.is_empty() { "/" } else { full.clone() }
+    }
+}
+
+priv fn find_prefix_parent(prefix_map: Map<str, u64>, route_path: str) -> Option<u64> {
+    if route_path.is_empty() || route_path == "/" { return .None }
+    let search = route_path.clone()
+    while !search.is_empty() {
+        let slash = text.rfind(search, "/")
+        let .Some(idx) = slash else { break }
+        if idx == 0 { break }
+        search = search[0..idx].clone()
+        if prefix_map.lookup(search) is .Some(parent_idx) {
+            if search != route_path { return .Some(parent_idx) }
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Tree assembly & code emission
+// ---------------------------------------------------------------------------
+
+priv fn attach_piece(mut pieces: Map<str, Pieces>, route_path: str, fs_type: FsRouteType, file_path: str) {
+    let p = pieces.lookup(route_path) ?? Pieces {}
+    match fs_type {
+        .Lazy => p.lazy_file = file_path.clone()
+        .Loader => p.loader_file = file_path.clone()
+        .Component => p.component_file = file_path.clone()
+        .ErrorComponent => p.error_component_file = file_path.clone()
+        .NotFoundComponent => p.not_found_component_file = file_path.clone()
+        .PendingComponent => p.pending_component_file = file_path.clone()
+        _ => ()
+    }
+    pieces.insert(route_path.clone(), move p)
+}
+
+priv fn handle_node(
+    raw_node: Node,
+    mut nodes: Vec<Node>,
+    mut root_children: Vec<u64>,
+    mut by_path: Map<str, u64>,
+    mut pieces: Map<str, Pieces>,
+    pre_prefix_paths: Set<str>,
+) {
+    let node = raw_node.clone()
+    // Find longest parent among already-assembled nodes (which includes all shallower prefixes
+    // because `pre_route_nodes` is sorted by path depth!).
+    let parent_idx: Option<u64> = find_prefix_parent(by_path, node.route_path)
+    if parent_idx is .Some(pid) {
+        node.parent = .Some(pid)
+    }
+
+    let parent_rp: str = if node.parent is .Some(pid) { nodes[pid].route_path.clone() } else { "" }
+    let parent_orig_rp: str = if node.parent is .Some(pid) { nodes[pid].original_route_path.clone() } else { "" }
+    node.path = if node.parent.is_some() { strip_prefix_path(node.route_path, parent_rp) } else { node.route_path.clone() }
+
+    let orig_path = if node.parent.is_some() { strip_prefix_path(node.original_route_path, parent_orig_rp) } else { node.original_route_path.clone() }
+    let trimmed = trim_path_left(node.path)
+    let trimmed_orig = trim_path_left(orig_path)
+    let split = split_keep_empty(trimmed, '/')
+    let orig_split = split_keep_empty(trimmed_orig, '/')
+    let last_seg: str = if split.is_empty() { trimmed.clone() } else { split[split.len() - 1].clone() }
+    let last_orig_seg: str = if orig_split.is_empty() { trimmed_orig.clone() } else { orig_split[orig_split.len() - 1].clone() }
+
+    let all_groups = !split.is_empty()
+    for part in split {
+        if !is_group_segment(part) { all_groups = false; break }
+    }
+    node.is_non_path = is_segment_pathless(last_seg, last_orig_seg) || all_groups
+
+    node.cleaned_path = remove_groups(remove_layout_and_underscores(node.path, orig_path))
+    if node.fs_type == .Layout || node.fs_type == .PathlessLayout {
+        node.cleaned_path = remove_trailing_slash(node.cleaned_path)
+    }
+
+    // Handle piece files (`.lazy.tsx`, `.loader.tsx`, etc.).
+    if !node.is_virtual && is_piece_type(node.fs_type) {
+        attach_piece(mut pieces, node.route_path, node.fs_type, node.file_path)
+        if !by_path.contains(node.route_path) && node.route_path != "/__root" && !pre_prefix_paths.contains(node.route_path) {
+            let virt = Node {
+                file_path: node.file_path.clone()
+                route_path: node.route_path.clone()
+                original_route_path: node.original_route_path.clone()
+                variable_name: node.variable_name.clone()
+                fs_type: .Static
+                is_virtual: true
+            }
+            handle_node(virt, mut nodes, mut root_children, mut by_path, mut pieces, pre_prefix_paths)
+        }
+        return
+    }
+
+    // Handle pathless layout with intermediate non-pathless segments (e.g. `/posts/_layout.tsx` without `/posts`).
+    if !node.is_virtual && node.fs_type == .PathlessLayout && !node.cleaned_path.is_empty() {
+        let imm_parent = remove_last_segment(node.route_path)
+        if imm_parent.is_empty() { imm_parent = "/" }
+        let imm_orig = remove_last_segment(node.original_route_path)
+        if imm_orig.is_empty() { imm_orig = "/" }
+        let search = imm_parent.clone()
+        while !search.is_empty() {
+            if by_path.lookup(search) is .Some(cid) {
+                let cand = nodes[cid].clone()
+                if !cand.is_virtual && cand.path != "/" {
+                    node.parent = .Some(cid)
+                    node.path = strip_prefix_path(node.route_path, cand.route_path)
+                    let rel = strip_prefix_path(imm_parent, cand.route_path)
+                    let rel_orig = strip_prefix_path(imm_orig, cand.original_route_path)
+                    node.cleaned_path = remove_groups(remove_layout_and_underscores(rel, rel_orig))
+                    break
+                }
+            }
+            if search == "/" { break }
+            let next_s = remove_last_segment(search)
+            search = if next_s.is_empty() { "/" } else { next_s }
+        }
+    }
+
+    let idx = nodes.len()
+    let parent_copy = node.parent
+    let rp_copy = node.route_path.clone()
+    nodes.push(move node)
+    if parent_copy is .Some(pid) {
+        nodes[pid].children.push(idx)
+    } else {
+        root_children.push(idx)
+    }
+    if !rp_copy.is_empty() {
+        by_path.insert(move rp_copy, idx)
+    }
+}
+
+priv fn should_replace_for_full_path(current: Node, existing: Node) -> bool {
+    let cur_pathless = current.fs_type == .PathlessLayout
+    let ex_pathless = existing.fs_type == .PathlessLayout
+    if cur_pathless != ex_pathless { return !cur_pathless }
+    true
+}
+
+priv fn should_replace_for_to(current: Node, existing: Node) -> bool {
+    let cur_idx = current.route_path.ends_with("/")
+    let ex_idx = existing.route_path.ends_with("/")
+    if cur_idx != ex_idx { return cur_idx }
+    let cur_pathless = current.fs_type == .PathlessLayout
+    let ex_pathless = existing.fs_type == .PathlessLayout
+    if cur_pathless != ex_pathless { return !cur_pathless }
+    true
+}
+
+priv fn has_index_child(nodes: Vec<Node>, node: Node) -> bool {
+    for cid in node.children {
+        if nodes[cid].cleaned_path == "/" { return true }
+    }
+    false
+}
+
+priv fn emit_child_configs(nodes: Vec<Node>, child_ids: Vec<u64>, disable_types: bool, mut out: std.bytes.Bytes) {
+    for idx in child_ids {
+        let node = nodes[idx].clone()
+        if node.fs_type == .Root { continue }
+        if node.fs_type == .PathlessLayout && node.children.is_empty() { continue }
+        if node.children.is_empty() { continue }
+
+        emit_child_configs(nodes, node.children, disable_types, mut out)
+
+        let v = node.variable_name.clone()
+        if !disable_types {
+            out.push_str("interface ${v}RouteChildren {\n")
+            for cid in node.children {
+                let ch = nodes[cid].clone()
+                out.push_str("  ${ch.variable_name}Route: typeof ${resolved_var_name(ch)}\n")
+            }
+            out.push_str("}\n\n")
+        }
+        let type_ann = if disable_types { "" } else { ": ${v}RouteChildren" }
+        out.push_str("const ${v}RouteChildren${type_ann} = {\n")
+        for cid in node.children {
+            let ch = nodes[cid].clone()
+            out.push_str("  ${ch.variable_name}Route: ${resolved_var_name(ch)},\n")
+        }
+        out.push_str("}\n\n")
+        out.push_str("const ${v}RouteWithChildren = ${v}Route._addFileChildren(${v}RouteChildren)\n\n")
+    }
+}
+
+/// Generate a complete TanStack Router route tree from an explicit list of file paths
+/// relative to `opts.routes_dir` (e.g. `["__root.tsx", "index.tsx", "posts.$postId.tsx"]`).
+priv fn generate_from_files(files: Vec<str>, opts: Options = Options {}) -> Generated fails { RouteError } {
+    // Sort input filenames first for deterministic processing independent of Fs readdir order.
+    let sorted_files = files.clone()
+    sorted_files.sort_by { a, b => cmp_str(a, b) }
+
+    let parsed: Vec<Node> = []
+    for f in sorted_files {
+        if parse_route_file(f, opts)? is .Some(n) { parsed.push(move n) }
+    }
+
+    // Locate `__root`.
+    let root_idx: Option<u64> = .None
+    for i in 0..parsed.len() {
+        if parsed[i].route_path == "/__root" && !is_piece_type(parsed[i].fs_type) {
+            root_idx = .Some(i)
+            break
+        }
+    }
+    if root_idx.is_none() {
+        for i in 0..parsed.len() {
+            if parsed[i].route_path == "/__root" { root_idx = .Some(i); break }
+        }
+    }
+    let .Some(r_idx) = root_idx else {
+        fail RouteError { message: "Missing root route `__root.tsx` in `${opts.routes_dir}`" }
+    }
+    let root_file_path = parsed[r_idx].file_path.clone()
+    let root_import_path = import_specifier_for(root_file_path, opts)
+
+    // Pre-sort non-root nodes (keep root piece files if any, exclude main root node).
+    let pre_nodes: Vec<Node> = []
+    for i in 0..parsed.len() {
+        if i == r_idx { continue }
+        let n = parsed[i].clone()
+        if n.route_path == "/__root" && !is_piece_type(n.fs_type) { continue }
+        pre_nodes.push(move n)
+    }
+    pre_nodes.sort_by { a, b => cmp_pre_sort(a, b, opts) }
+
+    // Set of route paths that have a non-piece primary route file.
+    let pre_prefix_paths: Set<str> = Set.new()
+    for n in pre_nodes {
+        if !n.route_path.is_empty() && n.route_path != "/__root" && !is_piece_type(n.fs_type) {
+            let _ = pre_prefix_paths.insert(n.route_path.clone())
+        }
+    }
+
+    // Assemble route tree.
+    let nodes: Vec<Node> = []
+    let root_children: Vec<u64> = []
+    let by_path: Map<str, u64> = Map.new()
+    let pieces: Map<str, Pieces> = Map.new()
+    for n in pre_nodes {
+        handle_node(n, mut nodes, mut root_children, mut by_path, mut pieces, pre_prefix_paths)
+    }
+
+    // Attach pieces back onto each node for convenient access.
+    for i in 0..nodes.len() {
+        if pieces.lookup(nodes[i].route_path) is .Some(p) {
+            nodes[i].lazy_file = p.lazy_file.clone()
+            nodes[i].loader_file = p.loader_file.clone()
+            nodes[i].component_file = p.component_file.clone()
+            nodes[i].error_component_file = p.error_component_file.clone()
+            nodes[i].not_found_component_file = p.not_found_component_file.clone()
+            nodes[i].pending_component_file = p.pending_component_file.clone()
+        }
+    }
+
+    // Build sorted indices for imports, `.update(...)`, and `FileRoutesByPath`.
+    let sorted_indices: Vec<u64> = []
+    for i in 0..nodes.len() { sorted_indices.push(i) }
+    sorted_indices.sort_by { a, b => cmp_final_sort(nodes[a], nodes[b], opts) }
+
+    // Validate no empty route paths and unique full paths across leaf routes.
+    let seen_leaf_full: Map<str, str> = Map.new()
+    for idx in sorted_indices {
+        let n = nodes[idx].clone()
+        if !n.children.is_empty() || n.fs_type == .Lazy { continue }
+        if n.route_path.is_empty() {
+            fail RouteError { message: "Invalid empty route path for `${n.file_path}`" }
+        }
+        let fp = strip_full_path(n)
+        if seen_leaf_full.lookup(fp) is .Some(prev_file) {
+            fail RouteError { message: "Conflicting full path `${fp}` between `${prev_file}` and `${n.file_path}`" }
+        }
+        seen_leaf_full.insert(move fp, n.file_path.clone())
+    }
+
+    // Build `FileRoutesByFullPath`, `FileRoutesByTo`, `FileRoutesById` maps (preserving `nodes` order).
+    let by_full_keys: Vec<str> = []
+    let by_full_map: Map<str, u64> = Map.new()
+    for i in 0..nodes.len() {
+        let n = nodes[i].clone()
+        let fp = infer_full_path(n)
+        if by_full_map.lookup(fp) is .Some(ex_idx) {
+            let ex = nodes[ex_idx].clone()
+            if fp == "/" && ex.cleaned_path == "/" && n.cleaned_path != "/" { continue }
+            if !should_replace_for_full_path(n, ex) { continue }
+            by_full_map.insert(fp, i)
+        } else {
+            by_full_keys.push(fp.clone())
+            by_full_map.insert(fp, i)
+        }
+    }
+
+    let by_to_keys: Vec<str> = []
+    let by_to_map: Map<str, u64> = Map.new()
+    for i in 0..nodes.len() {
+        let n = nodes[i].clone()
+        if has_index_child(nodes, n) { continue }
+        let t = infer_to(n)
+        if by_to_map.lookup(t) is .Some(ex_idx) {
+            let ex = nodes[ex_idx].clone()
+            if !should_replace_for_to(n, ex) { continue }
+            by_to_map.insert(t, i)
+        } else {
+            by_to_keys.push(t.clone())
+            by_to_map.insert(t, i)
+        }
+    }
+
+    // Check which runtime helpers from `opts.target_pkg` are needed.
+    let has_virtual = false
+    let has_comp_pieces = false
+    let has_loader_pieces = false
+    for idx in sorted_indices {
+        let n = nodes[idx].clone()
+        if n.is_virtual { has_virtual = true }
+        if !n.component_file.is_empty() || !n.error_component_file.is_empty() || !n.not_found_component_file.is_empty() || !n.pending_component_file.is_empty() {
+            has_comp_pieces = true
+        }
+        if !n.loader_file.is_empty() { has_loader_pieces = true }
+    }
+
+    // Emit `routeTree.gen.ts`.
+    let out = std.bytes.Bytes.with_capacity(4096)
+    out.push_str("/* eslint-disable */\n\n")
+    out.push_str("// @ts-nocheck\n\n")
+    out.push_str("// noinspection JSUnusedGlobalSymbols\n\n")
+    out.push_str("// This file was automatically generated by TanStack Router.\n")
+    out.push_str("// You should NOT make any changes in this file as it will be overwritten.\n")
+    out.push_str("// Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.\n\n")
+
+    // Runtime imports (`createFileRoute`, `lazyRouteComponent`, `lazyFn`) if needed.
+    let rt_specs: Vec<str> = []
+    if has_virtual { rt_specs.push("createFileRoute") }
+    if has_comp_pieces { rt_specs.push("lazyRouteComponent") }
+    if has_loader_pieces { rt_specs.push("lazyFn") }
+    if !rt_specs.is_empty() {
+        out.push_str("import { ${std.text.join(rt_specs, ", ")} } from '${opts.target_pkg}'\n\n")
+    }
+
+    // Route imports.
+    out.push_str("import { Route as rootRouteImport } from '${root_import_path}'\n")
+    for idx in sorted_indices {
+        let n = nodes[idx].clone()
+        if n.is_virtual { continue }
+        let imp = import_specifier_for(n.file_path, opts)
+        out.push_str("import { Route as ${n.variable_name}RouteImport } from '${imp}'\n")
+    }
+    out.push_str("\n")
+
+    // Virtual route declarations (for standalone `.lazy.tsx` routes without a base route file).
+    if has_virtual {
+        for idx in sorted_indices {
+            let n = nodes[idx].clone()
+            if !n.is_virtual { continue }
+            out.push_str("const ${n.variable_name}RouteImport = createFileRoute('${n.route_path}')()\n")
+        }
+        out.push_str("\n")
+    }
+
+    // Route `.update(...)` declarations.
+    let as_any = if opts.disable_types { "" } else { " as any" }
+    for idx in sorted_indices {
+        let n = nodes[idx].clone()
+        let p_var = parent_var_name(nodes, n)
+        let include_path = !n.is_non_path || (n.fs_type == .PathlessLayout && !n.cleaned_path.is_empty())
+        out.push_str("const ${n.variable_name}Route = ${n.variable_name}RouteImport.update({\n")
+        out.push_str("  id: '${n.path}',\n")
+        if include_path {
+            out.push_str("  path: '${n.cleaned_path}',\n")
+        }
+        out.push_str("  getParentRoute: () => ${p_var},\n")
+        out.push_str("}${as_any})")
+        if !n.loader_file.is_empty() {
+            let limp = import_specifier_for(n.loader_file, opts)
+            out.push_str(".updateLoader({ loader: lazyFn(() => import('${limp}'), 'loader') })")
+        }
+        if !n.component_file.is_empty() || !n.error_component_file.is_empty() || !n.not_found_component_file.is_empty() || !n.pending_component_file.is_empty() {
+            out.push_str(".update({\n")
+            if !n.component_file.is_empty() {
+                out.push_str("  component: lazyRouteComponent(() => import('${import_specifier_for(n.component_file, opts)}'), 'component'),\n")
+            }
+            if !n.error_component_file.is_empty() {
+                out.push_str("  errorComponent: lazyRouteComponent(() => import('${import_specifier_for(n.error_component_file, opts)}'), 'errorComponent'),\n")
+            }
+            if !n.not_found_component_file.is_empty() {
+                out.push_str("  notFoundComponent: lazyRouteComponent(() => import('${import_specifier_for(n.not_found_component_file, opts)}'), 'notFoundComponent'),\n")
+            }
+            if !n.pending_component_file.is_empty() {
+                out.push_str("  pendingComponent: lazyRouteComponent(() => import('${import_specifier_for(n.pending_component_file, opts)}'), 'pendingComponent'),\n")
+            }
+            out.push_str("})")
+        }
+        if !n.lazy_file.is_empty() {
+            let zimp = import_specifier_for(n.lazy_file, opts)
+            out.push_str(".lazy(() => import('${zimp}').then((d) => d.Route))")
+        }
+        out.push_str("\n")
+    }
+    out.push_str("\n")
+
+    // TypeScript interfaces (`FileRoutesByFullPath`, `FileRoutesByTo`, `FileRoutesById`, `FileRouteTypes`, `RootRouteChildren`, `FileRoutesByPath`).
+    if !opts.disable_types {
+        out.push_str("export interface FileRoutesByFullPath {\n")
+        for fp in by_full_keys {
+            if fp.is_empty() { continue }
+            if by_full_map.lookup(fp) is .Some(nidx) {
+                out.push_str("  '${fp}': typeof ${resolved_var_name(nodes[nidx])}\n")
+            }
+        }
+        out.push_str("}\n")
+
+        out.push_str("export interface FileRoutesByTo {\n")
+        for t in by_to_keys {
+            if t.is_empty() { continue }
+            if by_to_map.lookup(t) is .Some(nidx) {
+                out.push_str("  '${t}': typeof ${resolved_var_name(nodes[nidx])}\n")
+            }
+        }
+        out.push_str("}\n")
+
+        out.push_str("export interface FileRoutesById {\n")
+        out.push_str("  __root__: typeof rootRouteImport\n")
+        for i in 0..nodes.len() {
+            let n = nodes[i].clone()
+            out.push_str("  '${n.route_path}': typeof ${resolved_var_name(n)}\n")
+        }
+        out.push_str("}\n")
+
+        out.push_str("export interface FileRouteTypes {\n")
+        out.push_str("  fileRoutesByFullPath: FileRoutesByFullPath\n")
+        let full_union: Vec<str> = []
+        for fp in by_full_keys { if !fp.is_empty() { full_union.push("'$fp'") } }
+        out.push_str("  fullPaths: ${if full_union.is_empty() { "never" } else { std.text.join(full_union, " | ") }}\n")
+        out.push_str("  fileRoutesByTo: FileRoutesByTo\n")
+        let to_union: Vec<str> = []
+        for t in by_to_keys { if !t.is_empty() { to_union.push("'$t'") } }
+        out.push_str("  to: ${if to_union.is_empty() { "never" } else { std.text.join(to_union, " | ") }}\n")
+        let id_union: Vec<str> = ["'__root__'"]
+        for i in 0..nodes.len() { id_union.push("'${nodes[i].route_path}'") }
+        out.push_str("  id: ${std.text.join(id_union, " | ")}\n")
+        out.push_str("  fileRoutesById: FileRoutesById\n")
+        out.push_str("}\n")
+
+        out.push_str("export interface RootRouteChildren {\n")
+        for cid in root_children {
+            let ch = nodes[cid].clone()
+            out.push_str("  ${ch.variable_name}Route: typeof ${resolved_var_name(ch)}\n")
+        }
+        out.push_str("}\n\n")
+
+        out.push_str("declare module '${opts.target_pkg}' {\n")
+        out.push_str("  interface FileRoutesByPath {\n")
+        for idx in sorted_indices {
+            let n = nodes[idx].clone()
+            let p_var = parent_var_name(nodes, n)
+            out.push_str("    '${n.route_path}': {\n")
+            out.push_str("      id: '${n.route_path}'\n")
+            out.push_str("      path: '${infer_path(n)}'\n")
+            out.push_str("      fullPath: '${infer_full_path(n)}'\n")
+            out.push_str("      preLoaderRoute: typeof ${n.variable_name}RouteImport\n")
+            out.push_str("      parentRoute: typeof ${p_var}\n")
+            out.push_str("    }\n")
+        }
+        out.push_str("  }\n")
+        out.push_str("}\n\n")
+    }
+
+    // Nested children registrations.
+    emit_child_configs(nodes, root_children, opts.disable_types, mut out)
+
+    // Root route tree export.
+    let root_type_ann = if opts.disable_types { "" } else { ": RootRouteChildren" }
+    out.push_str("const rootRouteChildren${root_type_ann} = {\n")
+    for cid in root_children {
+        let ch = nodes[cid].clone()
+        out.push_str("  ${ch.variable_name}Route: ${resolved_var_name(ch)},\n")
+    }
+    out.push_str("}\n")
+    let file_types = if opts.disable_types { "" } else { "._addFileTypes<FileRouteTypes>()" }
+    out.push_str("export const routeTree = rootRouteImport\n  ._addFileChildren(rootRouteChildren)\n  ${file_types}\n")
+
+    // Build structured `RouteInfo` list in deterministic `sorted_indices` order.
+    let route_infos: Vec<RouteInfo> = []
+    for idx in sorted_indices {
+        let n = nodes[idx].clone()
+        let imp = if n.is_virtual { "" } else { import_specifier_for(n.file_path, opts) }
+        let limp = if n.lazy_file.is_empty() { "" } else { import_specifier_for(n.lazy_file, opts) }
+        route_infos.push(RouteInfo {
+            id: n.route_path.clone()
+            path: infer_path(n)
+            full_path: infer_full_path(n)
+            to: infer_to(n)
+            parent_id: parent_route_id(nodes, n)
+            variable_name: n.variable_name.clone()
+            resolved_variable: resolved_var_name(n)
+            import_path: move imp
+            file_path: n.file_path.clone()
+            is_virtual: n.is_virtual
+            is_non_path: n.is_non_path
+            has_lazy: !n.lazy_file.is_empty()
+            lazy_import_path: move limp
+            has_children: !n.children.is_empty()
+        })
+    }
+
+    Generated {
+        root_file_path
+        root_import_path
+        routes: move route_infos
+        code: text.of(move out)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Filesystem scanner
+// ---------------------------------------------------------------------------
+
+priv fn scan_dir_recursive(base_dir: str, rel_dir: str, ignore_prefix: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if depth > 64 { return }
+    let full = if rel_dir.is_empty() { base_dir.clone() } else { "$base_dir/$rel_dir" }
+    let entries = std.sys.Fs.list(full)?
+    for e in entries {
+        if e.name.starts_with(".") { continue }
+        if !ignore_prefix.is_empty() && e.name.starts_with(ignore_prefix) { continue }
+        let child_rel = if rel_dir.is_empty() { e.name.clone() } else { "$rel_dir/${e.name}" }
+        let child_full = "$base_dir/$child_rel"
+        let stat = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(child_full))).ok() ?? { continue }
+        if stat.kind == .Dir {
+            scan_dir_recursive(base_dir, child_rel, ignore_prefix, depth + 1, mut out)?
+        } else if is_route_extension(child_rel) {
+            out.push(move child_rel)
+        }
+    }
+}
+
+/// Recursively scan `routes_dir` on disk and generate the full TanStack Router route tree.
+priv fn scan_and_generate(routes_dir: str, opts: Options = Options {}) -> Generated needs { std.sys.Fs } fails { RouteError, std.sys.IoError } {
+    let files: Vec<str> = []
+    scan_dir_recursive(routes_dir, "", opts.route_file_ignore_prefix, 0, mut files)?
+    let eff = Options {
+        routes_dir: routes_dir.clone()
+        generated_route_tree: opts.generated_route_tree.clone()
+        route_file_ignore_prefix: opts.route_file_ignore_prefix.clone()
+        index_token: opts.index_token.clone()
+        route_token: opts.route_token.clone()
+        target_pkg: opts.target_pkg.clone()
+        disable_types: opts.disable_types
+    }
+    generate_from_files(files, eff)?
+}
+
+/// Encode `Generated` metadata + generated TypeScript source as JSON for differential harnesses.
+priv fn generated_to_json(g: Generated) -> str {
+    let out = std.bytes.Bytes.with_capacity(g.code.len() + 1024)
+    out.push_str("{\"rootFilePath\":${text.quote(g.root_file_path)},\"rootImportPath\":${text.quote(g.root_import_path)},\"routes\":[")
+    for i in 0..g.routes.len() {
+        if i > 0 { out.push_byte(',') }
+        let r = g.routes[i].clone()
+        out.push_str("{\"id\":${text.quote(r.id)}")
+        out.push_str(",\"path\":${text.quote(r.path)}")
+        out.push_str(",\"fullPath\":${text.quote(r.full_path)}")
+        out.push_str(",\"to\":${text.quote(r.to)}")
+        out.push_str(",\"parentId\":${text.quote(r.parent_id)}")
+        out.push_str(",\"variableName\":${text.quote(r.variable_name)}")
+        out.push_str(",\"resolvedVariable\":${text.quote(r.resolved_variable)}")
+        out.push_str(",\"importPath\":${text.quote(r.import_path)}")
+        out.push_str(",\"filePath\":${text.quote(r.file_path)}")
+        out.push_str(",\"isVirtual\":${if r.is_virtual { "true" } else { "false" }}")
+        out.push_str(",\"isNonPath\":${if r.is_non_path { "true" } else { "false" }}")
+        out.push_str(",\"hasLazy\":${if r.has_lazy { "true" } else { "false" }}")
+        out.push_str(",\"lazyImportPath\":${text.quote(r.lazy_import_path)}")
+        out.push_str(",\"hasChildren\":${if r.has_children { "true" } else { "false" }}}")
+    }
+    out.push_str("],\"code\":${text.quote(g.code)}}")
+    text.of(move out)
+}

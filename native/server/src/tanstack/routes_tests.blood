@@ -1,0 +1,254 @@
+namespace tanstack
+
+test "route_path_to_variable matches TanStack Router conventions" {
+    assert route_path_to_variable("/index") == "Index"
+    assert route_path_to_variable("/_layout") == "Layout"
+    assert route_path_to_variable("/_layout/about") == "LayoutAbout"
+    assert route_path_to_variable(r"/posts/$postId") == "PostsPostId"
+    assert route_path_to_variable(r"/$") == "Splat"
+    assert route_path_to_variable(r"/files/$") == "FilesSplat"
+    assert route_path_to_variable("/(marketing)/pricing") == "marketingPricing"
+    assert route_path_to_variable("/posts/route") == "PostsRoute"
+    assert route_path_to_variable("/posts_/edit") == "PostsEdit"
+    assert route_path_to_variable(r"/user-profile/$user-id") == "UserProfileUserId"
+    assert route_path_to_variable("/404") == "R404"
+}
+
+test "basic root, index, static, parameterized, and splat routes" {
+    let g = generate_from_files([
+        "__root.tsx"
+        "index.tsx"
+        "about.tsx"
+        r"posts.$postId.tsx"
+        r"$.tsx"
+    ]) catch { RouteError { .. } => { assert false; return } }
+
+    assert g.root_file_path == "__root.tsx"
+    assert g.root_import_path == "./routes/__root"
+    assert g.routes.len() == 4
+
+    assert g.routes[0].id == "/"
+    assert g.routes[0].path == "/"
+    assert g.routes[0].full_path == "/"
+    assert g.routes[0].parent_id == "__root__"
+    assert g.routes[0].variable_name == "Index"
+    assert g.routes[0].import_path == "./routes/index"
+
+    assert g.routes[1].id == r"/$"
+    assert g.routes[1].full_path == r"/$"
+    assert g.routes[1].variable_name == "Splat"
+
+    assert g.routes[2].id == "/about"
+    assert g.routes[2].full_path == "/about"
+    assert g.routes[2].variable_name == "About"
+
+    assert g.routes[3].id == r"/posts/$postId"
+    assert g.routes[3].path == r"/posts/$postId"
+    assert g.routes[3].full_path == r"/posts/$postId"
+    assert g.routes[3].parent_id == "__root__"
+    assert g.routes[3].variable_name == "PostsPostId"
+
+    assert g.code.contains("export interface FileRoutesByFullPath")
+    assert g.code.contains("export interface FileRoutesByTo")
+    assert g.code.contains("export interface FileRoutesById")
+    assert g.code.contains("export interface FileRouteTypes")
+    assert g.code.contains("export interface RootRouteChildren")
+    assert g.code.contains("export const routeTree = rootRouteImport")
+}
+
+test "pathless layouts, nested layouts, route.tsx, groups, lazy, and ignored files" {
+    let g = generate_from_files([
+        "__root.tsx"
+        "index.tsx"
+        "_layout.tsx"
+        "_layout.about.tsx"
+        "_layout/child.tsx"
+        "dashboard/route.tsx"
+        "dashboard/index.tsx"
+        "dashboard/analytics.tsx"
+        "posts.tsx"
+        "posts.lazy.tsx"
+        r"posts.$postId.tsx"
+        "posts_.edit.tsx"
+        "settings.lazy.tsx"
+        "(marketing)/pricing.tsx"
+        "(marketing)/_promo.tsx"
+        "(marketing)/_promo/deal.tsx"
+        "-components/Button.tsx"
+        "-helper.ts"
+        ".DS_Store"
+    ]) catch { RouteError { .. } => { assert false; return } }
+
+    // Helper lookup by route id.
+    let by_id: Map<str, RouteInfo> = Map.new()
+    for r in g.routes { by_id.insert(r.id.clone(), r.clone()) }
+
+    // Ignored files must never appear.
+    assert !by_id.contains("/-helper")
+    assert !by_id.contains("/-components/Button")
+    assert !g.code.contains("Button")
+    assert !g.code.contains("helper")
+
+    // Pathless layout `_layout.tsx` + flat `_layout.about.tsx` + nested `_layout/child.tsx`.
+    let layout = by_id.lookup("/_layout") ?? { assert false; return }
+    assert layout.is_non_path
+    assert layout.path == ""
+    assert layout.full_path == "/"
+    assert layout.has_children
+    assert layout.resolved_variable == "LayoutRouteWithChildren"
+
+    let about = by_id.lookup("/_layout/about") ?? { assert false; return }
+    assert about.parent_id == "/_layout"
+    assert about.path == "/about"
+    assert about.full_path == "/about"
+
+    let child = by_id.lookup("/_layout/child") ?? { assert false; return }
+    assert child.parent_id == "/_layout"
+    assert child.path == "/child"
+    assert child.full_path == "/child"
+
+    // `dashboard/route.tsx` + `dashboard/index.tsx` + `dashboard/analytics.tsx`.
+    let dash = by_id.lookup("/dashboard") ?? { assert false; return }
+    assert dash.variable_name == "DashboardRoute"
+    assert dash.has_children
+    assert dash.full_path == "/dashboard"
+
+    let dash_idx = by_id.lookup("/dashboard/") ?? { assert false; return }
+    assert dash_idx.parent_id == "/dashboard"
+    assert dash_idx.path == "/"
+    assert dash_idx.full_path == "/dashboard/"
+    assert dash_idx.to == "/dashboard"
+
+    let dash_an = by_id.lookup("/dashboard/analytics") ?? { assert false; return }
+    assert dash_an.parent_id == "/dashboard"
+    assert dash_an.path == "/analytics"
+    assert dash_an.full_path == "/dashboard/analytics"
+
+    // Paired `.lazy.tsx` attaches to `/posts` without creating a virtual route.
+    let posts = by_id.lookup("/posts") ?? { assert false; return }
+    assert !posts.is_virtual
+    assert posts.has_lazy
+    assert posts.lazy_import_path == "./routes/posts.lazy"
+    assert g.code.contains(".lazy(() => import('./routes/posts.lazy').then((d) => d.Route))")
+
+    let post_id = by_id.lookup(r"/posts/$postId") ?? { assert false; return }
+    assert post_id.parent_id == "/posts"
+    assert post_id.path == r"/$postId"
+    assert post_id.full_path == r"/posts/$postId"
+
+    // Breakout route `posts_.edit.tsx` has `__root__` parent, NOT `/posts`.
+    let post_edit = by_id.lookup("/posts_/edit") ?? { assert false; return }
+    assert post_edit.parent_id == "__root__"
+    assert post_edit.path == "/posts/edit"
+    assert post_edit.full_path == "/posts/edit"
+
+    // Standalone `.lazy.tsx` (`settings.lazy.tsx`) creates a virtual route using `createFileRoute`.
+    let settings = by_id.lookup("/settings") ?? { assert false; return }
+    assert settings.is_virtual
+    assert settings.has_lazy
+    assert settings.variable_name == "SettingsLazy"
+    assert g.code.contains("import { createFileRoute } from '@tanstack/react-router'")
+    assert g.code.contains("const SettingsLazyRouteImport = createFileRoute('/settings')()")
+    assert g.code.contains(".lazy(() => import('./routes/settings.lazy').then((d) => d.Route))")
+
+    // `(marketing)` pathless group strips `(marketing)` from `path`/`fullPath` but keeps it in `id`.
+    let pricing = by_id.lookup("/(marketing)/pricing") ?? { assert false; return }
+    assert pricing.path == "/pricing"
+    assert pricing.full_path == "/pricing"
+    assert pricing.variable_name == "marketingPricing"
+
+    let promo = by_id.lookup("/(marketing)/_promo") ?? { assert false; return }
+    assert promo.is_non_path
+    assert promo.has_children
+
+    let deal = by_id.lookup("/(marketing)/_promo/deal") ?? { assert false; return }
+    assert deal.parent_id == "/(marketing)/_promo"
+    assert deal.path == "/deal"
+    assert deal.full_path == "/deal"
+}
+
+test "output is deterministic regardless of input file order" {
+    let a = generate_from_files([
+        r"posts.$postId.tsx"
+        "__root.tsx"
+        "_layout.about.tsx"
+        "index.tsx"
+        "_layout.tsx"
+        "api.health.ts"
+    ]) catch { RouteError { .. } => { assert false; return } }
+
+    let b = generate_from_files([
+        "api.health.ts"
+        "_layout.tsx"
+        "index.tsx"
+        "_layout.about.tsx"
+        "__root.tsx"
+        r"posts.$postId.tsx"
+    ]) catch { RouteError { .. } => { assert false; return } }
+
+    assert a.code == b.code
+    assert a.routes == b.routes
+}
+
+test "error handling for missing root, disallowed group file, and conflicting full paths" {
+    let no_root = try generate_from_files(["index.tsx"])
+    assert no_root.is_err()
+
+    let bad_group = try generate_from_files(["__root.tsx", "(marketing).tsx"])
+    assert bad_group.is_err()
+
+    let dup = try generate_from_files(["__root.tsx", "(a)/about.tsx", "(b)/about.tsx"])
+    assert dup.is_err()
+}
+
+test "scan_and_generate walks filesystem directory and ignores -prefixed entries" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bv-tanstack-routes-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let routes_dir = "$root/src/routes"
+        std.sys.Fs.make_dir_all("$routes_dir/_layout")?
+        std.sys.Fs.make_dir_all("$routes_dir/-ignored")?
+        std.sys.write_text("$routes_dir/__root.tsx", "export const Route = createRootRoute({})")?
+        std.sys.write_text("$routes_dir/index.tsx", "export const Route = createFileRoute('/')({})")?
+        std.sys.write_text("$routes_dir/_layout.tsx", "export const Route = createFileRoute('/_layout')({})")?
+        std.sys.write_text("$routes_dir/_layout/about.tsx", "export const Route = createFileRoute('/_layout/about')({})")?
+        std.sys.write_text("$routes_dir/-ignored/skip.tsx", "export const helper = 1")?
+        std.sys.write_text("$routes_dir/-util.ts", "export const x = 2")?
+
+        let opts = Options {
+            routes_dir: routes_dir.clone()
+            generated_route_tree: "$root/src/routeTree.gen.ts"
+        }
+        let g = scan_and_generate(routes_dir, opts) catch {
+            RouteError { .. } => { assert false; return }
+            _ => ?
+        }
+        assert g.routes.len() == 3
+        assert g.root_import_path == "./routes/__root"
+        assert !g.code.contains("skip")
+        assert !g.code.contains("util")
+    }
+}
+
+test "parity hook exports JSON when BLOOD_TANSTACK_ROUTES_DIR is set" {
+    provide { std.sys.Host } {
+        let smoke = generate_from_files(["__root.tsx", "index.tsx"]) catch { RouteError { .. } => { assert false; return } }
+        let smoke_json = generated_to_json(smoke)
+        assert smoke_json.contains("\"rootFilePath\":\"__root.tsx\"")
+        assert smoke_json.contains("\"id\":\"/\"")
+
+        let .Some(routes_dir) = std.sys.Env.var("BLOOD_TANSTACK_ROUTES_DIR") else { return }
+        let .Some(out_json) = std.sys.Env.var("BLOOD_TANSTACK_OUT_JSON") else { return }
+        let gen_tree = std.sys.Env.var("BLOOD_TANSTACK_GEN_TREE") ?? "${routes_dir}/../routeTree.gen.ts"
+        let opts = Options {
+            routes_dir: routes_dir.clone()
+            generated_route_tree: gen_tree
+        }
+        let g = scan_and_generate(routes_dir, opts) catch {
+            RouteError { .. } => { assert false; return }
+            _ => ?
+        }
+        std.sys.write_text(out_json, generated_to_json(g))?
+    }
+}
