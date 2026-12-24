@@ -347,13 +347,16 @@ pub fn strip_ts_types(src: str) -> str {
 
         // Return type annotation right after `)`: `function foo(x): ReturnType {` or `(x): ReturnType =>`
         if c == ':' && just_closed_params {
-            let after_colon = skip_ws_inline(src, i + 1)
-            let end = skip_type_expr(src, after_colon, true)
-            if end < n && src.byte(end) == '{' {
-                out.push_byte(' ')
-            }
-            i = end
             just_closed_params = false
+            let after_colon = skip_ws_inline(src, i + 1)
+            let end = skip_return_type_b(std.bytes.of_str(src), after_colon)
+            if end == after_colon || end >= n || (src.byte(end) != '{' && src.byte(end) != '=') {
+                out.push_byte(c)
+                i += 1
+                continue
+            }
+            out.push_byte(' ')
+            i = end
             continue
         }
 

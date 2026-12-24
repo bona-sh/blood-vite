@@ -1,7 +1,7 @@
 {
   "name": "blood-vite",
   "version": "0.1.2",
-  "description": "Drop-in Vite dev server (JS layer) rewritten in Blood — 55x faster cold start on Native, 10-37x in WebContainer, 7x in Cloudflare Workers (41 KB gz), 888-1027x in Unkernel",
+  "description": "Experimental Vite dev server reimplementation in Blood (native + WASM). Not yet a drop-in replacement for real-world apps.",
   "keywords": [
     "vite",
     "blood",
@@ -27,8 +27,7 @@
   "main": "./src/index.mjs",
   "types": "./types/index.d.ts",
   "bin": {
-    "blood-vite": "bin/blood-vite.mjs",
-    "vite": "bin/blood-vite.mjs"
+    "blood-vite": "bin/blood-vite.mjs"
   },
   "exports": {
     ".": {

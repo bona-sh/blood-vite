@@ -28,7 +28,7 @@ for (let i = 0; i < args.length; i++) {
     process.exit(0);
   }
   if (a === "-h" || a === "--help") {
-    console.log(`blood-vite v0.1.2 — Drop-in Vite dev server rewritten in Blood (Native + WASM)
+    console.log(`blood-vite v0.1.2 — Experimental Vite dev server in Blood (Native + WASM)
 
 Usage: blood-vite [dev] [root] [options]
 

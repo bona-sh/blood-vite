@@ -66,8 +66,8 @@ try {
   );
   execSync(`npm install --no-audit --no-fund ${JSON.stringify(tgzPath)}`, { cwd: tmpDir, stdio: "pipe" });
   assert(fs.existsSync(path.join(tmpDir, "node_modules/.bin/blood-vite")), "blood-vite bin missing");
-  assert(fs.existsSync(path.join(tmpDir, "node_modules/.bin/vite")), "vite drop-in bin missing");
-  console.log("✓ npm install blood-vite.tgz succeeded (zero dependencies, bins registered)");
+  assert(!fs.existsSync(path.join(tmpDir, "node_modules/.bin/vite")), "must not register a `vite` bin: it shadows the real Vite and breaks `vite build`");
+  console.log("✓ npm install blood-vite.tgz succeeded (zero dependencies, bin registered, `vite` left alone)");
 
   // Populate realistic Vite app files
   fs.mkdirSync(path.join(tmpDir, "node_modules/fake-cjs"), { recursive: true });

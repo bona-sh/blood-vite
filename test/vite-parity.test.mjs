@@ -4,7 +4,7 @@
 // HTTP status, Content-Type, security, WebSocket HMR, AND runtime JS execution parity!
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -291,6 +291,12 @@ await new Promise((res, rej) => {
   nativeChild.once("exit", (c) => rej(new Error(`Native exited: ${c}`)));
 });
 
+// Substring checks cannot see a syntax error; parse the module exactly as a browser would.
+function assertParsesAsEsm(code, label) {
+  const res = spawnSync(process.execPath, ["--input-type=module", "--check"], { input: code, encoding: "utf8" });
+  assert.equal(res.status, 0, `${label} is not valid JS:\n${res.stderr}`);
+}
+
 const targets = [
   { name: viteName, base: `http://127.0.0.1:${vitePort}`, port: vitePort },
   { name: "Blood-Vite WASM", base: `http://127.0.0.1:${wasmPort}`, port: wasmPort },
@@ -308,7 +314,7 @@ async function parityCheck(label, fn) {
   }
 }
 
-console.log(`Running 15-point Differential Parity Suite (${viteName} vs Blood-Vite WASM vs Blood-Vite Native)...\n`);
+console.log(`Running 16-point Differential Parity Suite (${viteName} vs Blood-Vite WASM vs Blood-Vite Native)...\n`);
 
 try {
   await parityCheck("1. index.html: /@vite/client injection + %VITE_TITLE% & %MODE% replacement", async () => {
@@ -329,6 +335,7 @@ try {
       assert((r.headers.get("content-type") || "").includes("javascript"), `${t.name} ct`);
       const text = await r.text();
       assert(text.includes("createHotContext") && text.includes("updateStyle") && text.includes("removeStyle"), `${t.name} client exports`);
+      assertParsesAsEsm(text, `${t.name} /@vite/client`);
     }
   });
 
@@ -338,6 +345,7 @@ try {
       const r = await fetch(`${t.base}/src/helper.ts`);
       assert.equal(r.status, 200, `${t.name} status`);
       const code = await r.text();
+      assertParsesAsEsm(code, `${t.name} ${r.url}`);
       const mod = evalTransformedExports(code);
       results[t.name] = {
         add: mod.calc({ a: 6, b: 7 }, "add", 2),
@@ -369,6 +377,7 @@ try {
       const r = await fetch(`${t.base}/src/Component.tsx`);
       assert.equal(r.status, 200, `${t.name} status`);
       const code = await r.text();
+      assertParsesAsEsm(code, `${t.name} ${r.url}`);
       const mod = evalTransformedExports(code, { React: mockReact });
       trees[t.name] = JSON.parse(JSON.stringify(mod.Card({ title: "Hello", count: 21 })));
     }
@@ -382,6 +391,7 @@ try {
       const r = await fetch(`${t.base}/src/main.ts`);
       assert.equal(r.status, 200);
       const code = await r.text();
+      assertParsesAsEsm(code, `${t.name} ${r.url}`);
       assert(!code.includes("import type"), `${t.name} kept import type`);
       assert(!code.includes('from "nanoid"'), `${t.name} did not rewrite bare nanoid`);
       assert(!code.includes('from "@/helper"'), `${t.name} did not rewrite @ alias`);
@@ -514,6 +524,29 @@ try {
       await checkWsHmr(t.port);
     }
   });
+
+  await parityCheck("16. bench/app: every kind of module the benchmarks fetch is valid JS", async () => {
+    const benchRoot = path.join(repoRoot, "bench/app");
+    const benchWasm = await createBloodServer({ root: benchRoot, configFile: false, logLevel: "silent", server: { port: 0, host: "127.0.0.1" } });
+    await benchWasm.listen();
+    const benchNative = spawn(nativeBin, ["--root", benchRoot, "--port", "5492", "--strictPort"], { stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      await new Promise((res, rej) => {
+        benchNative.stdout.on("data", (d) => { if (/ready in/i.test(d.toString())) res(); });
+        benchNative.once("exit", (c) => rej(new Error(`Native exited: ${c}`)));
+      });
+      for (const [name, port] of [["WASM", benchWasm.httpServer.address().port], ["Native", 5492]]) {
+        for (const p of ["/@vite/client", "/src/main.ts", "/src/styles.css", "/src/data.json", "/src/modules/mod1.ts", "/src/large/mod1.ts"]) {
+          const r = await fetch(`http://127.0.0.1:${port}${p}`);
+          assert.equal(r.status, 200, `${name} ${p} status`);
+          assertParsesAsEsm(await r.text(), `${name} bench/app ${p}`);
+        }
+      }
+    } finally {
+      benchNative.kill("SIGKILL");
+      await benchWasm.close();
+    }
+  });
 } finally {
   await viteServer.close();
   await wasmServer.close();
@@ -526,4 +559,4 @@ if (failures.length > 0) {
   console.error(`\n${failures.length} parity check(s) failed!`);
   process.exit(1);
 }
-console.log(`\nALL 15 DIFFERENTIAL PARITY CHECKS PASSED (${viteName} === Blood-Vite WASM === Blood-Vite Native)!`);
+console.log(`\nALL 16 DIFFERENTIAL PARITY CHECKS PASSED (${viteName} === Blood-Vite WASM === Blood-Vite Native)!`);

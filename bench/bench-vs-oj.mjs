@@ -5,7 +5,7 @@
 //   1. bench/app (25-mod & 205-mod pure TS/CSS/JSON/npm app — apples-to-apples dev server core)
 //   2. Optional external app via `EXTRA_APP_ROOT=/path/to/app` (e.g. a large production React/TSX monorepo)
 
-import { spawn, execSync } from "node:child_process";
+import { spawn, spawnSync, execSync } from "node:child_process";
 import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
@@ -214,8 +214,35 @@ async function runTrial(name, cmd, args, cwd, port, workloads) {
   return { readyMs, rssStartMb, rssLoadedMb, metrics };
 }
 
-async function benchServer(name, cmd, argsBuilder, cwd, basePort, workloads, runs = RUNS) {
+// A fast response only counts if a browser can run it: parse one module of each kind before timing.
+async function assertServesValidJs(name, cmd, args, cwd, port) {
+  const child = spawn(cmd, args, { cwd, detached: true, stdio: "ignore" });
+  try {
+    for (const p of ["/@vite/client", "/src/main.ts", "/src/styles.css", "/src/modules/mod1.ts", "/src/large/mod1.ts"]) {
+      let res;
+      for (let i = 0; i < 100 && !res; i++) {
+        res = await fetch(`http://127.0.0.1:${port}${p}`, { headers: { "Sec-Fetch-Dest": "script" } }).catch(() => null);
+        if (!res) await new Promise((r) => setTimeout(r, 50));
+      }
+      if (!res || res.status !== 200) throw new Error(`${name}: ${p} -> ${res ? res.status : "no response"}`);
+      const check = spawnSync(process.execPath, ["--input-type=module", "--check"], { input: await res.text(), encoding: "utf8" });
+      if (check.status !== 0) throw new Error(`${name}: ${p} is not valid JS:\n${check.stderr}`);
+    }
+  } finally {
+    try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+    await new Promise((r) => (child.exitCode !== null || child.signalCode ? r() : child.once("exit", r)));
+  }
+}
+
+async function benchServer(name, cmd, argsBuilder, cwd, basePort, workloads, runs = RUNS, { warmEachPort = false } = {}) {
   const trials = [];
+  // OJ keys its config cache by command line, port included. Every trial uses a new port, so without
+  // this OJ alone would be timed on a cache miss while Vite and the Blood-Vite CLI run warm.
+  if (warmEachPort) {
+    for (let i = 0; i < runs; i++) {
+      await runTrial(`${name} warmup`, cmd, argsBuilder(basePort + i), cwd, basePort + i, workloads);
+    }
+  }
   for (let i = 0; i < runs; i++) {
     trials.push(await runTrial(name, cmd, argsBuilder(basePort + i), cwd, basePort + i, workloads));
   }
@@ -241,6 +268,15 @@ await runTrial("Vite warmup", process.execPath, [viteBenchBin, "--host", "127.0.
 
 const benchWorkloads = { cold25: PATHS_25, cold205: PATHS_205, warm205: PATHS_205 };
 
+// allSettled, so every server is stopped before a failure ends the run.
+const validity = await Promise.allSettled([
+  assertServesValidJs("Vite", process.execPath, [viteBenchBin, "--host", "127.0.0.1", "--port", "5602", "--strictPort"], appRoot, 5602),
+  assertServesValidJs("OJ", ojBin, ["dev", "--host=127.0.0.1", "--port", "5603"], appRoot, 5603),
+  assertServesValidJs("Blood-Vite Native", nativeBin, ["--root", appRoot, "--port", "5604", "--strictPort"], repoRoot, 5604),
+  assertServesValidJs("Blood-Vite WASM", process.execPath, [cliJs, "--wasm", "--root", appRoot, "--port", "5605", "--strictPort"], repoRoot, 5605),
+]);
+for (const v of validity) if (v.status === "rejected") throw v.reason;
+
 const s1Vite = await benchServer(
   "Vite 8.4.5 (Node.js)",
   process.execPath,
@@ -256,7 +292,9 @@ const s1Oj = await benchServer(
   (p) => ["dev", "--host=127.0.0.1", "--port", String(p)],
   appRoot,
   5620,
-  benchWorkloads
+  benchWorkloads,
+  RUNS,
+  { warmEachPort: true }
 );
 
 const s1OjLazy = await benchServer(
@@ -265,7 +303,9 @@ const s1OjLazy = await benchServer(
   (p) => ["dev", "--lazy", "--host=127.0.0.1", "--port", String(p)],
   appRoot,
   5630,
-  benchWorkloads
+  benchWorkloads,
+  RUNS,
+  { warmEachPort: true }
 );
 
 const s1Native = await benchServer(
@@ -350,7 +390,8 @@ if (extraAppRoot && fs.existsSync(extraAppRoot)) {
         extraAppRoot,
         5720,
         extraWorkloads,
-        3
+        3,
+        { warmEachPort: true }
       ),
       await benchServer(
         "Lovable OJ 0.5.20 --lazy (+ plugins)",
@@ -359,7 +400,8 @@ if (extraAppRoot && fs.existsSync(extraAppRoot)) {
         extraAppRoot,
         5730,
         extraWorkloads,
-        3
+        3,
+        { warmEachPort: true }
       )
     );
   }

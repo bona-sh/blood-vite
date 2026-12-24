@@ -35,7 +35,7 @@ function showErrorOverlay(err) {
   el.id = overlayId;
   el.style.cssText = "position:fixed;inset:0;z-index:99999;background:rgba(11,14,20,0.92);color:#e6edf3;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:32px;overflow:auto;";
   const msg = (err && (err.message || String(err))) || "Unknown error";
-  const stack = (err && err.stack) ? "\n\n" + err.stack : "";
+  const stack = (err && err.stack) ? "\\n\\n" + err.stack : "";
   const pre = document.createElement("pre");
   pre.style.cssText = "max-width:900px;margin:0 auto;background:#161b22;border:1px solid #f85149;border-radius:10px;padding:24px;white-space:pre-wrap;line-height:1.5;";
   pre.textContent = "[blood-vite] " + msg + stack;

@@ -159,3 +159,28 @@ test "css modules scopes class selectors and exports mapping" {
     assert(js.contains("\"primary\": \"primary_$hash\""))
     assert(js.contains("updateStyle"))
 }
+
+test "return types: arrows keep `=>`, ternaries after a call keep their else branch" {
+    let ts = """
+export const isServer = (): boolean => check()
+export const load = async (id: string): Promise<Map<string, number>> => {
+  return fetchIt(id)
+}
+export function plain(a: number): number { return a }
+const el = ok ? find("app") : null
+"""
+    let out = std.bytes.Bytes.with_capacity(ts.len())
+    let _ = strip_ts_and_scan_into(ts, mut out)
+    let fast = out.to_str()?
+    let reference = strip_ts_types(ts)
+    for js in [fast, reference] {
+        assert(js.contains("isServer = () => check()"))
+        assert(js.contains("async (id) => {"))
+        assert(js.contains("plain(a) { return a }"))
+        assert(js.contains("find(\"app\") : null"))
+    }
+}
+
+test "vite client keeps newline escapes inside JS string literals" {
+    assert(vite_client_js().contains("\"\\n\\n\" + err.stack"))
+}
