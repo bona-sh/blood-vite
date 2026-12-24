@@ -71,6 +71,7 @@ pub struct Config {
     proxy: Vec<ProxyRule>
     overlay: bool
     aliases: Vec<Alias>
+    tsconfig_paths: bool = false
     fs_strict: bool
     fs_allow: Vec<str>
     inline_limit: u64
@@ -93,6 +94,8 @@ pub struct Config {
     react: str
     /// The resolved folder of `@tailwindcss/vite`, when the project has the plugin.
     tailwind: str = ""
+    /// The resolved folder of `vite-tsconfig-paths`, when the project has the plugin.
+    tsconfig_paths_plugin: str = ""
     /// Bundle the dependencies again
     force: bool
     /// `input` or `build.rolldownOptions.input`: full paths. Empty for all pages.
@@ -111,10 +114,10 @@ pub fn Config.to_json(c: Config) -> str {
     let out: str = "{"
     for (name, value) in [
         ("root", c.root.clone()), ("base", c.base.clone()), ("mode", c.mode.clone()), ("nodeEnv", c.node_env.clone()), ("configFile", c.config_file.clone())
-        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("tailwind", c.tailwind.clone())
+        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("tailwind", c.tailwind.clone()), ("tsconfigPathsPlugin", c.tsconfig_paths_plugin.clone())
     ] { out.push("${text.quote(name)}:${text.quote(value)},") }
     for (name, value) in [
-        ("strictPort", c.strict_port), ("cors", c.cors), ("allHosts", c.all_hosts), ("overlay", c.overlay), ("fsStrict", c.fs_strict)
+        ("strictPort", c.strict_port), ("cors", c.cors), ("allHosts", c.all_hosts), ("overlay", c.overlay), ("tsconfigPaths", c.tsconfig_paths), ("fsStrict", c.fs_strict)
         ("forwardConsole", c.forward_console), ("clearScreen", c.clear_screen), ("force", c.force)
     ] { out.push("${text.quote(name)}:${if value { "true" } else { "false" }},") }
     out.push("\"port\":${c.port},\"inlineLimit\":${c.inline_limit},")
@@ -768,6 +771,22 @@ priv fn tailwind_dir(config: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+/// `vite-tsconfig-paths` as the config file gets it, when installed.
+priv fn tsconfig_paths_dir(config: str) -> Option<str> needs { std.sys.Fs } {
+    let dir: str = url.dir(config).to_owned()
+    loop {
+        let here = "$dir/node_modules/vite-tsconfig-paths"
+        if is_dir(here) {
+            let real = (try std.sys.Fs.resolve(here)).ok() ?? { return .None }
+            let manifest = read_json("$real/package.json") ?? { return .None }
+            if manifest.get_view("name") is .Some(n) && n.as_str() != .Some("vite-tsconfig-paths") { return .None }
+            return .Some(real)
+        }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
 priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails { Decline } {
     match v {
         .List(list) => for one in list { f.plugins(one, mut c)? }
@@ -787,6 +806,13 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
                     fail f.no("the plugin `$package` with options")
                 }
                 c.tailwind = tailwind_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
+            } else if package == "vite-tsconfig-paths" {
+                if !c.tsconfig_paths_plugin.is_empty() { fail f.no("the plugin `$package` twice") }
+                for o in options {
+                    if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
+                    fail f.no("the plugin `$package` with options")
+                }
+                c.tsconfig_paths_plugin = tsconfig_paths_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
             } else {
                 fail f.no("the plugin `$package`")
             }
@@ -799,15 +825,20 @@ priv fn File.resolve(f: File, v: Val, mut c: Config) fails { Decline } {
     let .Object { keys, values } = v else { fail f.no("`resolve`") }
     for i in 0..keys.len() {
         if values[i] == Val.Undefined { continue }
-        if keys[i] != "alias" { fail f.no("`resolve.${keys[i]}`") }
-        match values[i] {
-            .Object { keys: finds, values: to } => for j in 0..finds.len() { f.alias(finds[j], to[j], mut c)? }
-            .List(list) => for one in list {
-                let .Object { keys: names, .. } = one else { fail f.no("`resolve.alias`") }
-                for n in names { if n != "find" && n != "replacement" { fail f.no("`resolve.alias`") } }
-                f.alias(f.text("resolve.alias", one.get("find") ?? Val.Null)?, one.get("replacement") ?? Val.Null, mut c)?
+        match keys[i] {
+            "alias" => {
+                match values[i] {
+                    .Object { keys: finds, values: to } => for j in 0..finds.len() { f.alias(finds[j], to[j], mut c)? }
+                    .List(list) => for one in list {
+                        let .Object { keys: names, .. } = one else { fail f.no("`resolve.alias`") }
+                        for n in names { if n != "find" && n != "replacement" { fail f.no("`resolve.alias`") } }
+                        f.alias(f.text("resolve.alias", one.get("find") ?? Val.Null)?, one.get("replacement") ?? Val.Null, mut c)?
+                    }
+                    _ => fail f.no("`resolve.alias`")
+                }
             }
-            _ => fail f.no("`resolve.alias`")
+            "tsconfigPaths" => c.tsconfig_paths = f.flag("resolve.tsconfigPaths", values[i])?
+            _ => fail f.no("`resolve.${keys[i]}`")
         }
     }
 }

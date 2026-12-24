@@ -32,6 +32,7 @@ const cleanEnv = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: proce
 const HTML = '<!doctype html><div id="root"></div><script type="module" src="/src/main.ts"></script>';
 const BASE = { "index.html": HTML, "src/main.ts": "export {}", "package.json": '{"name":"app","private":true,"type":"module"}' };
 const REACT = 'import react from "@vitejs/plugin-react";\n';
+const TSCONFIG_PATHS = 'import tsconfigPaths from "vite-tsconfig-paths";\n';
 const TS = (body, before = "") => ({ "vite.config.ts": `import { defineConfig } from "vite";\n${before}export default defineConfig(${body});\n` });
 const react = (options = "") => TS(`{ plugins: [react(${options})] }`, REACT);
 const PATH = 'import path from "node:path";\n';
@@ -69,6 +70,10 @@ const table = [
   ["empty parts of a path", TS('{ resolve: { alias: { a: path.join(__dirname, "", "src"), b: path.resolve(__dirname, ""), c: path.join(__dirname, "..", "x//y/./z") } } }', PATH), native],
   ["resolve.dedupe", TS('{ resolve: { dedupe: ["react"] } }'), /`resolve\.dedupe`/],
   ["resolve.conditions", TS('{ resolve: { conditions: ["x"] } }'), /`resolve\.conditions`/],
+  ["resolve.tsconfigPaths true", TS("{ resolve: { tsconfigPaths: true } }"), native],
+  ["resolve.tsconfigPaths false", TS("{ resolve: { tsconfigPaths: false } }"), native],
+  ["resolve.tsconfigPaths with alias", TS('{ resolve: { tsconfigPaths: true, alias: { "@": path.resolve(__dirname, "src") } } }', PATH), native],
+  ["resolve.tsconfigPaths invalid", TS('{ resolve: { tsconfigPaths: "yes" } }'), /`resolve\.tsconfigPaths` in vite\.config\.ts/],
 
   ["a name twice", TS('{ server: { host: true, port: 1 }, server: { port: 2 } }'), native],
   ["a spread after a name", TS('{ server: { host: true }, ...shared, base: "/" }', 'const shared = { server: { port: 3000 }, base: "/x/" };\n'), native],
@@ -173,6 +178,12 @@ const table = [
   ["tailwindcss that is not installed", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss()] }` }, /`@tailwindcss\/vite` is not installed/],
   ["tailwindcss with options", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss({ optimize: false })] }` }, /`@tailwindcss\/vite` with options/],
   ["tailwindcss twice", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss(), tailwindcss()] }` }, /`@tailwindcss\/vite` (?:twice|is not installed)/],
+  ["vite-tsconfig-paths", TS("{ plugins: [tsconfigPaths()] }", TSCONFIG_PATHS), native],
+  ["vite-tsconfig-paths with empty object", TS("{ plugins: [tsconfigPaths({}), undefined] }", TSCONFIG_PATHS), native],
+  ["vite-tsconfig-paths with react", TS("{ plugins: [react(), tsconfigPaths()] }", `${REACT}${TSCONFIG_PATHS}`), native],
+  ["vite-tsconfig-paths with options", TS('{ plugins: [tsconfigPaths({ root: "." })] }', TSCONFIG_PATHS), /`vite-tsconfig-paths` with options/],
+  ["vite-tsconfig-paths twice", TS("{ plugins: [tsconfigPaths(), tsconfigPaths()] }", TSCONFIG_PATHS), /`vite-tsconfig-paths` twice/],
+  ["vite-tsconfig-paths that is not installed", TS("{ plugins: [tsconfigPaths()] }", TSCONFIG_PATHS), /`vite-tsconfig-paths` is not installed/, { without: ["vite-tsconfig-paths"] }],
   ["a plugin in the file", { "vite.config.ts": `${REACT}export default { plugins: [react(), { name: "own", transform: (code) => code }] }` }, /a plugin in vite\.config\.ts/],
   ["react with options", react('{ jsxRuntime: "classic" }'), /`@vitejs\/plugin-react` with options/],
   ["react with the compiler", react("{ compiler: true }"), /`@vitejs\/plugin-react` with options/],
@@ -220,6 +231,11 @@ function make(files, { folder, cwd = ".", without = [], patch = {} } = {}) {
   fs.mkdirSync(path.join(into, "vitest"));
   fs.writeFileSync(path.join(into, "vitest/package.json"), '{"name":"vitest","type":"module","exports":{"./config":"./config.js"}}');
   fs.writeFileSync(path.join(into, "vitest/config.js"), 'export { defineConfig } from "vite";');
+  if (!without.includes("vite-tsconfig-paths")) {
+    fs.mkdirSync(path.join(into, "vite-tsconfig-paths"));
+    fs.writeFileSync(path.join(into, "vite-tsconfig-paths/package.json"), '{"name":"vite-tsconfig-paths","type":"module","exports":{".":"./index.js"}}');
+    fs.writeFileSync(path.join(into, "vite-tsconfig-paths/index.js"), 'export default function tsconfigPaths() { return { name: "vite-tsconfig-paths" }; }');
+  }
   for (const [name, change] of Object.entries(patch)) {
     const file = path.join(into, name);
     const before = fs.readFileSync(file, "utf8");
@@ -291,7 +307,7 @@ const servers = () => object([...some([`port: ${ports()}`, `strictPort: ${flag()
 const configs = () => {
   const parts = some([
     () => `server: ${servers()}`, () => `server: ${servers()}`, () => "...shared", () => `...(${conditions()} && { server: ${servers()} })`, () => `...(${conditions()} ? { publicDir: ${text()} } : null)`,
-    () => `resolve: { alias: { "@": ${wrap(paths())}, ...(${conditions()} ? { "b": ${paths()} } : {}), "c": ${texts()} } }`, () => `resolve: { alias: [{ find: "a", replacement: ${paths()} }] }`,
+    () => `resolve: { alias: { "@": ${wrap(paths())}, ...(${conditions()} ? { "b": ${paths()} } : {}), "c": ${texts()} } }`, () => `resolve: { alias: [{ find: "a", replacement: ${paths()} }], tsconfigPaths: ${flag()} }`,
     () => `define: { a: ${text()}, b: JSON.stringify(${text()}), c: JSON.stringify({ x: ${text()}, y: [port, null] }), d: ${flag()}, "a": ${pick(["1", "null", '"z"'])} }`,
     () => `publicDir: ${pick([text(), "false"])}`, () => `cacheDir: ${text()}`, () => `envDir: ${text()}`, () => 'envPrefix: ["VITE_", "MY_"]', () => `logLevel: ${pick(['"warn"', "undefined"])}`,
     () => `clearScreen: ${flag()}`, () => `build: { outDir: ${text()}, assetsInlineLimit: ${ports()} }`, () => `plugins: [${pick(["react()", "false", `${conditions()} && react()`, "[react()]"])}]`, () => `mode: ${pick(['"development"', '"other"', "mode"])}`,

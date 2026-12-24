@@ -4,7 +4,8 @@ namespace resolve
 /// Options for `tools.Resolver`: those of Vite's client environment.
 pub fn options(c: conf.Config) -> str {
     let root = text.quote(c.root)
-    "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+    let tsconfig_paths = if c.tsconfig_paths || !c.tsconfig_paths_plugin.is_empty() { "true" } else { "false" }
+    "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false,\"tsconfigPaths\":$tsconfig_paths},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
 }
 
 /// What an alias makes of `spec`, or nothing when none is for it.
@@ -64,6 +65,7 @@ pub fn helper(spec: str) -> str { "the helpers of oxc for decorators and other n
 pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
     let c = site.config
     if spec == js.DYNAMIC_IMPORT_HELPER_ID { return .Some(spec.clone()) }
+    if js.resolve_oxc_helper(spec, importer) is .Some(vid) { return .Some(vid) }
     if spec.starts_with(HELPERS) { fail state.Unsupported { why: helper(spec) } }
     if !c.react.is_empty() {
         if spec == react.RUNTIME { return .Some(spec.clone()) }
@@ -150,4 +152,122 @@ pub fn module_url(c: conf.Config, id: str) -> str needs { std.sys.Fs } {
 pub fn browser_url(c: conf.Config, module: str) -> str {
     let u = if module.starts_with(".") || module.starts_with("/") { module.clone() } else { url.wrap_id(module) }
     if u.starts_with("/") { "${c.base[0..c.base.len() - 1]}$u" } else { u }
+}
+
+/// Strips JSONC `//` comments, `/* ... */` comments, and trailing commas before `]` or `}`.
+priv fn strip_jsonc(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let n = s.len()
+    let in_str = false
+    while i < n {
+        let b = s.byte(i)
+        if in_str {
+            out.push_byte(b)
+            if b == '\\' && i + 1 < n { i += 1; out.push_byte(s.byte(i)) }
+            else if b == '"' { in_str = false }
+            i += 1
+            continue
+        }
+        if b == '"' { in_str = true; out.push_byte(b); i += 1; continue }
+        if b == '/' && i + 1 < n && s.byte(i + 1) == '/' {
+            i += 2
+            while i < n && s.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        if b == '/' && i + 1 < n && s.byte(i + 1) == '*' {
+            i += 2
+            while i + 1 < n && !(s.byte(i) == '*' && s.byte(i + 1) == '/') { i += 1 }
+            i = if i + 1 < n { i + 2 } else { n }
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    let clean = text.of(move out)
+    // Remove trailing commas before `}` or `]`.
+    let out2 = std.bytes.Bytes.with_capacity(clean.len())
+    let j: u64 = 0
+    let m = clean.len()
+    in_str = false
+    while j < m {
+        let b = clean.byte(j)
+        if in_str {
+            out2.push_byte(b)
+            if b == '\\' && j + 1 < m { j += 1; out2.push_byte(clean.byte(j)) }
+            else if b == '"' { in_str = false }
+            j += 1
+            continue
+        }
+        if b == '"' { in_str = true; out2.push_byte(b); j += 1; continue }
+        if b == ',' {
+            let k = j + 1
+            while k < m && (clean.byte(k) == ' ' || clean.byte(k) == '\t' || clean.byte(k) == '\n' || clean.byte(k) == '\r') { k += 1 }
+            if k < m && (clean.byte(k) == '}' || clean.byte(k) == ']') { j += 1; continue }
+        }
+        out2.push_byte(b)
+        j += 1
+    }
+    text.of(move out2)
+}
+
+/// Resolves a glob pattern prefix through the nearest `tsconfig.json`'s `compilerOptions.paths`
+/// when `resolve.tsconfigPaths` (or `vite-tsconfig-paths`) is active.
+pub fn tsconfig_glob_alias(c: conf.Config, pat: str, importer: str) -> Option<str> needs { std.sys.Fs } {
+    if !c.tsconfig_paths && c.tsconfig_paths_plugin.is_empty() { return .None }
+    let dir: str = if importer.starts_with("/") { url.dir(url.clean(importer)).to_owned() } else { c.root.clone() }
+    loop {
+        let candidate = if dir == "/" { "/tsconfig.json" } else { "$dir/tsconfig.json" }
+        if conf.is_file(candidate) {
+            if tsconfig_paths_match(candidate, pat) is .Some(mapped) { return .Some(mapped) }
+        }
+        if dir == c.root || dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+priv fn tsconfig_paths_match(tsconfig_path: str, pat: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = (try std.sys.Fs.read_text(tsconfig_path)).ok() ?? { return .None }
+    let clean = if raw.starts_with("\u{feff}") { raw[3..].clone() } else { raw }
+    let parsed = (try std.json.Value.parse(strip_jsonc(clean))).ok() ?? { return .None }
+    let .Some(co) = parsed.get_view("compilerOptions") else { return .None }
+    let .Some(paths_val) = co.get_view("paths") else { return .None }
+    let std.json.Value.Object { keys, values } = paths_val else { return .None }
+    let tsconfig_dir: str = url.dir(tsconfig_path).to_owned()
+    let base_dir: str = if co.get_view("baseUrl") is .Some(bu) && bu.as_str() is .Some(b) && !b.is_empty() {
+        conf.resolve_path(tsconfig_dir, b)
+    } else { tsconfig_dir }
+    // Exact match first, otherwise longest prefix match on `prefix*suffix`.
+    let best_target: Option<str> = .None
+    let best_matched: str = ""
+    let best_prefix_len: u64 = 0
+    let has_match = false
+    for i in 0..keys.len() {
+        let key: view str = keys[i]
+        let std.json.Value.List { items } = values[i] else { continue }
+        if items.len() == 0 { continue }
+        let .Some(target) = items[0].as_str() else { continue }
+        if !key.contains("*") {
+            if key == pat {
+                return .Some(conf.resolve_path(base_dir, target))
+            }
+            continue
+        }
+        let .Some(star) = text.find(key, "*") else { continue }
+        let prefix: view str = key[0..star]
+        let suffix: view str = key[star + 1..]
+        if pat.len() >= prefix.len() + suffix.len() && pat.starts_with(prefix) && pat.ends_with(suffix) {
+            if !has_match || prefix.len() > best_prefix_len {
+                has_match = true
+                best_prefix_len = prefix.len()
+                best_matched = pat[prefix.len()..pat.len() - suffix.len()].clone()
+                best_target = .Some(target.clone())
+            }
+        }
+    }
+    let .Some(target) = best_target else { return .None }
+    let mapped = if text.find(target, "*") is .Some(tstar) {
+        "${target[0..tstar]}$best_matched${target[tstar + 1..]}"
+    } else { target }
+    .Some(conf.resolve_path(base_dir, mapped))
 }
