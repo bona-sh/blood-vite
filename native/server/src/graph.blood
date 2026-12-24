@@ -134,19 +134,3 @@ pub fn Graph.link(mut g: Graph, i: u64, imported: Vec<u64>, accepted: Vec<u64>, 
     }
     gone
 }
-
-/// The module changed: what was built of it is over, and so is what has its timestamp in it.
-pub fn Graph.invalidate(mut g: Graph, i: u64, now: u64) {
-    let seen: Vec<u64> = []
-    g.invalidate_from(i, now, mut seen)
-}
-
-priv fn Graph.invalidate_from(mut g: Graph, i: u64, now: u64, mut seen: Vec<u64>) {
-    if seen.contains(i) { return }
-    seen.push(i)
-    g.modules[i].built = .None
-    g.modules[i].turn += 1
-    if now > 0 { g.modules[i].hmr = now }
-    let importers = g.modules[i].importers.clone()
-    for p in importers { if !g.modules[p].accepted.contains(i) { g.invalidate_from(p, now, mut seen) } }
-}

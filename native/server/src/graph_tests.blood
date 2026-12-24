@@ -1,0 +1,46 @@
+namespace graph
+
+priv fn small() -> Graph {
+    let g = Graph.new()
+    let _ = g.enter("/src/main", "/app/src/main.ts", false)
+    let _ = g.enter("/src/a.ts?t=1700000000000", "/app/src/a.ts", false)
+    let _ = g.enter("/src/b.css?import", "/app/src/b.css", false)
+    g
+}
+
+test "a module has one entry for all its URLs" {
+    let g = small()
+    assert g.modules.len() == 3
+    assert g.modules[0].url == "/src/main.ts"
+    assert g.of_url("/src/main") == .Some(0)
+    assert g.of_url("/src/main.ts?t=1700000000001") == .Some(0)
+    assert g.of_url("/src/a.ts") == .Some(1)
+    assert g.of_url("/src/b.css") == .Some(2)
+    assert g.of_url("/src/c.ts").is_none()
+    // Another query is another module of the same file.
+    let raw = g.enter("/src/a.ts?raw", "/app/src/a.ts?raw", false)
+    assert raw == 3
+    assert g.of_file("/app/src/a.ts") == [1, 3]
+}
+
+test "link knows who imports what, and what nobody imports any more" {
+    let g = small()
+    assert g.link(0, [1, 2, 1], [], false).is_empty()
+    assert g.modules[0].imported == [1, 2]
+    assert g.modules[1].importers == [0]
+    assert g.link(0, [1], [], false) == [2]
+    assert g.modules[2].importers.is_empty()
+}
+
+test "forget leaves nothing behind but what is imported" {
+    let g = small()
+    let _ = g.link(0, [1], [], false)
+    g.forget("/app/src/a.ts")
+    assert g.of_url("/src/a.ts") == .Some(1)
+    g.forget("/app/src/b.css")
+    assert g.of_url("/src/b.css").is_none()
+    assert g.of_id("/app/src/b.css").is_none()
+    assert g.of_file("/app/src/b.css").is_empty()
+    // What it is now is found out again.
+    assert g.enter("/src/b.css", "/other/b.css", false) == 3
+}

@@ -31,3 +31,12 @@ test "a code frame" {
     assert frame(source, 14, .Some(18)) == "1  |  one\n2  |  two\n3  |  three four\n   |        ^^^^\n4  |  five\n5  |  six"
     assert frame(source, 0) == "1  |  one\n   |  ^\n2  |  two\n3  |  three four"
 }
+
+test "text for a page and for JSON" {
+    assert quote("a\"\\\n\t") == "\"a\\\"\\\\\\n\\t\""
+    assert !escape_html("<a href='x'>&\"").contains("<")
+    assert trim("  a b\n") == "a b"
+    assert find("abcabc", "c", 3) == .Some(5)
+    assert rfind("abcabc", "a") == .Some(3)
+    assert len16("a😀") == 3
+}

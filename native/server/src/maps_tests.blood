@@ -5,3 +5,8 @@ test "of_itself maps as Vite does when no step made a map" {
     assert of_itself("export default \"/src/assets/hero.png\"", "hero.png?import").contains("\"mappings\":\"AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,IAAI,CAAC,GAAG\"")
     assert of_itself("const context = (() => {\n\ta", "env.mjs").contains("\"mappings\":\"AAAA,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AACvB,CAAC\"")
 }
+
+test "a map of oxc is told as Vite tells it" {
+    let m = relative("{\"version\":3,\"names\":[],\"sources\":[\"/app/src/a.ts\",\"/app/node_modules/x/b.js\"],\"sourcesContent\":[\"a\",null],\"mappings\":\"AAAA\"}", "/app/src")?
+    assert m == "{\"mappings\":\"AAAA\",\"names\":[],\"sources\":[\"a.ts\",\"../node_modules/x/b.js\"],\"version\":3,\"sourcesContent\":[\"a\",null],\"ignoreList\":[1],\"x_google_ignoreList\":[1]}"
+}

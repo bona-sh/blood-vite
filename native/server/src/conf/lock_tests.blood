@@ -1,0 +1,34 @@
+namespace conf
+
+test "the lock of a server that runs is respected, any other one is swept" {
+    provide { std.sys.Host, tools.Native } {
+        let dir = std.r#test.TempDir.with_prefix("blood-vite")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.write("$root/package.json", std.bytes.of_str("{}"))?
+        std.sys.Fs.make_dir_all("$root/node_modules/vite/dist/client")?
+        std.sys.Fs.write("$root/node_modules/vite/dist/client/client.mjs", [])?
+        std.sys.Fs.write("$root/node_modules/vite/package.json", std.bytes.of_str("{\"version\":\"$VERSION\"}"))?
+        let c = load(read_cli([])?, root)?
+        let l = take_lock(c)?
+        l.publish(c, .Some((["http://localhost:5173/"], [])))
+        let v = read_json(l.path)
+        assert v.is_some()
+        // The own one is no obstacle.
+        assert (try take_lock(c)).is_ok()
+        // Of a process that runs: the first one of the machine.
+        let other: u64 = 1
+        let theirs = Lock { dir: l.dir.clone(), path: "", started: start_time(other), pid: other }
+        theirs.publish(c, .Some((["http://localhost:4000/"], [])))
+        let .Err(e) = try take_lock(c) else { assert false; return }
+        assert e.message == "Found another Vite dev process for this project at http://localhost:4000/ (PID $other).\nPass --bypass-lock to bypass this check."
+        // Its number is used again by another program.
+        let old = Lock { dir: l.dir.clone(), path: "", started: .Some("darwin:Thu Jan  1 00:00:00 1970"), pid: other }
+        theirs.release()
+        old.publish(c, .None)
+        assert (try take_lock(c)).is_ok()
+        assert !std.sys.Fs.exists(old.path)?
+        l.release()
+        assert std.sys.Fs.list(l.dir)?.is_empty()
+    }
+}

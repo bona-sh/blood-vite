@@ -117,17 +117,21 @@ pub fn listen(c: conf.Config, t: term.Term) -> Listening needs { std.sys.Net, st
         if is_loopback(asked) { l.local.push(whole) }
         else {
             l.network.push(whole)
-            let known: str = ""
-            for (label, ip) in interfaces() { if ip == asked && known.is_empty() { known = label.clone() } }
-            l.interfaces.push(known)
+            l.interfaces.push(interface_of(asked))
         }
     } else {
         for (label, ip) in interfaces() {
-            let whole = "http://${if ip == "127.0.0.1" { name.clone() } else { ip.clone() }}:$port${c.base}"
+            let whole = if ip == "127.0.0.1" { "http://$name:$port${c.base}" } else { "http://$ip:$port${c.base}" }
             if ip == "127.0.0.1" { l.local.push(whole) } else { l.network.push(whole); l.interfaces.push(label.clone()) }
         }
     }
     l
+}
+
+/// The name of the network that has an address, or `""`.
+priv fn interface_of(address: str) -> str needs { std.sys.Process } {
+    for (label, ip) in interfaces() { if ip == address { return label.clone() } }
+    ""
 }
 
 /// The IPv4 addresses of this machine with the interface that has them, as the tools of the system know them.

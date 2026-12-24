@@ -1,0 +1,167 @@
+namespace serve
+
+priv fn write(root: str, name: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$root/$name"
+    std.sys.Fs.make_dir_all(url.dir(path).to_owned())?
+    std.sys.Fs.write(path, std.bytes.of_str(content))?
+}
+
+priv fn site_of(c: conf.Config) -> state.Site needs { tools.Native } fails { tools.Failed } {
+    let publics: Set<str> = Set.new()
+    let _ = publics.insert("/icon.svg")
+    state.Site {
+        config: c.clone(), cwd: c.root.clone(), transformer: tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{\"development\":true}}")?
+        resolver: tools.Resolver.new(resolve.options(c))?, term: term.Term {}, port: 5173, host: "localhost", publics
+    }
+}
+
+priv struct Ask { target: str, dest: str = "", accept: str = "*/*", host: str = "", more: Vec<http.Header> = [], method: str = "GET" }
+
+/// Status and body, without the source map; or what it is refused for.
+priv fn one(site: state.Site, a: Ask) -> str needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let headers: Vec<http.Header> = [http.Header { name: "host", value: if a.host.is_empty() { "localhost:5173" } else { a.host.clone() } }]
+    for h in a.more { headers.push(h.clone()) }
+    headers.push(http.Header { name: "accept", value: a.accept.clone() })
+    if !a.dest.is_empty() { headers.push(http.Header { name: "sec-fetch-dest", value: a.dest.clone() }) }
+    let r = http.Request { method: a.method.clone(), target: a.target.clone(), headers: move headers, keep_alive: true, upgrade: false }
+    let got = answer(site, 1, r) catch { state.Unsupported { why } => return "refused: $why" }
+    let .Some(x) = got else { return "parked" }
+    let body = std.text.from_utf8_lossy(x.body.view_of())
+    "${x.status} ${body[0..text.find(body, "\n//# sourceMappingURL=") ?? body.len()]}"
+}
+
+/// What a project with these files answers.
+priv fn answers(files: Vec<(str, str)>, asks: Vec<Ask>) -> Vec<str> needs { tools.Native, std.sys.Host } fails { std.sys.IoError, conf.Decline, tools.Failed } {
+    let dir = std.r#test.TempDir.with_prefix("blood-vite")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let root = std.sys.Fs.resolve(dir.path())?
+    write(root, "package.json", "{}")?
+    write(root, "node_modules/vite/package.json", "{\"version\":\"${conf.VERSION}\"}")?
+    write(root, "node_modules/vite/dist/client/client.mjs", "import \"@vite/env\";\nconst token = __WS_TOKEN__;\n")?
+    write(root, "node_modules/vite/dist/client/env.mjs", "const defines = __DEFINES__;\n")?
+    for (name, content) in files { write(root, name, content)? }
+    let site = site_of(conf.load(conf.read_cli([])?, root)?)?
+    let poller = std.sys.Poll.open()?
+    let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+    let out: Vec<str> = []
+    provide { state.Live(move waker) } { for a in asks { out.push(one(site, a).replace(root, "/root")) } }
+    out
+}
+
+test "a page, its modules and its styles" {
+    provide { std.sys.Host, tools.Native } {
+        let got = answers([
+            ("index.html", "<html><head></head><body><script type=\"module\" src=\"/src/main.ts\"></script></body></html>")
+            ("src/main.ts", "import './a.css'\nimport { b } from './b'\nconst n: number = b\nconsole.log(n)\n")
+            ("src/b.ts", "export const b = 1\n")
+            ("src/a.css", "a { color: red }\n")
+            ("public/icon.svg", "<svg/>")
+        ], [
+            Ask { target: "/", dest: "document", accept: "text/html" }
+            Ask { target: "/src/main.ts" }
+            Ask { target: "/src/a.css", accept: "text/css" }
+            Ask { target: "/icon.svg" }
+            Ask { target: "/some/route", accept: "text/html" }
+            Ask { target: "/src/none.ts", accept: "text/javascript" }
+        ])?
+        assert got[0].starts_with("200 ")
+        assert got[0].contains("<script type=\"module\" src=\"/@vite/client\"></script>")
+        assert got[1].contains("import \"/src/a.css\"")
+        assert got[1].contains("import { b } from \"/src/b.ts\"")
+        assert !got[1].contains(": number")
+        assert got[2] == "200 a { color: red }\n"
+        assert got[3] == "200 <svg/>"
+        assert got[4].starts_with("200 <html>")
+        assert got[5] == "404 "
+    }
+}
+
+test "what is outside or secret is not given" {
+    provide { std.sys.Host, tools.Native } {
+        let got = answers([("index.html", "<p>x</p>"), (".env", "SECRET=1"), ("key.pem", "secret"), ("src/a.ts", "export default 1\n")], [
+            Ask { target: "/.env" }
+            Ask { target: "/key.pem" }
+            Ask { target: "/.env?raw" }
+            Ask { target: "/key.pem?import&raw" }
+            Ask { target: "/@fs/etc/hosts" }
+            Ask { target: "/@fs/etc/hosts?raw" }
+            Ask { target: "/@fs/etc/hosts?import&raw" }
+            Ask { target: "/../../../../etc/hosts" }
+            Ask { target: "/%2e%2e/%2e%2e/%2e%2e/etc/hosts" }
+            Ask { target: "/@fs/etc/hosts?url&import" }
+        ])?
+        for i in 0..got.len() {
+            assert !got[i].contains("SECRET=1")
+            assert !got[i].contains("secret")
+            assert !got[i].contains("127.0.0.1")
+        }
+        assert got[0].starts_with("403 ")
+        assert got[4].starts_with("403 ")
+        assert got[6].starts_with("403 ")
+    }
+}
+
+test "other hosts are turned away, other origins get no permission" {
+    provide { std.sys.Host, tools.Native } {
+        let got = answers([("index.html", "<p>x</p>"), ("src/a.ts", "export default 1\n")], [
+            Ask { target: "/src/a.ts", host: "evil.example" }
+            Ask { target: "/src/a.ts", host: "app.localhost:5173" }
+            Ask { target: "/src/a.ts", host: "127.0.0.1:5173" }
+            Ask { target: "/src/a.ts", method: "OPTIONS", host: "evil.example" }
+        ])?
+        assert got[0].starts_with("403 Blocked request. This host (\"evil.example\") is not allowed.")
+        assert got[1].starts_with("200 ")
+        assert got[2].starts_with("200 ")
+        assert got[3] == "204 "
+    }
+    assert is_local_origin("http://localhost:5173")
+    assert is_local_origin("https://a.localhost")
+    assert is_local_origin("http://[::1]:80")
+    assert !is_local_origin("http://localhost.evil.example")
+    assert !is_local_origin("http://localhost:")
+    assert !is_local_origin("http://127.0.0.1:80/x")
+    assert !is_local_origin("null")
+    assert without_port("a:80") == "a"
+    assert without_port("a:") == "a:"
+}
+
+test "what is not built here is refused, never served" {
+    provide { std.sys.Host, tools.Native } {
+        let got = answers([
+            ("index.html", "<p>x</p>"), ("a.scss", "$$x: 1;"), ("b.module.css", ".a{}"), ("c.css", "@import './d.css';"), ("d.css", "")
+            ("e.ts", "const m = import.meta.glob('./*.css')\n"), ("f.ts", "new Worker(new URL('./w.ts', import.meta.url))\n"), ("w.ts", ""), ("g.vue", "<template/>")
+            ("h.ts", "import './g.vue'\n"), ("i.ts", "import d from './j.json'\nconsole.log(d)\n"), ("j.json", "{}")
+        ], [
+            Ask { target: "/a.scss?import" }
+            Ask { target: "/b.module.css?import" }
+            Ask { target: "/c.css?import" }
+            Ask { target: "/e.ts" }
+            Ask { target: "/f.ts" }
+            Ask { target: "/j.json?import" }
+        ])?
+        for g in got { assert g.starts_with("refused: ") }
+    }
+}
+
+test "a page has to show who it is before it may talk to the server" {
+    assert is_key("dGhlIHNhbXBsZSBub25jZQ==")
+    assert !is_key("dGhlIHNhbXBsZSBub25jZQ")
+    assert !is_key("dGhlIHNhbXBsZSBub25j_Q==")
+    provide { std.sys.Host, tools.Native } {
+        let dir = std.r#test.TempDir.with_prefix("blood-vite")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        write(root, "package.json", "{}")?
+        write(root, "node_modules/vite/package.json", "{\"version\":\"${conf.VERSION}\"}")?
+        write(root, "node_modules/vite/dist/client/client.mjs", "")?
+        let site = site_of(conf.load(conf.read_cli([])?, root)?)?
+        let token = site.config.token
+        assert token.len() > 8
+        assert has_token(site, "/?token=$token")
+        assert has_token(site, "/?a=1&token=$token")
+        assert !has_token(site, "/")
+        assert !has_token(site, "/?token=")
+        assert !has_token(site, "/?token=${token[1..]}")
+        assert !has_token(site, "/?token=${token[1..]}!")
+    }
+}
