@@ -10,6 +10,7 @@
    "resolve.alias[5].find"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without resolve.alias[9].customResolver",
   "failed": [
    "custom resolver"
@@ -18,7 +19,8 @@
  "assets-sanitize/__tests__/assets-sanitize.spec.ts": {
   "counted": 2,
   "passed": 2,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "assets/__tests__/assets.spec.ts": {
   "counted": 82,
@@ -27,6 +29,7 @@
    "emitted-worker-url"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "2 fail without plugin emitted-worker-url",
   "failed": [
    "?raw import",
@@ -40,6 +43,7 @@
    "emitted-worker-url"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin emitted-worker-url",
   "failed": [
    "relative path in html asset"
@@ -52,6 +56,7 @@
    "emitted-worker-url"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin emitted-worker-url",
   "failed": [
    "relative path in html asset"
@@ -68,6 +73,7 @@
    "experimental.renderBuiltUrl"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin emitted-worker-url, plugin dynamic-base-assets-globals, experimental.renderBuiltUrl",
   "failed": [
    "relative path in html asset"
@@ -80,6 +86,7 @@
    "emitted-worker-url"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin emitted-worker-url",
   "failed": [
    "relative path in html asset"
@@ -94,6 +101,7 @@
    "@tailwindcss/vite:generate:serve"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "7 fail without plugin backend-integration, plugin @tailwindcss/vite:scan, plugin @tailwindcss/vite:generate:serve"
  },
  "base-conflict/__tests__/base-conflict.spec.ts": {
@@ -103,44 +111,53 @@
    "absolute-path-import"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin absolute-path-import"
  },
  "base/__tests__/base.spec.ts": {
   "counted": 4,
   "passed": 4,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "build-old/__tests__/build-old.spec.ts": {
   "counted": 3,
   "passed": 3,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "chunk-importmap/__tests__/chunk-importmap.spec.ts": {
   "counted": 10,
   "passed": 10,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "chunk-importmap/__tests__/partial/chunk-importmap-partial.spec.ts": {
   "counted": 3,
   "passed": 3,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "cli-module/__tests__/cli-module.spec.ts": {
   "counted": 8,
   "passed": 8,
   "startedBy": "the command line",
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "fallback",
+  "why": "the config runs code: globalThis.__test_url = URL"
  },
  "cli/__tests__/cli.spec.ts": {
   "counted": 3,
   "passed": 3,
   "startedBy": "the command line",
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "client-reload/__tests__/client-reload.spec.ts": {
   "counted": 3,
   "passed": 3,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "csp/__tests__/csp.spec.ts": {
   "counted": 10,
@@ -149,6 +166,7 @@
    "nonce-inject"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin nonce-inject",
   "failed": [
    "meta[property=csp-nonce] is injected"
@@ -157,12 +175,14 @@
  "css-codesplit/__tests__/css-codesplit.spec.ts": {
   "counted": 4,
   "passed": 4,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "css-dynamic-import/__tests__/css-dynamic-import.spec.ts": {
   "counted": 2,
   "passed": 2,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "css-lightningcss-proxy/__tests__/css-lightningcss-proxy.spec.ts": {
   "counted": 1,
@@ -174,22 +194,27 @@
   "middlewareMode": true,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, transformIndexHtml"
  },
  "css-lightningcss-root/__tests__/css-lightningcss-root.spec.ts": {
   "counted": 1,
   "passed": 1,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "css-lightningcss/__tests__/css-lightningcss.spec.ts": {
   "counted": 9,
   "passed": 9,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "fallback",
+  "why": "the config calls a function of its own that makes a plugin for the build"
  },
  "css-no-codesplit/__tests__/css-no-codesplit.spec.ts": {
   "counted": 1,
   "passed": 1,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "css-sourcemap/__tests__/css-sourcemap.spec.ts": {
   "counted": 10,
@@ -206,6 +231,7 @@
    "styl"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "needs sass, less, styl; 1 fail without plugin virtual-html, css.preprocessorOptions.styl.additionalData",
   "failed": [
    "serve imported stylus"
@@ -226,6 +252,7 @@
    "styl"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "needs sass, less, styl; 1 fail without plugin virtual-html, css.preprocessorOptions.styl.additionalData",
   "failed": [
    "serve imported stylus"
@@ -255,6 +282,7 @@
    "a PostCSS config"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "needs scss, less, styl, a PostCSS config; 53 fail without plugin treeshake-scoped-css, css.preprocessorOptions.scss.importers[0].canonicalize, css.preprocessorOptions.scss.importers[0].load, css.preprocessorOptions.scss.importers[1].canonicalize, css.preprocessorOptions.scss.importers[1].load, css.preprocessorOptions.styl.define.$definedColor (RGBA), css.preprocessorOptions.styl.define.definedFunction",
   "failed": [
    "imported css",
@@ -337,6 +365,7 @@
    "a PostCSS config"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "needs scss, less, styl, a PostCSS config; 51 fail without plugin treeshake-scoped-css, css.preprocessorOptions.scss.importers[0].canonicalize, css.preprocessorOptions.scss.importers[0].load, css.preprocessorOptions.scss.importers[1].canonicalize, css.preprocessorOptions.scss.importers[1].load, css.preprocessorOptions.styl.define.$definedColor (RGBA), css.preprocessorOptions.styl.define.definedFunction, css.lightningcss.visitor",
   "failed": [
    "imported css",
@@ -402,6 +431,7 @@
    "@tailwindcss/vite:generate:serve"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin delay view, plugin delay-index-css, plugin @tailwindcss/vite:scan, plugin @tailwindcss/vite:generate:serve"
  },
  "css/postcss-caching/css.spec.ts": {
@@ -411,6 +441,7 @@
    "a PostCSS config"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "needs a PostCSS config"
  },
  "data-uri/__tests__/data-uri.spec.ts": {
@@ -420,6 +451,7 @@
    "post-plugin"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "2 fail without plugin post-plugin",
   "failed": [
    "plain",
@@ -433,6 +465,7 @@
    "test-env-query-params"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin test-env-query-params",
   "failed": [
    "env import with query parameters works correctly"
@@ -445,17 +478,20 @@
    "copy"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "passes, but the config has plugin copy"
  },
  "env-nested/__tests__/env-nested.spec.ts": {
   "counted": 3,
   "passed": 3,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "env/__tests__/env.spec.ts": {
   "counted": 17,
   "passed": 17,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "environment-react-ssr/__tests__/environment-react-ssr.spec.ts": {
   "counted": 5,
@@ -469,6 +505,7 @@
    "builder.buildApp"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "3 fail without plugin vitePluginSsrMiddleware, plugin global-server, plugin build-client, builder.buildApp",
   "failed": [
    "basic",
@@ -479,7 +516,8 @@
  "extensions/__tests__/extensions.spec.ts": {
   "counted": 2,
   "passed": 2,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "external/__tests__/external.spec.ts": {
   "counted": 1,
@@ -488,12 +526,14 @@
    "serve-npm-code-directly"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "passes, but the config has plugin serve-npm-code-directly"
  },
  "forward-console/__test__/forward-console.spec.ts": {
   "counted": 5,
   "passed": 5,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "fs-serve/__tests__/base/fs-serve-base.spec.ts": {
   "counted": 80,
@@ -504,6 +544,7 @@
    "matrix-test-result"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "70 fail without plugin svg-virtual-module, plugin safe-module-path, plugin matrix-test-result",
   "failed": [
    "normal default import",
@@ -586,6 +627,7 @@
    "safe-module-path"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "passes, but the config has plugin svg-virtual-module, safe-module-path"
  },
  "fs-serve/__tests__/extended/fs-serve-extended.spec.ts": {
@@ -598,6 +640,7 @@
    "path-based-virtual-modules"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "72 fail without plugin svg-virtual-module, plugin safe-module-path, plugin matrix-test-result, plugin path-based-virtual-modules",
   "failed": [
    "normal default import",
@@ -683,6 +726,7 @@
    "matrix-test-result"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "71 fail without plugin svg-virtual-module, plugin safe-module-path, plugin matrix-test-result",
   "failed": [
    "normal default import",
@@ -765,6 +809,7 @@
    "test:transform-visibility"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin test:transform-visibility",
   "failed": [
    "import.meta.glob and dynamic import vars transformations should be visible to post transform plugins"
@@ -779,6 +824,7 @@
    "count-build-hooks"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin wait-bundle-complete-until-access, plugin delay-transform-comment, plugin count-build-hooks"
  },
  "hmr-full-bundle-mode/__tests__/fallback-page.spec.ts": {
@@ -793,6 +839,7 @@
    "ws"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "the spec uses ws; 4 fail without plugin wait-bundle-complete-until-access, plugin delay-transform-comment, plugin hold-build"
  },
  "hmr-full-bundle-mode/__tests__/hmr-full-bundle-mode.spec.ts": {
@@ -803,12 +850,14 @@
    "delay-transform-comment"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "passes, but the config has plugin wait-bundle-complete-until-access, delay-transform-comment"
  },
  "hmr-root/__tests__/hmr-root.spec.ts": {
   "counted": 1,
   "passed": 1,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "hmr-ssr/__tests__/hmr-ssr.spec.ts": {
   "counted": 43,
@@ -831,6 +880,7 @@
   "middlewareMode": true,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "middleware mode: the server runs inside a Node program; the spec uses environments.ssr, watcher, moduleGraph; 41 fail without plugin mock-custom, plugin virtual-file, plugin transform-count, plugin query-resolver, plugin hot-events, environments.ssr.dev.createEnvironment",
   "failed": [
    "hmr works correctly should connect",
@@ -891,6 +941,7 @@
    "hot-events"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "35 fail without plugin mock-custom, plugin virtual-file, plugin virtual-invalidation-file, plugin transform-count, plugin watch-css-deps, plugin watch-css-deps-load, plugin test-css-link, plugin test-css-style, plugin hot-events",
   "failed": [
    "should render",
@@ -945,6 +996,7 @@
    "hot-events"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "passes, but the config has plugin mock-custom, virtual-file, virtual-invalidation-file, transform-count, watch-css-deps, watch-css-deps-load, test-css-link, test-css-style, hot-events"
  },
  "html/__tests__/html.spec.ts": {
@@ -965,6 +1017,7 @@
    "serve-external-path"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "25 fail without plugin pre-transform, plugin string-transform, plugin tags-transform, plugin combined-transform, plugin serve-only-transform, plugin build-only-transform, plugin path-conditional-transform, plugin body-prepend-transform, plugin head-prepend-importmap, plugin escape-html-attribute, plugin transform-inline-js, plugin serve-external-path",
   "failed": [
    "main pre transform",
@@ -997,7 +1050,8 @@
  "import-attribute/__tests__/import-attribute.spec.ts": {
   "counted": 2,
   "passed": 2,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "js-sourcemap/__tests__/js-sourcemap.spec.ts": {
   "counted": 8,
@@ -1008,6 +1062,7 @@
    "test-oxc-transformed-optimized-dep"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "2 fail without plugin transform-foo-with-inline-sourcemap, plugin test-babel-transformed-optimized-dep, plugin test-oxc-transformed-optimized-dep",
   "failed": [
    "js with inline sourcemap injected by a plugin",
@@ -1017,7 +1072,8 @@
  "json/__tests__/csr/json-csr.spec.ts": {
   "counted": 11,
   "passed": 11,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "legacy/__tests__/chunk-importmap/legacy-chunk-importmap.spec.ts": {
   "counted": 1,
@@ -1029,6 +1085,7 @@
    "__test__"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "passes, but the config has plugin vite:legacy-config"
  },
  "legacy/__tests__/legacy.spec.ts": {
@@ -1041,6 +1098,7 @@
    "__test__"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin vite:legacy-config, __test__",
   "failed": [
    "import.meta.env.LEGACY"
@@ -1053,6 +1111,7 @@
    "vite:legacy-config"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "passes, but the config has plugin vite:legacy-config"
  },
  "legacy/__tests__/no-polyfills/legacy-no-polyfills.spec.ts": {
@@ -1063,6 +1122,7 @@
    "remove crossorigin attribute"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "passes, but the config has plugin vite:legacy-config, remove crossorigin attribute"
  },
  "lib/__tests__/lib.spec.ts": {
@@ -1072,6 +1132,7 @@
    "emit-index"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "passes, but the config has plugin emit-index"
  },
  "module-graph/__tests__/module-graph.spec.ts": {
@@ -1081,6 +1142,7 @@
    "slow-module"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin slow-module"
  },
  "multiple-entrypoints/__tests__/multiple-entrypoints.spec.ts": {
@@ -1090,12 +1152,14 @@
    "scss"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "needs scss"
  },
  "nested-deps/__tests__/nested-deps.spec.ts": {
   "counted": 1,
   "passed": 1,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "object-hooks/__tests__/object-hooks.spec.ts": {
   "counted": 1,
@@ -1107,12 +1171,14 @@
    "plugin4"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin plugin1, plugin plugin2, plugin plugin3, plugin plugin4"
  },
  "optimize-deps-no-discovery/__tests__/optimize-deps-no-discovery.spec.ts": {
   "counted": 3,
   "passed": 3,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "optimize-deps/__tests__/optimize-deps.spec.ts": {
   "counted": 49,
@@ -1133,6 +1199,7 @@
    "svelte"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "needs vue, svelte; 27 fail without plugin testvue, plugin notjs, plugin svelte-deep-import, plugin test-virtual-module, plugin inject-import-into-optimized-dep, plugin test-astro, optimizeDeps.rolldownOptions.plugins[0].load",
   "failed": [
    "optimize-deps default + named imports from cjs dep (react)",
@@ -1177,17 +1244,20 @@
   "middlewareMode": true,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "middleware mode: the server runs inside a Node program; the spec uses environments.client.addSafeModule, environments.ssr, middlewares, ssrLoadModule, transformIndexHtml"
  },
  "preload/__tests__/preload-disabled/preload-disabled.spec.ts": {
   "counted": 1,
   "passed": 1,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "preload/__tests__/preload.spec.ts": {
   "counted": 1,
   "passed": 1,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "preload/__tests__/resolve-deps/preload-resolve-deps.spec.ts": {
   "counted": 1,
@@ -1196,12 +1266,14 @@
    "experimental.renderBuiltUrl"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "passes, but the config has functions: experimental.renderBuiltUrl"
  },
  "preserve-symlinks/__tests__/preserve-symlinks.spec.ts": {
   "counted": 2,
   "passed": 2,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "proxy-bypass/__tests__/proxy-bypass.spec.ts": {
   "counted": 3,
@@ -1215,6 +1287,7 @@
    "server.proxy./asyncThrowingError.bypass"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "2 fail without plugin handle-error-in-preview, server.proxy./nonExistentApp.bypass, server.proxy./asyncResponse.bypass, server.proxy./asyncThrowingError.bypass",
   "failed": [
    "async-proxy-bypass",
@@ -1224,7 +1297,8 @@
  "proxy-hmr/__tests__/proxy-hmr.spec.ts": {
   "counted": 1,
   "passed": 1,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "resolve-tsconfig-paths/__tests__/resolve.spec.ts": {
   "counted": 9,
@@ -1234,6 +1308,7 @@
    "less"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "needs scss, less"
  },
  "resolve/__tests__/mainfields-custom-first/resolve-mainfields-custom-first.spec.ts": {
@@ -1249,6 +1324,7 @@
    "resolve to non normalized absolute"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin virtual-module, plugin virtual-module-9036, plugin virtual-module-has-import, plugin custom-resolve, plugin virtual-url-scheme-test, plugin generated-content, plugin resolve to non normalized absolute"
  },
  "resolve/__tests__/resolve.spec.ts": {
@@ -1264,6 +1340,7 @@
    "resolve to non normalized absolute"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "60 fail without plugin virtual-module, plugin virtual-module-9036, plugin virtual-module-has-import, plugin custom-resolve, plugin virtual-url-scheme-test, plugin generated-content, plugin resolve to non normalized absolute",
   "failed": [
    "bom import",
@@ -1333,6 +1410,7 @@
   "passed": 1,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "modules run in Node"
  },
  "ssr-bundled-dev/__tests__/ssr.spec.ts": {
@@ -1346,6 +1424,7 @@
   "middlewareMode": true,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "middleware mode: the server runs inside a Node program; the spec uses environments.ssr, middlewares, transformIndexHtml; 1 fail without the code of the project ()",
   "failed": [
    "should restart ssr"
@@ -1362,6 +1441,7 @@
   "middlewareMode": true,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, ssrLoadModule, transformIndexHtml"
  },
  "ssr-css/__tests__/ssr-css.spec.ts": {
@@ -1371,6 +1451,7 @@
    "ssr-middleware"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "3 fail without plugin ssr-middleware"
  },
  "ssr-deps/__tests__/ssr-deps.spec.ts": {
@@ -1389,6 +1470,7 @@
   "middlewareMode": true,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, ssrFixStacktrace, ssrLoadModule, transformIndexHtml; 18 fail without plugin dep-virtual, plugin virtual-isomorphic-module"
  },
  "ssr-html/__tests__/ssr-html.spec.ts": {
@@ -1404,6 +1486,7 @@
   "middlewareMode": true,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, transformIndexHtml; 1 fail without plugin virtual-file",
   "failed": [
    "hmr handle virtual module updates"
@@ -1420,6 +1503,7 @@
   "middlewareMode": true,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, ssrLoadModule, transformIndexHtml"
  },
  "ssr-pug/__tests__/ssr-pug.spec.ts": {
@@ -1435,6 +1519,7 @@
   "middlewareMode": true,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, transformIndexHtml; needs pug"
  },
  "ssr-wasm/__tests__/ssr-wasm.spec.ts": {
@@ -1447,6 +1532,7 @@
   "middlewareMode": true,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, ssrLoadModule"
  },
  "ssr/__tests__/ssr.spec.ts": {
@@ -1460,6 +1546,7 @@
   "middlewareMode": true,
   "ssr": true,
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "middleware mode: the server runs inside a Node program; the spec uses middlewares, ssrLoadModule, transformIndexHtml; 1 fail without the code of the project ()",
   "failed": [
    "should restart ssr"
@@ -1476,6 +1563,7 @@
    "a PostCSS config"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "needs a PostCSS config"
  },
  "tailwind/__test__/tailwind.spec.ts": {
@@ -1488,6 +1576,7 @@
    "@tailwindcss/vite:generate:serve"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "5 fail without plugin delay view, plugin delay-index-css, plugin @tailwindcss/vite:scan, plugin @tailwindcss/vite:generate:serve",
   "failed": [
    "transforms Tailwind in CSS ?url imports",
@@ -1508,6 +1597,7 @@
    "lazy-hook-filter"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin transform, plugin module-type-pre, plugin module-type-post, plugin module-type-load, plugin lazy-hook-filter"
  },
  "transform-plugin/__tests__/transform-plugin.spec.ts": {
@@ -1521,22 +1611,26 @@
    "lazy-hook-filter"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "3 fail without plugin transform, plugin module-type-pre, plugin module-type-post, plugin module-type-load, plugin lazy-hook-filter"
  },
  "tsconfig-json-load-error/__tests__/tsconfig-json-load-error.spec.ts": {
   "counted": 3,
   "passed": 3,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "tsconfig-json/__tests__/tsconfig-json.spec.ts": {
   "counted": 1,
   "passed": 1,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "wasm/__tests__/wasm.spec.ts": {
   "counted": 15,
   "passed": 15,
-  "withoutJavaScript": true
+  "withoutJavaScript": true,
+  "engine": "native"
  },
  "worker/__tests__/es/worker-es.spec.ts": {
   "counted": 20,
@@ -1549,6 +1643,7 @@
    "worker.plugins"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "3 fail without plugin plugin-for-worker, plugin resolve-format-es, worker.plugins",
   "failed": [
    "normal",
@@ -1567,6 +1662,7 @@
    "worker.plugins"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin plugin-for-worker, plugin config-test, worker.plugins",
   "failed": [
    "normal"
@@ -1582,6 +1678,7 @@
    "worker.plugins"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "1 fail without plugin plugin-for-worker, worker.plugins"
  },
  "worker/__tests__/relative-base/worker-relative-base.spec.ts": {
@@ -1595,6 +1692,7 @@
    "worker.plugins"
   ],
   "withoutJavaScript": false,
+  "engine": "fallback",
   "why": "2 fail without plugin plugin-for-worker, plugin resolve-format-es, worker.plugins",
   "failed": [
    "normal",
