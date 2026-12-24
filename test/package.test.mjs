@@ -7,7 +7,7 @@
 // It is installed from a small registry that this test runs, which holds the packed blood-vite
 // and hands every other package on to the npm registry.
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -16,23 +16,26 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify, stripVTControlCharacters } from "node:util";
 import { setup, VITE_TAG } from "./conformance/setup.mjs";
-import { assertOurs, bloodEvidence, pack, PACKAGE, packageDir, realVites, repoRoot, VERSION } from "./package.mjs";
+import { assertOurs, bloodEvidence, hasNative, isNativeCommand, NATIVE_PACKAGE, pack, PACKAGE, packageDir, packNative, realVites, repoRoot, VERSION } from "./package.mjs";
 
 const exec = promisify(execFile);
 const VITE_VERSION = VITE_TAG.slice(1);
 const checkout = setup();
 const viteDir = path.join(checkout, "packages/vite");
-const tarball = pack();
+const PLATFORMS = ["blood-vite-darwin-arm64", "blood-vite-linux-arm64", "blood-vite-linux-x64"];
+const tarballs = { [PACKAGE]: pack(), ...(hasNative && { [NATIVE_PACKAGE]: packNative() }) };
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "bv-package-")));
 
 const registry = http.createServer(async (req, res) => {
   const { origin } = new URL(`http://${req.headers.host}`);
-  if (req.url === `/${PACKAGE}`) {
-    const manifest = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8"));
-    manifest.dist = { tarball: `${origin}/${PACKAGE}/-/${VERSION}.tgz`, integrity: `sha512-${createHash("sha512").update(fs.readFileSync(tarball)).digest("base64")}` };
-    return res.setHeader("content-type", "application/json").end(JSON.stringify({ name: PACKAGE, "dist-tags": { latest: VERSION }, versions: { [VERSION]: manifest } }));
+  const [, name, file] = /^\/([\w-]+)(\/-\/.*)?$/.exec(req.url) ?? [];
+  if (name === PACKAGE || PLATFORMS.includes(name)) {
+    if (file) return tarballs[name] ? res.end(fs.readFileSync(tarballs[name])) : res.writeHead(404).end();
+    const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages", name, "package.json"), "utf8"));
+    // As the registry has it. The packages of other systems are only named, nobody has to get them here.
+    manifest.dist = { tarball: `${origin}/${name}/-/${VERSION}.tgz`, integrity: `sha512-${createHash("sha512").update(tarballs[name] ? fs.readFileSync(tarballs[name]) : "").digest("base64")}` };
+    return res.setHeader("content-type", "application/json").end(JSON.stringify({ name, "dist-tags": { latest: VERSION }, versions: { [VERSION]: manifest } }));
   }
-  if (req.url === `/${PACKAGE}/-/${VERSION}.tgz`) return res.end(fs.readFileSync(tarball));
   res.writeHead(302, { location: `https://registry.npmjs.org${req.url}` }).end();
 });
 await new Promise((ok) => registry.listen(0, "127.0.0.1", ok));
@@ -93,6 +96,63 @@ const project = (name, dependencies) => {
 };
 const DEPENDENCIES = { vite: `npm:${PACKAGE}@${VERSION}`, "@vitejs/plugin-react": "^6.0.0", react: "^19.0.0", "react-dom": "^19.0.0" };
 
+const NATIVE_CONFIG = 'import react from "@vitejs/plugin-react";\nimport { defineConfig } from "vite";\nexport default defineConfig({ plugins: [react()] });\n';
+const comm = (pid) => { try { return path.basename(execFileSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8" }).trim()); } catch { return ""; } };
+/** Starts `vite` in a project: which engine serves it, which process that is, and what it prints. */
+async function serve(dir, { config, command = path.join(dir, "node_modules/.bin/vite"), args = [], more = {} } = {}) {
+  const file = path.join(dir, "vite.config.ts");
+  const before = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  if (config) fs.writeFileSync(file, config);
+  const log = path.join(tmp, `engine-${Math.random().toString(36).slice(2)}`);
+  try {
+    const { child, output, url } = await run(command, [...args, "--port", "0"], { cwd: dir, until: /Local:.*\n/, more: { BLOOD_VITE_ENGINE_LOG: log, ...more } });
+    try {
+      assert.ok(url, output);
+      const page = await (await fetch(url)).text();
+      const main = await (await fetch(`${url}main.tsx`)).text();
+      const events = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(JSON.parse) : [];
+      const last = events.at(-1);
+      // The process that has the port, whoever started it
+      const pid = Number(execFileSync("lsof", ["-t", "-nP", `-iTCP:${new URL(url).port}`, "-sTCP:LISTEN"], { encoding: "utf8" }).split("\n")[0]);
+      const others = execFileSync("ps", ["-axo", "pgid=,comm="], { encoding: "utf8" }).split("\n").map((l) => l.trim().split(/\s+/)).filter(([g]) => Number(g) === child.pid).map(([, c]) => path.basename(c));
+      return { engine: last?.event === "listen" ? last.engine : "node", reason: last?.reason, process: comm(pid), others, page, main, output };
+    } finally {
+      child.stop();
+    }
+  } finally {
+    if (before) fs.writeFileSync(file, before);
+  }
+}
+/**
+ * Both sides of an installed package. `direct`: after the first start the command is the program, and
+ * no Node starts before it.
+ */
+async function bothSides(dir, { direct = true, react = true, ...how } = {}) {
+  const command = () => isNativeCommand(path.join(dir, "node_modules/vite"));
+  assert.equal(command(), false, "the command is a script at first");
+  const config = react ? NATIVE_CONFIG : "export default {};\n";
+  const first = await serve(dir, { config, ...how });
+  assert.equal(command(), hasNative && direct, "the command in the package after the first start");
+  const native = await serve(dir, { config, ...how });
+  for (const key of ["engine", "page", "main"]) assert.equal(first[key].replace(/v=\w+|token=\S+/g, ""), native[key].replace(/v=\w+|token=\S+/g, ""));
+  assert.match(native.page, /@vite\/client[^]*id="root"/);
+  if (react) assert.match(native.page, /@react-refresh/);
+  assert.match(native.main, /jsxDEV/);
+  assert.ok(native.output.includes(`BLOOD-VITE v${VERSION} (Vite ${VITE_VERSION})  ready in`), native.output);
+  if (hasNative) {
+    for (const { engine, process: name, others, output } of [first, native]) {
+      assert.equal(engine, "native", output);
+      assert.match(name, /^(blood-)?vite$/);
+      assert.ok(!others.includes("node"), `Node is running too: ${others}`);
+    }
+    assert.doesNotMatch(native.output, /\[blood-vite\]/);
+  } else assert.deepEqual([native.engine, native.process], ["node", "node"]);
+  const other = await serve(dir, { config: react ? FILES["vite.config.ts"] : '\nconst own = { name: "own", transform() {} };\nexport default { plugins: [own] };\n', ...how });
+  assert.deepEqual([other.engine, other.process], ["node", "node"], other.output);
+  if (hasNative) assert.match(other.output, /\[blood-vite\] Node takes over: the native engine does not have .* in vite\.config\.ts[:.]/);
+  assert.match(other.main, /jsxDEV/);
+}
+
 const app = project("npm", DEPENDENCIES);
 await check('npm takes "vite": "npm:blood-vite@..." as Vite, peer dependencies included', async () => {
   await exec("npm", ["install", "--no-audit", "--no-fund", "--strict-peer-deps"], { cwd: app, env });
@@ -101,6 +161,74 @@ await check('npm takes "vite": "npm:blood-vite@..." as Vite, peer dependencies i
   for (const name of ["vite", "blood-vite"]) assert.ok(fs.existsSync(path.join(app, "node_modules/.bin", name)), `no command ${name}`);
 });
 if (failures) process.exit(1); // nothing below can work
+await check("npm: `vite` is the native program, and gives what it does not have to Node", () => bothSides(app));
+/** The installed project as it was before its first start, in another folder */
+const fresh = async (name) => {
+  const dir = path.join(tmp, name);
+  fs.cpSync(app, dir, { recursive: true, verbatimSymlinks: true });
+  const installed = path.join(dir, "node_modules/vite");
+  fs.rmSync(path.join(installed, "bin/blood-vite"));
+  fs.copyFileSync(path.join(packageDir, "bin/blood-vite"), path.join(installed, "bin/blood-vite"));
+  fs.rmSync(path.join(installed, "blood/runs-here"), { force: true });
+  return dir;
+};
+await check("without the package of the native program Node serves everything", async () => {
+  const dir = await fresh("npm-no-native");
+  fs.rmSync(path.join(dir, "node_modules", NATIVE_PACKAGE), { recursive: true, force: true });
+  const { engine, process: name, main, output } = await serve(dir, { config: NATIVE_CONFIG });
+  assert.deepEqual([engine, name], ["node", "node"]);
+  assert.match(main, /jsxDEV/);
+  assert.doesNotMatch(output, /\[blood-vite\]/);
+});
+if (hasNative) {
+  await check("with a native program that does not run here too, and it says so once", async () => {
+    const dir = await fresh("npm-broken-native");
+    fs.writeFileSync(path.join(dir, "node_modules", NATIVE_PACKAGE, "bin/blood-vite"), "#!/bin/sh\necho 'GLIBC_2.99 not found' >&2\nexit 127\n");
+    const first = await serve(dir, { config: NATIVE_CONFIG });
+    assert.equal(first.process, "node");
+    assert.match(first.output, /does not run here.*GLIBC_2\.99/);
+    const second = await serve(dir, { config: NATIVE_CONFIG });
+    assert.equal(second.process, "node");
+    assert.doesNotMatch(second.output, /\[blood-vite\]/);
+  });
+  await check("a package that cannot be written to: the script starts the native program each time", async () => {
+    const dir = await fresh("npm-read-only");
+    const folders = ["bin", "blood"].map((name) => path.join(dir, "node_modules/vite", name));
+    for (const folder of folders) fs.chmodSync(folder, 0o555);
+    try {
+      for (let i = 0; i < 2; i++) assert.equal((await serve(dir, { config: NATIVE_CONFIG })).engine, "native");
+      assert.equal(isNativeCommand(path.join(dir, "node_modules/vite")), false);
+    } finally {
+      for (const folder of folders) fs.chmodSync(folder, 0o755);
+    }
+  });
+}
+await check("BLOOD_VITE_ENGINE=node, and Vite's own bin/vite.js, are the Node engine", async () => {
+  for (const how of [{ more: { BLOOD_VITE_ENGINE: "node" } }, { command: process.execPath, args: [path.join(app, "node_modules/vite/bin/vite.js")] }]) {
+    const { process: name, output } = await serve(app, { config: NATIVE_CONFIG, ...how });
+    assert.equal(name, "node", output);
+    assert.doesNotMatch(output, /\[blood-vite\] Node takes over/);
+  }
+});
+await check("a change that somebody made to the files of Vite is not left out", async () => {
+  const file = path.join(app, "node_modules/vite/dist/node/chunks/node.js");
+  const good = fs.readFileSync(file, "utf8");
+  fs.writeFileSync(file, `${good}\n// patched`);
+  try {
+    const { process: name, output } = await serve(app, { config: NATIVE_CONFIG });
+    assert.equal(name, "node");
+    if (hasNative) assert.match(output, /the change that was made to dist\/node\/chunks\/node\.js/);
+  } finally {
+    fs.writeFileSync(file, good);
+  }
+});
+await check("--version, --help, build and preview do not say that Node takes over", async () => {
+  for (const args of [["--version"], ["--help"], ["build"]]) {
+    const { output, code } = await run(path.join(app, "node_modules/.bin/vite"), args, { cwd: app });
+    assert.equal(code, 0, output);
+    assert.doesNotMatch(output, /\[blood-vite\]/);
+  }
+});
 
 const { packageManager } = JSON.parse(fs.readFileSync(path.join(checkout, "package.json"), "utf8"));
 const npx = (dir, ...args) => exec("npx", ["--yes", ...args], { cwd: dir, env: { ...env, npm_config_cache: process.env.npm_config_cache } });
@@ -112,6 +240,8 @@ await check("so does pnpm", async () => {
   assert.deepEqual(realVites(path.join(pnpmApp, "node_modules")), [], "pnpm installed real Vite too");
   const { output, code } = await run(path.join(pnpmApp, "node_modules/.bin/vite"), ["build"], { cwd: pnpmApp });
   assert.equal(code, 0, output);
+  // Its commands are scripts that call Node.
+  await bothSides(pnpmApp, { direct: false });
 });
 
 await check("the trace of a deprecation shows no frames of its own, under the folder name of pnpm too", async () => {
@@ -182,6 +312,9 @@ for (const [manager, install] of Object.entries(OVERRIDES)) {
     const { output, usedBlood } = await viteNode(dir);
     assert.doesNotMatch(output, /real Vite/);
     assert.ok(usedBlood, "vite-node ran without Blood");
+    fs.writeFileSync(path.join(dir, "vite.config.ts"), FILES["vite.config.ts"]);
+    fs.writeFileSync(path.join(dir, "main.tsx"), "export const a = <b />;\n");
+    await bothSides(dir, { react: false, direct: manager !== "pnpm" });
   });
 }
 
@@ -247,13 +380,14 @@ await check("every export of Vite is there, with the same names in it", async ()
   for (const file of Object.values(exports).filter((f) => typeof f === "string" && f.endsWith(".js"))) assert.ok(fs.existsSync(path.join(ours, file.replace(/js$/, "d.ts"))), `no types for ${file}`);
   // The checkout is built without type declarations.
   const files = (dir) => ["bin", "dist", "misc", "types", "client.d.ts"].flatMap((d) => (fs.statSync(path.join(dir, d)).isFile() ? [d] : fs.readdirSync(path.join(dir, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(dir, path.join(e.parentPath, e.name))))).filter((f) => !/^(dist|misc)\/.*\.d\.ts$/.test(f)).sort();
-  assert.deepEqual(files(ours), files(theirs));
+  assert.deepEqual(files(ours).filter((f) => f !== "bin/blood-vite"), files(theirs));
   assert.equal(fs.readFileSync(path.join(ours, "LICENSE-vite.md"), "utf8"), fs.readFileSync(path.join(theirs, "LICENSE.md"), "utf8"));
 });
 
 await check("the licenses and notices are there, in the repository and in what is packed", async () => {
   assert.equal(fs.readFileSync(path.join(repoRoot, "engine/LICENSE-vite"), "utf8"), fs.readFileSync(path.join(checkout, "LICENSE"), "utf8"));
-  for (const [name, files] of Object.entries({ "blood-vite": ["LICENSE", "LICENSE-vite.md", "NOTICE.md"], "blood-vite-worker": ["LICENSE", "NOTICE.md"] })) {
+  const native = hasNative ? { [NATIVE_PACKAGE]: ["LICENSE", "LICENSES.txt", "NOTICE.md", "bin/blood-vite"] } : {};
+  for (const [name, files] of Object.entries({ ...native, "blood-vite": ["LICENSE", "LICENSE-vite.md", "NOTICE.md"], "blood-vite-worker": ["LICENSE", "NOTICE.md"] })) {
     const { stdout } = await exec("npm", ["pack", "--dry-run", "--json", path.join(repoRoot, "packages", name)], { cwd: tmp, env });
     const packed = JSON.parse(stdout)[0].files.map((f) => f.path);
     for (const file of files) assert.ok(packed.includes(file), `${name} has no ${file}`);

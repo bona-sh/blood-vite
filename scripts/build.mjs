@@ -94,10 +94,10 @@ for (const name of ["bin", "dist", "misc", "types", "client.d.ts"]) fs.cpSync(pa
 fs.mkdirSync(path.join(pkgDir, "blood"));
 fs.copyFileSync(path.join(workVite, "blood/engine.wasm"), path.join(pkgDir, "blood/engine.wasm"));
 fs.writeFileSync(path.join(pkgDir, "LICENSE-vite.md"), builtLicense);
-// The commands. install.js puts the native program in the place of the script when it can.
+// The commands. The first start puts the native program in the place of the script when it can.
 fs.copyFileSync(path.join(repoRoot, "native/package/launch.js"), path.join(pkgDir, "bin/blood-vite"));
 fs.chmodSync(path.join(pkgDir, "bin/blood-vite"), 0o755);
-for (const name of ["native.js", "install.js", "check-config.js"]) fs.copyFileSync(path.join(repoRoot, "native/package", name), path.join(pkgDir, "blood", name));
+for (const name of ["native.js", "check-config.js"]) fs.copyFileSync(path.join(repoRoot, "native/package", name), path.join(pkgDir, "blood", name));
 
 // Vite's files import `vite/module-runner`, which only works in a folder called vite.
 const runner = path.join(pkgDir, "dist/node/module-runner.js");
