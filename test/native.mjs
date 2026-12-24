@@ -15,6 +15,9 @@ export function program(pid, port) {
   return { runs: own && file(own), started: rows.filter(([, parent]) => Number(parent) === pid).map(file), listens: run("lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]).split("\n").map(Number), server: pid };
 }
 
+// The command is a hard link to the program of the other package, once it has run.
+const same = (a, b) => { try { const [x, y] = [a, b].map((f) => fs.statSync(f)); return x.dev === y.dev && x.ino === y.ino; } catch { return false; } };
+
 /** The lines of a file for BLOOD_VITE_ENGINE_LOG. */
 export const readLines = (file) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
@@ -56,7 +59,7 @@ export async function startCommand(file, root, { args = [], env = {}, native, on
       const wrong = child.exitCode !== null ? `it had ended with ${child.exitCode}`
         : !is.listens.includes(child.pid) ? `the port belongs to ${is.listens}, not to ${child.pid}`
         : node ? (path.basename(is.runs ?? "") !== "node" ? `Node has to serve because of ${node}, but it is ${is.runs}` : null)
-        : is.runs !== fs.realpathSync(native) || is.started.length ? `the native program has to serve, but it is ${[is.runs, ...is.started].join(", ")}`
+        : !same(is.runs, native) || is.started.length ? `the native program has to serve, but it is ${[is.runs, ...is.started].join(", ")}`
         : events[0]?.event !== "listen" || events.some((e) => e.engine !== "native") ? `the native program wrote ${JSON.stringify(events)}` : null;
       return { node, wrong, fromTheStart: events[0]?.event === "fallback" };
     },

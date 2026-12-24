@@ -50,7 +50,7 @@ if (!vm.SourceTextModule) {
 // The parent above holds the other end; when it is killed, stop too.
 process.once("disconnect", () => process.exit(130));
 process.channel?.unref();
-const { assertOurs, bloodEvidence, installAsVite, nativeProgram } = await import("../package.mjs");
+const { assertOurs, bloodEvidence, installAsVite, NATIVE_PACKAGE, nativeProgram } = await import("../package.mjs");
 const { startCommand } = await import("../native.mjs");
 const { checkoutDir, VITE_TAG } = await import("../conformance/setup.mjs");
 const { diffTrees, evaluate, isJs, normalizeCss, toTree } = await import("./compare.mjs");
@@ -370,24 +370,24 @@ class Command extends Target {
 
   async start(config) {
     this.starts++;
-    return (this.running[config] = await startCommand(path.join(bloodDir, "../.bin/vite"), this.roots[config], { native: path.join(bloodDir, "bin/blood-vite") }));
+    return (this.running[config] = await startCommand(path.join(bloodDir, "../.bin/vite"), this.roots[config], { native: path.join(bloodDir, "..", NATIVE_PACKAGE, "bin/blood-vite") }));
   }
 
-  async guarded(config, work) {
-    const server = this.running[config] ?? (await this.start(config));
-    let timer;
-    try {
-      return await Promise.race([work(server.origin), new Promise((_, no) => { timer = setTimeout(() => no(new Error("no answer in 10 s")), 10_000); })]);
-    } finally {
-      clearTimeout(timer);
+  // While the project goes to Node the answer is 503 or nothing. A page asks again, and so does this.
+  async fetch(config, url, accept = "*/*") {
+    const { origin } = this.running[config] ?? (await this.start(config));
+    const until = Date.now() + 15_000;
+    for (;;) {
+      try {
+        const res = await fetch(origin + url, { headers: { accept, "sec-fetch-dest": accept === "*/*" ? "script" : "style", connection: "close" }, redirect: "manual", signal: AbortSignal.timeout(10_000) });
+        const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await res.arrayBuffer());
+        if (res.status !== 503) return { status: res.status, mime: res.headers.get("content-type") || "", text };
+      } catch (e) {
+        if (!/ECONNREFUSED|ECONNRESET|other side closed/.test(`${e.cause?.code} ${e.cause?.message}`)) throw e;
+      }
+      if (Date.now() > until) throw new Error("no answer in 15 s");
+      await new Promise((ok) => setTimeout(ok, 20));
     }
-  }
-
-  fetch(config, url, accept = "*/*") {
-    return this.guarded(config, async (origin) => {
-      const res = await fetch(origin + url, { headers: { accept, "sec-fetch-dest": accept === "*/*" ? "script" : "style", connection: "close" }, redirect: "manual" });
-      return { status: res.status, mime: res.headers.get("content-type") || "", text: new TextDecoder("utf-8", { ignoreBOM: true }).decode(await res.arrayBuffer()) };
-    });
   }
 
   env(config) {
