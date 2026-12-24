@@ -310,7 +310,7 @@ A config that cannot be read: `failed to load config from ...`, the error, `serv
 
 ## 13. Playgrounds without JavaScript
 
-`node native/fixtures/playgrounds.mjs` ran all of Vite's playgrounds with real Vite, but took plugins and functions out of every config first. What still passes needs none of them. `playgrounds.json` has every spec with its plugins, functions, tools and failing tests.
+`node native/fixtures/playgrounds.mjs` ran all of Vite's playgrounds with real Vite, but took plugins and functions out of every config first. What still passes needs none of them. `playgrounds.json` has every spec with its plugins, functions, tools and failing tests, and in `engine` what has to serve it: `native` or `fallback`, with the reason in `why`.
 
 | | specs | counted tests | pass without the JavaScript |
 |---|---:|---:|---:|
@@ -326,15 +326,15 @@ How hard the 122 are to get, by what is in the config:
 | Config | Specs (tests) | Together |
 |---|---|---:|
 | none, or literals only | wasm (15), json (11), chunk-importmap (10), forward-console (5), assets-sanitize (2), build-old (3), cli (3), client-reload (3), env-nested (3), tsconfig-json-load-error (3), css-dynamic-import (2), extensions (2), import-attribute (2), preload (2 specs, 2), preserve-symlinks (2), css-lightningcss-root (1), proxy-hmr (1), tsconfig-json (1) | 71 |
-| `path.resolve(import.meta.dirname, ...)`, a constant, a function of `command`, a spread or import of another config | base (4), css-codesplit (4), chunk-importmap partial (3), css-no-codesplit (1), hmr-root (1), nested-deps (1) | 14 |
-| `process.env.X = "..."` before the config | env (17), optimize-deps-no-discovery (3) | 20 |
+| `path.resolve(import.meta.dirname, ...)` or `join`, a constant, a function of `command`, a spread or import of another config | base (4), css-codesplit (4), chunk-importmap partial (3), css-no-codesplit (1), hmr-root (1), nested-deps (1) | 14 |
+| `process.env.X = "..."` before the config; env has `JSON.stringify` of literals too | env (17), optimize-deps-no-discovery (3) | 20 |
 | real code: `globalThis.x = URL`, a function that makes a plugin for the build | css-lightningcss (9), cli-module (8) | 17 |
 
-The last row has to fall back, although it would pass. 105 is the honest goal.
+The last row has to fall back, although it would pass. **105 tests in 27 specs is the honest goal**, and the other 69 specs fall back. "Literals" are also regular expressions (chunk-importmap) and comments.
 
 Some of these need more than the config: forward-console maps stack traces from the browser, proxy-hmr needs `server.proxy` with WebSockets, client-reload a second port for the WebSocket, wasm and nested-deps their own features, tsconfig-json-load-error the messages for a broken `tsconfig.json`.
 
-Passing without its plugins is no reason to serve natively: 12 specs with plugins or functions pass (dynamic-import with 35 tests, hmr-full-bundle-mode, fs-serve/deny, external, legacy, lib, ...), and the server cannot know that.
+Passing without its plugins is no reason to serve natively: 10 specs with plugins or functions pass (dynamic-import with 35 tests, hmr-full-bundle-mode, fs-serve/deny, external, legacy, lib, ...), and the server cannot know that.
 
 ## 14. Running the playgrounds against a native program
 
@@ -361,11 +361,11 @@ A spec is **native** when every server it started was native until it was closed
 
 ```
 1281 of 1281 counted tests pass.
-  native     105 of  105   29 specs, must be exactly the ones in native.json
-  fallback  1176 of 1176   67 specs, with these reasons: ...
+  native     105 of  105   27 specs, must be exactly the ones in native.json
+  fallback  1176 of 1176   69 specs, with these reasons: ...
 ```
 
-- `test/conformance/native.json` lists the engine and the reason for every spec, and is only written by `--update`. A spec that goes from native to fallback fails the run although all its tests pass, and so does the other way round until somebody has looked at it.
+- `test/conformance/native.json` lists the engine and the reason for every spec, and is only written by `--update`. `engine` in `native/fixtures/playgrounds.json` is what to start it from. A spec that goes from native to fallback fails the run although all its tests pass, and so does the other way round until somebody has looked at it.
 - **A test that fails natively and passes with the fallback** is listed on its own and is the worst kind: the server took a project it could not serve.
 - A spec with `createServer` in middleware mode runs the Node engine in the spec's process, as it would for a user. It is neither: it counts as "Node program".
 
