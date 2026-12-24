@@ -91,9 +91,11 @@ pub struct Loop {
     /// Pages that were told to load again and did not ask yet, and when the last one was told.
     priv told: u64
     priv told_at: u64
+    priv date_sec: i64
+    priv date_str: str
 }
 
-pub fn Loop.new() -> Loop { Loop { conns: [], free: [], next: 1, open: 0, sockets: 0, full: false, pages: 0, page_at: 0, told: 0, told_at: 0 } }
+pub fn Loop.new() -> Loop { Loop { conns: [], free: [], next: 1, open: 0, sockets: 0, full: false, pages: 0, page_at: 0, told: 0, told_at: 0, date_sec: -1, date_str: "" } }
 
 priv const LISTENERS: u64 = 1048576
 pub const WAKE: u64 = 2097152
@@ -450,7 +452,9 @@ priv fn Loop.answer(mut l: Loop, mut poller: std.sys.Poller, id: u64, a: Answer)
     if a.then == .Silence { l.conns[i].busy = false; l.conns[i].silent = true; l.conns[i].input.clear(); return }
     let keep = l.conns[i].keep_alive && a.then != .Close
     let head = l.conns[i].head
-    let date = date_of(std.time.wall_ns() / 1000000000)
+    let sec = std.time.wall_ns() / 1000000000
+    if sec != l.date_sec { l.date_sec = sec; l.date_str = date_of(sec) }
+    let date = l.date_str.clone()
     push_answer(mut l.conns[i].output, a, date, keep, head)
     if a.part is .Some(p) && !head {
         let opened = try { std.os.into_raw(std.sys.Fs.open(p.path, .Read)?) }

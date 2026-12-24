@@ -91,6 +91,17 @@ priv fn is_outside(spec: str, site: state.Site) -> bool {
     ((url.is_external(spec) && !spec.starts_with("file://")) || url.is_data(spec)) && resolve.alias(site.config, spec).is_none()
 }
 
+priv fn enter_resolved(site: state.Site, id: str, found: str) -> Target needs { state.State, std.sys.Fs } {
+    let module = resolve.module_url(site.config, found)
+    let entered = state.State.enter(module, found, is_skipped(module))
+    if entered.hmr > 0 { module = url.inject(module, "t=${entered.hmr}") }
+    if needs_import_query(module) { module = url.inject(module, "import") }
+    // A module that imports itself does it by the version that it has.
+    else if (module.starts_with(".") || url.clean(found) == url.clean(id)) && !url.has_version(module) && version_in(id) is .Some(v) { module = url.inject(module, v) }
+    serve.allow_if_outside(site, found)
+    Target { browser: resolve.browser_url(site.config, module), module, own: entered.url, id: found.clone() }
+}
+
 priv fn target(site: state.Site, id: str, source: str, spec: str, at: u64) -> Target needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Broken, state.Unsupported } {
     let client_url = resolve.browser_url(site.config, "/@vite/client")
     if spec == "/@vite/client" || spec == client_url { return Target { browser: client_url, module: "", own: "", id: "" } }
@@ -103,15 +114,7 @@ priv fn target(site: state.Site, id: str, source: str, spec: str, at: u64) -> Ta
         fail fail_at(source, id, "Failed to resolve import \"$spec\" from \"${url.relative(site.cwd, id)}\". Does the file exist?", at)
     }
     if url.is_external(found) { return Target { browser: found, module: "", own: "", id: "" } }
-    let module = resolve.module_url(site.config, found)
-    let entered = state.State.enter(module, found, is_skipped(module))
-    if entered.hmr > 0 { module = url.inject(module, "t=${entered.hmr}") }
-    if needs_import_query(module) { module = url.inject(module, "import") }
-    // A module that imports itself does it by the version that it has.
-    else if (module.starts_with(".") || url.clean(found) == url.clean(id)) && !url.has_version(module) && version_in(id) is .Some(v) { module = url.inject(module, v) }
-    state.State.allow(found)
-    state.State.allow(url.clean(found).to_owned())
-    Target { browser: resolve.browser_url(site.config, module), module, own: entered.url, id: found }
+    enter_resolved(site, id, found)
 }
 
 /// `v=...` of an id
@@ -239,14 +242,15 @@ priv fn quoted_at(i: tools.Import) -> (u64, u64) {
     if i.kind == .Dynamic { (from, to) } else { (from - 1, to + 1) }
 }
 
-/// `source` is the code that `records` was read from.
-pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -> Analysed needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+/// `source` is the code that `records` was read from. `react_wrap`, when present, appends the React
+/// Refresh wrapper directly using the already-parsed `records` without requiring a re-parse.
+pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records, react_wrap: Option<bool> = .None) -> Analysed needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Broken, state.Unsupported } {
     let imported: Vec<str> = []
     let accepted: Vec<str> = []
     let warm: Vec<str> = []
     let direct: Vec<str> = []
     let n = records.imports_len()
-    if n == 0 {
+    if n == 0 && react_wrap.is_none() {
         say_pruned(state.State.link(id, imported, [], accepted, false, now()))
         return Analysed { code: source.clone(), warm, links: [] }
     }
@@ -324,11 +328,26 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
             edits.push(Edit { from, to, with: "__vite__injectQuery($raw, 'import')" })
         }
     }
+    let rt_target: Option<Target> = .None
+    let self_target: Option<Target> = .None
+    if react_wrap.is_some() {
+        has_hot = true
+        accepts_itself = true
+        let rt = enter_resolved(site, id, react.RUNTIME)
+        imported.push(rt.module.clone())
+        warm.push(rt.module.clone())
+        direct.push(rt.module.clone())
+        rt_target = .Some(move rt)
+        let self_t = enter_resolved(site, id, id)
+        imported.push(self_t.module.clone())
+        if !url.is_import(self_t.module) { direct.push(self_t.module.clone()) }
+        self_target = .Some(move self_t)
+    }
     let front: str = ""
     let client_url = resolve.browser_url(site.config, "/@vite/client")
     if has_env { front = site.config.env_code() }
     if has_hot {
-        let own = state.State.url_of(id) ?? id.clone()
+        let own = if self_target is .Some(st) { st.own.clone() } else { state.State.url_of(id) ?? id.clone() }
         front = "import { createHotContext as __vite__createHotContext } from \"$client_url\";import.meta.hot = __vite__createHotContext(${text.quote(own)});$front"
     }
     // A `#!` stays the first line.
@@ -345,7 +364,7 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
     }
     say_pruned(state.State.link(id, imported, direct, accepted, accepts_itself, now()))
     let links: Vec<graph.Link> = []
-    let code = apply(source, "$front$hoisted", move edits, mut links)?
+    let code = apply_all(source, "$front$hoisted", move edits, mut links, id, react_wrap, rt_target, self_target)?
     Analysed { code, warm, links }
 }
 
@@ -360,9 +379,14 @@ priv fn say_pruned(gone: Vec<str>) needs { state.State } {
 }
 
 priv fn apply(source: str, front: str, move edits: Vec<Edit>, mut links: Vec<graph.Link>) -> str fails { state.Unsupported } {
-    if edits.is_empty() && front.is_empty() { return source.clone() }
+    apply_all(source, front, move edits, mut links, "", .None, .None, .None)?
+}
+
+priv fn apply_all(source: str, front: str, move edits: Vec<Edit>, mut links: Vec<graph.Link>, id: str, react_wrap: Option<bool>, rt_target: Option<Target>, self_target: Option<Target>) -> str fails { state.Unsupported } {
+    if edits.is_empty() && front.is_empty() && react_wrap.is_none() { return source.clone() }
     edits.sort_by { a, b => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
-    let out = std.bytes.Bytes.with_capacity(source.len() + front.len() + edits.len() * 32)
+    let extra: u64 = if react_wrap.is_some() { 1400 } else { 0 }
+    let out = std.bytes.Bytes.with_capacity(source.len() + front.len() + edits.len() * 32 + extra)
     out.push_str(front)
     let at: u64 = 0
     for e in edits {
@@ -377,6 +401,11 @@ priv fn apply(source: str, front: str, move edits: Vec<Edit>, mut links: Vec<gra
         at = e.to
     }
     out.push_str(source[at..])
+    if react_wrap is .Some(has_refresh) && rt_target is .Some(rt) && self_target is .Some(self_t) {
+        let w = react.append_suffix(mut out, id, rt.browser, self_t.browser, has_refresh)
+        links.push(graph.Link { from: w.rt_from, to: w.rt_to, module: graph.plain(rt.module), direct: true })
+        links.push(graph.Link { from: w.self_from, to: w.self_to, module: graph.plain(self_t.module), direct: true })
+    }
     text.of(move out)
 }
 

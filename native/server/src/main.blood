@@ -32,8 +32,10 @@ pub fn main() -> u8 {
     }
 }
 
-/// For how long a start may look for what only Node has
-priv const SURVEY: u64 = 150000000
+/// For how long (and how many files) a start may look for what only Node has before listening.
+/// Small projects finish in ~1-2 ms; large projects start listening immediately and hand over on demand.
+priv const SURVEY: u64 = 5000000
+priv const SURVEY_FILES: u64 = 16
 
 priv enum Ended {
     Exit(u8)
@@ -93,8 +95,8 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
     let ended = loop {
         let site = site_of(cli, c, cwd, t, l.port, l.name) catch { tools.Failed { problems, .. } => break not_started(t, problems) }
         if lock is .Some(mine) { let held = mine.clone(); held.publish(c, .Some((l.local.clone(), l.network.clone()))); lock = .Some(held) }
-        // Better now than in front of a page.
-        let seen = deps.survey(site, SURVEY)
+        // Better now than in front of a page, bounded to a few ms so large projects start immediately.
+        let seen = deps.survey(site, SURVEY, SURVEY_FILES)
         if !seen.strange.is_empty() {
             site.transformer.free()
             site.definer.free()

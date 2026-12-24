@@ -30,15 +30,28 @@ pub fn is_fresh(files: Vec<graph.Stamp>) -> bool needs { std.sys.Fs } {
     true
 }
 
+pub fn in_fs_allow(c: conf.Config, path: str) -> bool {
+    for dir in c.fs_allow { if url.is_in(dir, path) { return true } }
+    false
+}
+
+/// Only acquires `state.State` when `found` (or its clean path) lies outside `c.fs_allow`.
+pub fn allow_if_outside(site: state.Site, found: str) needs { state.State } {
+    let c = site.config
+    if !c.fs_strict { return }
+    if !in_fs_allow(c, found) { state.State.allow(found) }
+    let clean = url.clean(found)
+    if clean.len() != found.len() && !in_fs_allow(c, clean.to_owned()) { state.State.allow(clean.to_owned()) }
+}
+
 /// `isFileLoadingAllowed`
 pub fn may_load(site: state.Site, path: str) -> bool needs { state.State } {
     let c = site.config
     if !c.fs_strict { return true }
     if path.contains(":") { return false }
     if is_denied(if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }) { return false }
-    if state.State.is_allowed(path) { return true }
-    for dir in c.fs_allow { if url.is_in(dir, path) { return true } }
-    false
+    if in_fs_allow(c, path) { return true }
+    state.State.is_allowed(path)
 }
 
 /// `server.fs.deny`: `.env`, `.env.*`, `*.{crt,pem,key,p12,pfx,cer,der}`, `.npmrc`, `.yarnrc.yml` and
@@ -294,6 +307,7 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     // Its name is enough: oxc also gets what `?raw` made of a `.ts` file.
     let lang = language(site.config, id)
     let got: Option<tools.Module> = .None
+    let react_wrap: Option<bool> = .None
     if lang is .Some(l) {
         let m = site.transformer.module(id, source, tools.How { transform: true, read: true, sourcemap: true, refresh: react.is_for(site.config, id) && react.has_jsx(id, source), lang: l }) catch {
             tools.Failed { why: .Refused, problems } => fail oxc_error(id, source, problems)
@@ -305,7 +319,7 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         if !(mapped is .Empty) { mapped = .Json(m.map.clone()) }
         if m.problems.len() > 0 { warn_oxc(site, id, m.problems) }
         got = .Some(move m)
-        if react.is_for(site.config, id) && react.has_jsx(id, source) && react.wrap(source, id) is .Some(w) { source = w; got = .None }
+        if react.is_for(site.config, id) && react.has_jsx(id, source) { react_wrap = react.needs_wrap(source) }
     }
     if id == "${site.config.client()}/client.mjs" || id == "${site.config.client()}/env.mjs" { source = client_values(site, source); got = .None }
     else {
@@ -337,12 +351,18 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
                 tools.Failed { .. } => fail state.Unsupported { why: "something in ${url.base_name(file)} that oxc cannot do" }
             }
         }
-        let done = js.analyse(site, id, source, read.records) catch {
+        let done = js.analyse(site, id, source, read.records, react_wrap) catch {
             state.Broken { message, id: of, frame, plugin, code: given, loc } => {
                 // What the plugins before it made is not what somebody wrote.
                 let there = loc.clone()
                 if mapped is .Json(m) && loc is .Some(l) && maps.trace(m, l.line, l.column) is .Some(o) { there = .Some(state.Loc { file: o.source, line: o.line, column: o.column }) }
-                fail state.Broken { message, id: of, frame, plugin, code: given, loc: there }
+                let err_code = if react_wrap is .Some(has_refresh) {
+                    let out = std.bytes.Bytes.with_capacity(given.len() + 1400)
+                    out.push_str(given)
+                    let _ = react.append_suffix(mut out, id, react.RUNTIME, id, has_refresh)
+                    text.of(move out)
+                } else { given }
+                fail state.Broken { message, id: of, frame, plugin, code: err_code, loc: there }
             }
             state.Unsupported { why } => fail state.Unsupported { why }
         }
@@ -352,7 +372,8 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     }
     if code == original && !url.is_html_proxy(id) && !is_dep { mapped = if mapped is .Empty { .Empty } else { .Missing } }
     if mapped is .Json(m) { mapped = final_map(m, file) }
-    Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: mapped, is_css: false, files, links }, warm }
+    let map_comment = if mapped is .Json(m) { maps.comment(m) } else { "" }
+    Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: mapped, map_comment, is_css: false, files, links }, warm }
 }
 
 /// The map as it is sent, or `Empty` when it maps nothing.

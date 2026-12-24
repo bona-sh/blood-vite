@@ -182,6 +182,9 @@ pub fn dir(path: str) -> view str {
 
 /// `path.posix.normalize` and `join`: `..`, `.` and double slashes are gone.
 pub fn normalize(path: str) -> str {
+    if !path.is_empty() && path != "." && path != ".." && !path.contains("//") && !path.contains("/.") && !path.starts_with("./") && !path.starts_with("../") {
+        return path.clone()
+    }
     let parts: Vec<str> = []
     let absolute = path.starts_with("/")
     for p in path.split("/") {

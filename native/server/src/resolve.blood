@@ -121,8 +121,8 @@ pub fn is_public(site: state.Site, asked: str) -> bool needs { state.State, std.
     let dir = site.config.public_dir
     if dir.is_empty() || !asked.starts_with("/") || asked.contains("\0") { return false }
     let name = url.normalize(url.clean(asked).to_owned())
-    if state.State.has_public(name) { return true }
     if name.ends_with("/") || !conf.is_file("$dir$name") { return false }
+    if state.State.has_public(name) { return true }
     // macOS finds `/A.png` when it is `/a.png`. Vite does not.
     let at = dir
     let rest: str = name[1..].clone()
@@ -139,6 +139,7 @@ pub fn is_public(site: state.Site, asked: str) -> bool needs { state.State, std.
 /// `resolvedIdToModuleUrl`
 pub fn module_url(c: conf.Config, id: str) -> str needs { std.sys.Fs } {
     if id.starts_with("${c.root}/") { return id[c.root.len()..].clone() }
+    if id == react.RUNTIME { return id.clone() }
     if deps.is_file(c, id) { return "/@fs$id" }
     if id.starts_with("/") && (try std.sys.Fs.exists(url.clean(id).to_owned())).ok() == .Some(true) { return "/@fs$id" }
     id.clone()

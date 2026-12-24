@@ -5,14 +5,9 @@ namespace serve
 priv struct From { conn: u64, request: http.Request }
 
 priv enum Got {
-    Ready(graph.Built)
+    Ready(state.Served)
     /// Another worker builds it, and this is done again after that.
     Parked
-}
-
-/// What a URL stands for: itself when nothing is there.
-priv fn id_of(site: state.Site, asked: str, page: str) -> str needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
-    state.State.id_of(asked) ?? (resolve.find(site, asked, page)? ?? asked.clone())
 }
 
 /// `ensureWatchedFile`: the watcher only looks into the project, and a linked package is somewhere else.
@@ -24,18 +19,28 @@ priv fn watch_outside(site: state.Site, file: str) needs { state.State } {
 priv fn module(site: state.Site, asked: str, from: Option<From>, waited: bool) -> Got needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
     let page = "${site.config.root}/index.html"
     loop {
-        let id = id_of(site, asked, page)?
         let job = if from is .Some(f) { state.Job.Http { conn: f.conn, request: f.request.clone() } } else { state.Job.Warm(asked.clone()) }
-        match move state.State.begin(asked, id, false, move job) {
+        let step = match move state.State.try_begin(asked, move job) {
+            .Found(b) => move b
+            .Missing(job) => {
+                if resolve.find(site, asked, page)? is .Some(resolved) { state.State.begin(asked, resolved, false, move job) }
+                else { state.State.begin(asked, asked, false, move job) }
+            }
+        }
+        match move step {
             .Wait => return .Parked
-            .Ready { built, warm } => {
-                if is_fresh(built.files) {
-                    for u in warm { state.State.later(.Warm(u.clone())) }
-                    return .Ready(built)
+            .Done { warm } => {
+                state.State.warm_many(warm)
+                return .Parked
+            }
+            .Ready { id, served, warm } => {
+                if is_fresh(served.files) {
+                    state.State.warm_many(warm)
+                    return .Ready(move served)
                 }
                 state.State.stale(id)
             }
-            .Go { turn } => {
+            .Go { id, turn } => {
                 // A dependency that is bundled right now: another version is already known to be too old.
                 let file = url.clean(id).to_owned()
                 if deps.is_file(site.config, file) {
@@ -57,9 +62,15 @@ priv fn module(site: state.Site, asked: str, from: Option<From>, waited: bool) -
                     state.Broken { message, id: file, frame, plugin, code, loc } => { state.State.done(id, turn, .None); fail state.Broken { message, id: file, frame, plugin, code, loc } }
                 }
                 for s in made.built.files { watch_outside(site, s.path) }
-                state.State.done(id, turn, .Some(made.built.clone()))
-                for u in made.warm { state.State.later(.Warm(u.clone())) }
-                return .Ready(made.built)
+                if from.is_some() {
+                    let served = state.Served { code: made.built.code.clone(), map_comment: made.built.map_comment.clone(), map_missing: made.built.map is .Missing, etag: made.built.etag.clone(), files: [] }
+                    state.State.done(id, turn, .Some(move made.built))
+                    state.State.warm_many(made.warm)
+                    return .Ready(move served)
+                }
+                state.State.done(id, turn, .Some(move made.built))
+                state.State.warm_many(made.warm)
+                return .Parked
             }
         }
     }
@@ -111,7 +122,7 @@ pub fn work(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, std
                     state.State.answer(conn, moving(request))
                     continue
                 }
-                try { if answer(site, conn, request)? is .Some(a) { state.State.answer(conn, a.clone()) } } catch {
+                try { if answer(site, conn, request)? is .Some(a) { state.State.answer(conn, move a) } } catch {
                     state.Unsupported { why } => {
                         state.State.answer(conn, moving(request))
                         state.State.stop(why)
@@ -143,6 +154,7 @@ priv fn is_local_origin(origin: str) -> bool {
 priv fn is_host_allowed(c: conf.Config, given: Option<view str>) -> bool {
     let .Some(raw) = given else { return true }
     if c.all_hosts { return true }
+    if raw == "localhost" || raw.starts_with("localhost:") || raw == "127.0.0.1" || raw.starts_with("127.0.0.1:") { return true }
     let low = text.lower(raw)
     if low.starts_with("file:") { return true }
     if text.find(low, "-extension:") is .Some(at) && at > 0 { return true }
@@ -260,11 +272,11 @@ priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answ
             .Next => ()
         }
     }
-    try { if from_disk(site, r, target, vary)? is .Some(a) { return .Some(a.clone()) } } catch { Denied { path } => return .Some(restricted(site, vary, path)) }
+    try { if from_disk(site, r, target, vary)? is .Some(a) { return .Some(move a) } } catch { Denied { path } => return .Some(restricted(site, vary, path)) }
     let path = if is_get { page_of(site, r, target) } else { target.clone() }
     let bare: str = url.clean(path).to_owned()
     if bare.ends_with(".html") && dest != "script" {
-        try { if page(site, r, vary, bare)? is .Some(a) { return .Some(a.clone()) } } catch {
+        try { if page(site, r, vary, bare)? is .Some(a) { return .Some(move a) } } catch {
             Denied { path } => return .Some(restricted(site, vary, path))
             state.Unsupported { why } => fail state.Unsupported { why }
         }
@@ -332,13 +344,28 @@ priv fn transformed(site: state.Site, conn: u64, r: http.Request, target: str, v
     let is_css = url.is_css(u) && url.is_direct(u)
     let cache = if url.has_version(u) || deps.file_of(site.config, u).is_some() { "max-age=31536000,immutable" } else { "no-cache" }
     if r.is("if-none-match", b.etag) { return .Answered(http.Answer { status: 304, headers: vary.clone(), length: .Own }) }
-    let code = b.code.clone()
-    match b.map {
-        .Json(m) => code.push(maps.comment(m))
-        .Empty => ()
-        .Missing => if !is_css { code.push(maps.comment(maps.of_itself(b.code, url.base_name(raw).to_owned()))) }
+    let a = http.Answer { status: 200, headers: vary.clone() }
+    put(mut a, "Content-Type", if is_css { "text/css" } else { "text/javascript" })
+    put(mut a, "Cache-Control", cache)
+    put(mut a, "Etag", b.etag)
+    put_all(mut a, site.config.headers)
+    if r.method != "HEAD" {
+        if !b.map_comment.is_empty() {
+            let out = std.bytes.Bytes.with_capacity(b.code.len() + b.map_comment.len())
+            out.push_str(b.code)
+            out.push_str(b.map_comment)
+            a.body = std.bytes.Bytes.into_vec(move out)
+        } else if b.map_missing && !is_css {
+            let comment = maps.comment(maps.of_itself(b.code, url.base_name(raw).to_owned()))
+            let out = std.bytes.Bytes.with_capacity(b.code.len() + comment.len())
+            out.push_str(b.code)
+            out.push_str(comment)
+            a.body = std.bytes.Bytes.into_vec(move out)
+        } else {
+            a.body = std.bytes.of_str(b.code)
+        }
     }
-    .Answered(send(site, r, vary, code, if is_css { "text/css" } else { "text/javascript" }, b.etag, cache))
+    .Answered(move a)
 }
 
 /// `send`
@@ -418,7 +445,7 @@ priv fn page(site: state.Site, r: http.Request, vary: Vec<http.Header>, path: st
     if !check_access(site, full)? { return .None }
     let bytes = (try std.sys.Fs.read(full)).ok() ?? { return .None }
     let made = html.transform(site, path, r.target, full, std.text.from_utf8_lossy(bytes.view_of()))?
-    for u in made.warm { state.State.later(.Warm(u.clone())) }
+    state.State.warm_many(made.warm)
     let a = send(site, r, vary, made.html, "text/html", text.etag(std.bytes.of_str(made.html)), "no-cache")
     a.is_page = is_document(r.value("sec-fetch-dest").to_owned())
     .Some(move a)
