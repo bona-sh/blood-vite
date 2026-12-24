@@ -1,0 +1,97 @@
+/// What is said when something is wrong: to the page, over the WebSocket and in the terminal.
+namespace serve
+
+/// `prepareError`, as JSON
+priv fn error_json(e: state.Broken) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"message\":")
+    text.push_quoted(mut out, text.plain(e.message))
+    // Vite has the lines of its own functions here. There are none.
+    out.push_str(",\"stack\":")
+    text.push_quoted(mut out, "    at ${if e.plugin.is_empty() { "vite" } else { e.plugin }}")
+    if !e.id.is_empty() { out.push_str(",\"id\":"); text.push_quoted(mut out, e.id) }
+    out.push_str(",\"frame\":")
+    text.push_quoted(mut out, text.plain(e.frame))
+    if !e.plugin.is_empty() {
+        out.push_str(",\"plugin\":")
+        text.push_quoted(mut out, e.plugin)
+        out.push_str(",\"pluginCode\":")
+        text.push_quoted(mut out, e.code)
+    }
+    if e.loc is .Some(l) {
+        out.push_str(",\"loc\":{\"file\":")
+        text.push_quoted(mut out, l.file)
+        out.push_str(",\"line\":${l.line},\"column\":${l.column}}")
+    }
+    out.push_byte('}')
+    text.of(move out)
+}
+
+/// `pad`: each line two steps to the right
+priv fn padded(s: str) -> str { "  ${s.replace("\n", "\n  ")}" }
+
+/// `buildErrorMessage`, without what a stack of JavaScript would add.
+priv fn error_text(t: term.Term, first: str, e: state.Broken) -> str {
+    let out = first.clone()
+    if !e.plugin.is_empty() { out.push("\n  Plugin: ${t.magenta(e.plugin)}") }
+    if !e.id.is_empty() {
+        let at = if e.loc is .Some(l) { ":${l.line}:${l.column}" } else { "" }
+        out.push("\n  File: ${t.cyan(e.id)}$at")
+    }
+    if !e.frame.is_empty() { out.push("\n${t.yellow(padded(e.frame))}") }
+    out
+}
+
+/// The answer to a module that is broken.
+priv fn error_page(site: state.Site, vary: Vec<http.Header>, e: state.Broken) -> http.Answer needs { state.State, std.sys.Stdio, std.sys.Clock } {
+    let t = site.term
+    t.clear()
+    t.error("${t.stamp(.Error)} ${error_text(t, t.red("Internal server error: ${e.message}"), e)}")
+    let json = error_json(e)
+    state.State.say("{\"type\":\"error\",\"err\":$json}", true)
+    let client = text.quote("${site.config.base}@vite/client")
+    let page = """
+        <!DOCTYPE html>
+        <html lang="en">
+          <head>
+            <meta charset="UTF-8" />
+            <title>Error</title>
+            <script type="module">
+              const error = ERROR
+              try {
+                const { ErrorOverlay } = await import(CLIENT)
+                document.body.appendChild(new ErrorOverlay(error))
+              } catch {
+                const h = (tag, text) => {
+                  const el = document.createElement(tag)
+                  el.textContent = text
+                  return el
+                }
+                document.body.appendChild(h('h1', 'Internal Server Error'))
+                document.body.appendChild(h('h2', error.message))
+                document.body.appendChild(h('pre', error.stack))
+                document.body.appendChild(h('p', '(Error overlay failed to load)'))
+              }
+            </script>
+          </head>
+          <body>
+          </body>
+        </html>
+"""
+    let whole = "\n${if page.ends_with("\n") { page[0..page.len() - 1].clone() } else { page.clone() }}\n      "
+    let body = url.replace_first(url.replace_first(whole, "CLIENT", client), "ERROR", json.replace("<", "\\u003c"))
+    http.Answer { status: 500, headers: vary.clone(), body: std.bytes.of_str(body) }
+}
+
+/// `respondWithAccessDenied`
+priv fn restricted(site: state.Site, vary: Vec<http.Header>, id: str) -> http.Answer needs { state.State, std.sys.Stdio } {
+    let said = "The request id \"$id\" is outside of Vite serving allow list."
+    let hint: str = "\n"
+    for i in 0..site.config.fs_allow.len() { hint.push("${if i > 0 { "\n" } else { "" }}- ${site.config.fs_allow[i]}") }
+    hint.push("\n\nRefer to docs https://vite.dev/config/server-options.html#server-fs-allow for configurations and more details.")
+    site.term.error(said)
+    if state.State.first("fs.allow") { site.term.warn("$hint\n") }
+    let text = text.escape_html("$said\n$hint").replace("\n", "<br/>")
+    let body = "\n    <body>\n      <h1>403 Restricted</h1>\n      <p>$text</p>\n      <style>\n        body {\n          padding: 1em 2em;\n        }\n      </style>\n    </body>\n  "
+    http.Answer { status: 403, headers: vary.clone(), body: std.bytes.of_str(body), length: .Chunked }
+}

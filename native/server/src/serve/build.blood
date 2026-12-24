@@ -67,11 +67,12 @@ priv fn is_svg_like(id: str) -> bool {
 /// `isServerAccessDeniedForTransform`
 priv fn check_id(site: state.Site, id: str) needs { state.State, std.sys.Fs } fails { Denied, Missing } {
     if !(url.has_word(id, "raw") || url.has_word(id, "url") || url.has_word(id, "inline") || is_svg_like(id) || id.ends_with(".wasm") || url.has(id, "vite-wasm-instance")) { return }
-    if !check_access(site, url.clean(id).to_owned())? || !check_access(site, id)? { fail Missing { message: "" } }
+    let ok = check_access(site, url.clean(id).to_owned()) catch { Denied { .. } => fail Denied { path: id.clone() } }
+    if !ok || !check_access(site, id)? { fail Missing { message: "" } }
 }
 
 /// `checkPublicFile`, or the file itself
-priv fn file_of(site: state.Site, id: str) -> str {
+priv fn file_of(site: state.Site, id: str) -> str needs { std.sys.Fs } {
     let file = url.clean(id).to_owned()
     if resolve.is_public(site, file) { "${site.config.public_dir}$file" } else { file }
 }
@@ -91,7 +92,7 @@ priv fn text_of(bytes: Vec<u8>) -> str {
 
 priv fn without_bom(s: str) -> str { if s.starts_with("\u{feff}") { s[3..].clone() } else { s.clone() } }
 
-priv fn not_there(site: state.Site, asked: str, id: str) -> Missing needs { state.State } {
+priv fn not_there(site: state.Site, asked: str, id: str) -> Missing needs { state.State, std.sys.Fs } {
     let public = resolve.is_public(site, asked)
     let by = if state.State.importer_of(id) is .Some(i) { " in $i" } else { "" }
     let why = if public { "This file is in /${url.relative(site.config.root, site.config.public_dir)} and will be copied as-is during build without going through the plugin transforms, and therefore should not be imported from source code. It can only be referenced via HTML tags." } else { "Does the file exist?" }
@@ -99,7 +100,7 @@ priv fn not_there(site: state.Site, asked: str, id: str) -> Missing needs { stat
 }
 
 /// `vite:asset`: the URL of a file, as a module.
-priv fn asset(site: state.Site, id: str, move l: Loaded, mut files: Vec<graph.Stamp>) -> str {
+priv fn asset(site: state.Site, id: str, move l: Loaded, mut files: Vec<graph.Stamp>) -> str needs { std.sys.Fs } {
     let bare = if url.has_word(id, "url") { url.without(id, "url") } else { id.clone() }
     let public = resolve.is_public(site, bare)
     let file = url.clean(bare).to_owned()

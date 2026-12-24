@@ -29,6 +29,8 @@ pub struct Config {
     port: u16
     strict_port: bool
     cors: bool
+    /// `true` was asked for: every origin
+    cors_any: bool
     all_hosts: bool
     allowed_hosts: Vec<str>
     /// `server.headers`
@@ -345,7 +347,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     let .Object { keys, values } = found.val else { fail found.no("something that is no object") }
     let c = Config {
         root: "", base: "/", mode: mode.clone(), node_env: move node_env, config_file: path.clone(), public_dir: "", cache_dir: "", workspace: ""
-        env: Vars {}, env_prefixes: [], define: Vars {}, host: cli.host.clone(), port: cli.port ?? 5173, strict_port: cli.strict_port ?? false, cors: cli.cors ?? true
+        env: Vars {}, env_prefixes: [], define: Vars {}, host: cli.host.clone(), port: cli.port ?? 5173, strict_port: cli.strict_port ?? false, cors: cli.cors ?? true, cors_any: cli.cors == .Some(true)
         all_hosts: false, allowed_hosts: [], headers: Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
         package: "", token: "", forward_console: has_agent(), log_level: cli.log_level ?? term.Level.Info, clear_screen: cli.clear_screen ?? true
         lock: !cli.bypass_lock, cli_mode: cli.mode.clone()
@@ -495,7 +497,7 @@ priv fn File.server(f: File, v: Val, cli: Cli, mut c: Config) fails { Decline } 
                 if cli.port.is_none() { c.port = n.to_u16() }
             }
             "strictPort" => { let on = f.flag("server.strictPort", v)?; if cli.strict_port.is_none() { c.strict_port = on } }
-            "cors" => { let on = f.flag("server.cors", v)?; if cli.cors.is_none() { c.cors = on } }
+            "cors" => { let on = f.flag("server.cors", v)?; if cli.cors.is_none() { c.cors = on; c.cors_any = on } }
             "host" => {
                 let host = if v is .Bool(b) { if b { Host.All } else { Host.Off } } else { Host.Name(f.text("server.host", v)?) }
                 if cli.host == Host.Default { c.host = move host }

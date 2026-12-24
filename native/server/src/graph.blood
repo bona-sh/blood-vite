@@ -100,6 +100,19 @@ priv fn Graph.add(mut g: Graph, raw: str, id: str, known: bool) -> u64 {
     i
 }
 
+/// Takes a module out that could not be loaded and that nobody imports. Another one may have its URL later.
+pub fn Graph.forget(mut g: Graph, id: str) {
+    let Option.Some(i) = g.by_id.lookup(id) else { return }
+    if g.modules[i].importers.len() > 0 { return }
+    let _ = g.by_id.remove(id)
+    let urls: Vec<str> = []
+    for u in g.by_url.keys_view() { if g.by_url.lookup(u) == .Some(i) { urls.push(u.clone()) } }
+    for u in urls { let _ = g.by_url.remove(u) }
+    let rest: Vec<u64> = []
+    for k in g.of_file(g.modules[i].file) { if k != i { rest.push(k) } }
+    g.by_file.insert(g.modules[i].file.clone(), rest)
+}
+
 /// What `i` imports and accepts now. Gives back what nobody imports any more.
 pub fn Graph.link(mut g: Graph, i: u64, imported: Vec<u64>, accepted: Vec<u64>, self_accepting: bool) -> Vec<u64> {
     g.modules[i].self_accepting = self_accepting

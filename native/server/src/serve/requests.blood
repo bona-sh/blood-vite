@@ -1,0 +1,311 @@
+/// The middlewares of Vite, in its order. The first one that answers wins.
+namespace serve
+
+/// Who asked for a module.
+priv struct From { conn: u64, request: http.Request }
+
+priv enum Got {
+    Ready(graph.Built)
+    /// Another worker builds it, and this is done again after that.
+    Parked
+}
+
+/// `transformRequest`: the module of a URL, built when it is not or when its files are different.
+priv fn module(site: state.Site, asked: str, from: Option<From>) -> Got needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+    loop {
+        let id = state.State.id_of(asked) ?? (resolve.find(site, asked, "${site.config.root}/index.html")? ?? asked.clone())
+        let job = if from is .Some(f) { state.Job.Http { conn: f.conn, request: f.request.clone() } } else { state.Job.Warm(asked.clone()) }
+        match move state.State.begin(asked, id, false, move job) {
+            .Wait => return .Parked
+            .Ready(b) => {
+                if is_fresh(b.files) { return .Ready(b) }
+                state.State.stale(id)
+            }
+            .Go { turn } => {
+                let made = try { make(site, asked, id, from.is_some())? } catch {
+                    Missing { message } => { state.State.done(id, turn, .None); state.State.forget(id); fail Missing { message } }
+                    Denied { path } => { state.State.done(id, turn, .None); state.State.forget(id); fail Denied { path } }
+                    state.Unsupported { why } => { state.State.done(id, turn, .None); fail state.Unsupported { why } }
+                    state.Broken { message, id: file, frame, plugin, code, loc } => { state.State.done(id, turn, .None); fail state.Broken { message, id: file, frame, plugin, code, loc } }
+                }
+                state.State.done(id, turn, .Some(made.built.clone()))
+                for u in made.warm { state.State.later(.Warm(u.clone())) }
+                return .Ready(made.built)
+            }
+        }
+    }
+}
+
+/// A module that the page will ask for: `warmupRequest`
+priv fn warm(site: state.Site, asked: str) needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let t = site.term
+    try { let _ = module(site, asked, .None)? } catch {
+        state.Unsupported { why } => state.State.stop(why)
+        Denied { .. } => ()
+        Missing { message } => t.error("${t.stamp(.Error)} ${t.dim("(client)")} Pre-transform error: $message")
+        state.Broken { message, id, frame, plugin, code, loc } => {
+            let e = state.Broken { message, id, frame, plugin, code, loc }
+            t.error("${t.stamp(.Error)} ${t.dim("(client)")} ${error_text(t, "Pre-transform error: ${e.message}", e)}")
+        }
+    }
+}
+
+/// Does everything that there is to do, until the server ends.
+pub fn work(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    while state.State.next() is .Some(job) {
+        match move job {
+            .Http { conn, request } => {
+                if request.upgrade { handshake(site, conn, request); continue }
+                try { if answer(site, conn, request)? is .Some(a) { state.State.answer(conn, a.clone()) } } catch {
+                    state.Unsupported { why } => state.State.stop(why)
+                }
+            }
+            .Message { conn, message } => page_says(site, conn, message)
+            .Warm(asked) => warm(site, asked)
+        }
+    }
+}
+
+priv fn is_document(dest: str) -> bool { dest == "document" || dest == "iframe" || dest == "frame" || dest == "fencedframe" }
+
+/// `^https?:\/\/(?:(?:[^:]+\.)?localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$`
+priv fn is_local_origin(origin: str) -> bool {
+    let rest = if origin.starts_with("http://") { origin[7..].clone() } else if origin.starts_with("https://") { origin[8..].clone() } else { return false }
+    let end = if rest.starts_with("[::1]") { 5 } else { text.find(rest, ":") ?? rest.len() }
+    let host = rest[0..end]
+    if host != "[::1]" && host != "127.0.0.1" && host != "localhost" && !(host.ends_with(".localhost") && host.len() > 10) { return false }
+    if end == rest.len() { return true }
+    if rest.byte(end) != ':' || end + 1 == rest.len() { return false }
+    for i in end + 1..rest.len() { if !text.is_digit(rest.byte(i)) { return false } }
+    true
+}
+
+/// `isHostAllowed`
+priv fn is_host_allowed(c: conf.Config, given: Option<view str>) -> bool {
+    let .Some(raw) = given else { return true }
+    if c.all_hosts { return true }
+    let low = text.lower(raw)
+    if low.starts_with("file:") { return true }
+    if text.find(low, "-extension:") is .Some(at) && at > 0 { return true }
+    let host: str = text.trim(raw).to_owned()
+    if host.starts_with("[") {
+        let .Some(end) = text.find(host, "]") else { return false }
+        return (try std.sys.IpAddr.parse(host[1..end])).ok() is .Some(ip) && ip.family() == .V6
+    }
+    let name: str = host[0..text.find(host, ":") ?? host.len()].clone()
+    if (try std.sys.IpAddr.parse(name)).ok() is .Some(ip) && ip.family() == .V4 { return true }
+    if name == "localhost" || name.ends_with(".localhost") { return true }
+    for a in c.allowed_hosts {
+        if a == name { return true }
+        if a.starts_with(".") && (a[1..] == name || name.ends_with(a)) { return true }
+    }
+    false
+}
+
+/// `/:\d+$/` is not a part of the name.
+priv fn without_port(host: str) -> str {
+    let at = host.len()
+    while at > 0 && text.is_digit(host.byte(at - 1)) { at -= 1 }
+    if at > 0 && at < host.len() && host.byte(at - 1) == ':' { host[0..at - 1].clone() } else { host.clone() }
+}
+
+/// The answer to a request, or nothing when it is parked.
+priv fn answer(site: state.Site, conn: u64, r: http.Request) -> Option<http.Answer> needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Unsupported } {
+    let c = site.config
+    if r.target.contains("#") { return .Some(http.Answer { status: 400, length: .Chunked }) }
+    let vary: Vec<http.Header> = []
+    if c.cors {
+        let origin: str = r.value("origin").to_owned()
+        if c.cors_any { vary.push(http.Header { name: "Access-Control-Allow-Origin", value: "*" }) }
+        else {
+            if is_local_origin(origin) { vary.push(http.Header { name: "Access-Control-Allow-Origin", value: move origin }) }
+            vary.push(http.Header { name: "Vary", value: "Origin" })
+        }
+        if r.method == "OPTIONS" {
+            let a = http.Answer { status: 204, headers: move vary, length: .Own }
+            put(mut a, "Vary", if c.cors_any { "Access-Control-Request-Headers" } else { "Origin, Access-Control-Request-Headers" })
+            a.with("Access-Control-Allow-Methods", "GET,HEAD,PUT,PATCH,POST,DELETE")
+            let asked: str = r.value("access-control-request-headers").to_owned()
+            if !asked.is_empty() { a.with("Access-Control-Allow-Headers", asked) }
+            a.with("Content-Length", "0")
+            return .Some(move a)
+        }
+    }
+    if !is_host_allowed(c, r.header("host")) {
+        let host = text.quote(without_port(r.value("host").to_owned()))
+        let said = "Blocked request. This host ($host) is not allowed.\nTo allow this host, add $host to `server.allowedHosts` in vite.config.js."
+        let a = http.Answer { status: 403, headers: move vary, body: std.bytes.of_str(said), length: .Chunked }
+        a.with("Content-Type", "text/plain")
+        return .Some(move a)
+    }
+    let dest: str = r.value("sec-fetch-dest").to_owned()
+    if is_document(dest) { vary.push(http.Header { name: "Vary", value: "Sec-Fetch-Dest" }) }
+    let low = text.lower(url.clean(r.target).to_owned())
+    if low == "/__open-in-editor" || low.starts_with("/__open-in-editor/") || low.starts_with("/__open-in-editor.") {
+        if r.target.contains("?file=") || r.target.contains("&file=") { fail state.Unsupported { why: "opening a file in the editor" } }
+        return .Some(http.Answer { status: 500, headers: move vary, body: std.bytes.of_str("launch-editor-middleware: required query param \"file\" is missing.") })
+    }
+    if r.is("accept", "text/x-vite-ping") { return .Some(http.Answer { status: 204, headers: move vary, length: .Own }) }
+    // `public/`
+    if !url.is_import(r.target) && !url.is_internal(r.target) && !url.has_word(r.target, "url") {
+        let name: str = url.clean(r.target).to_owned()
+        name = (try url.decode(name)).ok() ?? name
+        if resolve.is_public(site, name) {
+            let sent = try { file(site, r, vary, c.public_dir, r.target, false)? } catch { Denied { .. } => .None }
+            if sent.is_some() { return sent }
+        }
+    }
+    let is_get = r.method == "GET" || r.method == "HEAD"
+    if is_get && r.target != "/" && r.target != "/favicon.ico" && !is_document(dest) {
+        match move transformed(site, conn, r, vary, dest)? {
+            .Answered(a) => return .Some(a)
+            .Waits => return .None
+            .Next => ()
+        }
+    }
+    try { if from_disk(site, r, vary)? is .Some(a) { return .Some(a.clone()) } } catch { Denied { path } => return .Some(restricted(site, vary, path)) }
+    let path = if is_get { page_of(site, r) } else { r.target.clone() }
+    let bare: str = url.clean(path).to_owned()
+    if bare.ends_with(".html") && dest != "script" {
+        try { if page(site, r, vary, bare)? is .Some(a) { return .Some(a.clone()) } } catch {
+            Denied { path } => return .Some(restricted(site, vary, path))
+            state.Unsupported { why } => fail state.Unsupported { why }
+        }
+    }
+    .Some(http.Answer { status: 404, headers: move vary })
+}
+
+priv enum Step {
+    Answered(http.Answer)
+    Waits
+    Next
+}
+
+/// `transformMiddleware`
+priv fn transformed(site: state.Site, conn: u64, r: http.Request, vary: Vec<http.Header>, dest: str) -> Step needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Unsupported } {
+    let t = site.term
+    let raw = url.without_timestamp(r.target)
+    let u = url.decode(raw) catch {
+        url.Bad { .. } => {
+            t.warn(t.yellow("Malformed URI sequence in request URL: $raw"))
+            return .Next
+        }
+    }
+    u = url.replace_first(u, "__x00__", "\0")
+    let bare: str = url.clean(u).to_owned()
+    if bare.ends_with(".map") {
+        let original = "${bare[0..bare.len() - 4]}${u[bare.len()..]}"
+        let .Some(b) = state.State.built(original) else { return .Next }
+        return match b.map {
+            .Json(m) => Step.Answered(send(site, r, vary, m, "application/json", text.etag(std.bytes.of_str(m)), "no-cache"))
+            .Empty => Step.Answered(send(site, r, vary, "{\"mappings\":\"\"}", "application/json", text.etag(std.bytes.of_str("{\"mappings\":\"\"}")), "no-cache"))
+            .Missing => Step.Next
+        }
+    }
+    warn_public(site, u)
+    if !(dest == "script" || url.is_js(u) || url.is_import(u) || url.is_css(u) || url.is_html_proxy(u)) { return .Next }
+    if url.is_import(u) { u = url.without(u, "import") }
+    u = url.unwrap_id(u)
+    if url.is_css(u) && r.value("accept").contains("text/css") && !url.is_direct(u) { u = url.inject(u, "direct") }
+    let got = try { module(site, u, .Some(From { conn, request: r.clone() }))? } catch {
+        Missing { .. } => return .Next
+        Denied { path } => return .Answered(restricted(site, vary, path))
+        state.Unsupported { why } => fail state.Unsupported { why }
+        state.Broken { message, id, frame, plugin, code, loc } => return .Answered(error_page(site, vary, state.Broken { message, id, frame, plugin, code, loc }))
+    }
+    let b = match move got {
+        .Parked => return .Waits
+        .Ready(b) => b
+    }
+    let is_css = url.is_css(u) && url.is_direct(u)
+    let cache = if url.has_version(u) { "max-age=31536000,immutable" } else { "no-cache" }
+    if r.is("if-none-match", b.etag) { return .Answered(http.Answer { status: 304, headers: vary.clone(), length: .Own }) }
+    let code = b.code.clone()
+    match b.map {
+        .Json(m) => code.push(maps.comment(m))
+        .Empty => ()
+        .Missing => if !is_css { code.push(maps.comment(maps.of_itself(b.code, url.base_name(raw).to_owned()))) }
+    }
+    .Answered(send(site, r, vary, code, if is_css { "text/css" } else { "text/javascript" }, b.etag, cache))
+}
+
+/// `send`
+priv fn send(site: state.Site, r: http.Request, vary: Vec<http.Header>, content: str, kind: str, etag: str, cache: str) -> http.Answer {
+    if r.is("if-none-match", etag) { return http.Answer { status: 304, headers: vary.clone(), length: .Own } }
+    let a = http.Answer { status: 200, headers: vary.clone() }
+    put(mut a, "Content-Type", kind)
+    put(mut a, "Cache-Control", cache)
+    put(mut a, "Etag", etag)
+    put_all(mut a, site.config.headers)
+    if r.method != "HEAD" { a.body = std.bytes.of_str(content) }
+    a
+}
+
+/// `warnAboutExplicitPublicPathInUrl`
+priv fn warn_public(site: state.Site, u: str) needs { std.sys.Stdio } {
+    let c = site.config
+    let t = site.term
+    if c.public_dir.is_empty() || !c.public_dir.starts_with("${c.root}/") { return }
+    let path = "${c.public_dir[c.root.len()..]}/"
+    if !u.starts_with(path) { return }
+    let said: str = ""
+    if url.is_import(u) {
+        let raw = url.without(u, "import")
+        if url.has_word(u, "url") {
+            said = "Assets in the public directory are served at the root path.\nInstead of ${t.cyan(raw)}, use ${t.cyan(url.replace_first(raw, path, "/"))}."
+        } else {
+            said = "Assets in public directory cannot be imported from JavaScript.\nIf you intend to import that asset, put the file in the src directory, and use ${t.cyan(url.replace_first(raw, path, "/src/"))} instead of ${t.cyan(raw)}.\nIf you intend to use the URL of that asset, use ${t.cyan(url.inject(url.replace_first(raw, path, "/"), "url"))}."
+        }
+    } else {
+        said = "Files in the public directory are served at the root path.\nInstead of ${t.cyan(u)}, use ${t.cyan(url.replace_first(u, path, "/"))}."
+    }
+    t.warn(t.yellow(said))
+}
+
+/// `serveRawFsMiddleware` and `serveStaticMiddleware`
+priv fn from_disk(site: state.Site, r: http.Request, vary: Vec<http.Header>) -> Option<http.Answer> needs { state.State, std.sys.Fs } fails { Denied } {
+    let u = r.target
+    let bare: str = url.clean(u).to_owned()
+    if u.starts_with("/@fs/") {
+        // `new URL` takes the `..` out before `/@fs/` goes.
+        let path = url.decode(url.normalize(bare)) catch { url.Bad { .. } => return .None }
+        if !path.starts_with("/@fs/") { return .None }
+        return file(site, r, vary, "/", "/${url.encode(path[5..])}", true)?
+    }
+    if bare.ends_with("/") || url.extension(bare) == ".html" || url.is_internal(u) || u.starts_with("//") { return .None }
+    let path = url.decode(url.normalize(bare)) catch { url.Bad { .. } => return .None }
+    let asked = u.clone()
+    let root = site.config.root
+    for a in site.config.aliases {
+        if path != a.find && !path.starts_with("${a.find}/") { continue }
+        let to = "${a.to}${path[a.find.len()..]}"
+        asked = url.encode(if to.starts_with("$root/") { to[root.len()..].clone() } else { to })
+        if !asked.starts_with("/") { asked = "/$asked" }
+        break
+    }
+    file(site, r, vary, root, asked, true)?
+}
+
+/// `htmlFallbackMiddleware`: which page a target means.
+priv fn page_of(site: state.Site, r: http.Request) -> str needs { std.sys.Fs } {
+    let accept: str = r.value("accept").to_owned()
+    if r.target == "/favicon.ico" || !(accept.is_empty() || accept.contains("text/html") || accept.contains("*/*")) { return r.target.clone() }
+    let u: str = url.clean(r.target).to_owned()
+    let path = url.decode_component(u) catch { url.Bad { .. } => return r.target.clone() }
+    if path.contains("\0") { return "/index.html" }
+    let more = if path.ends_with(".html") { "" } else if path.ends_with("/") { "index.html" } else { ".html" }
+    let full = std.path.OsPath.from_str(url.normalize("${site.config.root}/$path$more"))
+    if (try std.sys.Fs.stat_follow_os(full)).is_ok() { "$u$more" } else { "/index.html" }
+}
+
+/// `indexHtmlMiddleware`
+priv fn page(site: state.Site, r: http.Request, vary: Vec<http.Header>, path: str) -> Option<http.Answer> needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Denied, state.Unsupported } {
+    let name = url.decode_component(path) catch { url.Bad { .. } => return .None }
+    if name.contains("\0") { return .None }
+    let full = if name.starts_with("/@fs/") { url.normalize(name[4..].clone()) } else { url.normalize("${site.config.root}/$name") }
+    if !check_access(site, full)? { return .None }
+    let bytes = (try std.sys.Fs.read(full)).ok() ?? { return .None }
+    let made = html.transform(site, path, r.target, full, std.text.from_utf8_lossy(bytes.view_of()))?
+    for u in made.warm { state.State.later(.Warm(u.clone())) }
+    .Some(send(site, r, vary, made.html, "text/html", text.etag(std.bytes.of_str(made.html)), "no-cache"))
+}

@@ -1,0 +1,111 @@
+namespace serve
+
+/// Sets a header, or takes the place of the one that is there.
+priv fn put(mut a: http.Answer, name: str, value: str) {
+    let wanted = text.lower(name)
+    for i in 0..a.headers.len() { if text.lower(a.headers[i].name) == wanted { a.headers[i].value = value.clone(); return } }
+    a.with(name, value)
+}
+
+priv fn put_all(mut a: http.Answer, v: conf.Vars) { for i in 0..v.names.len() { put(mut a, v.names[i], v.values[i]) } }
+
+/// `parseInt`
+priv fn number(s: str) -> u64 {
+    let t = text.trim(s)
+    let n: u64 = 0
+    for i in 0..t.len() {
+        if !text.is_digit(t.byte(i)) || n > 1000000000000000 { break }
+        n = n * 10 + (t.byte(i) - '0').to_u64()
+    }
+    n
+}
+
+/// A file of `dir`, as `sirv` answers with it. `asked` is a target, still encoded. Nothing when there is
+/// no such file. `checked` for what `server.fs` has a say in.
+priv fn file(site: state.Site, r: http.Request, vary: Vec<http.Header>, dir: str, asked: str, checked: bool) -> Option<http.Answer> needs { state.State, std.sys.Fs } fails { Denied } {
+    let end: u64 = if asked.len() > 1 { 1 } else { asked.len() }
+    while end < asked.len() && asked.byte(end) != '?' && asked.byte(end) != '#' { end += 1 }
+    let path: str = asked[0..end].clone()
+    path = (try url.decode(path)).ok() ?? path
+    if path.contains("\0") { return .None }
+    let bare = if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
+    let inside = if dir.ends_with("/") { dir.clone() } else { "$dir/" }
+    for name in [bare, "$bare/index"] {
+        if name.is_empty() { continue }
+        let full = url.normalize("$inside/$name")
+        if !full.starts_with(inside) { continue }
+        let s = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full))).ok() ?? { continue }
+        if s.kind != .File { continue }
+        if checked && !check_access(site, full)? { continue }
+        return send_file(site, r, vary, path, name, full, s)
+    }
+    .None
+}
+
+priv fn send_file(site: state.Site, r: http.Request, vary: Vec<http.Header>, path: str, name: str, full: str, s: std.sys.Stat) -> Option<http.Answer> needs { std.sys.Fs } {
+    let ms = (s.modified.ns + 500000) / 1000000
+    let etag = "W/\"${s.len}-$ms\""
+    if r.is("if-none-match", etag) { return .Some(http.Answer { status: 304, headers: vary.clone(), length: .Own }) }
+    let a = http.Answer { status: 200, headers: vary.clone(), length: .Own }
+    // `.ts` is a kind of video otherwise.
+    for end in [".js", ".jsx", ".ts", ".tsx", ".cjs", ".cts", ".mjs", ".mts"] { if path.ends_with(end) { put(mut a, "Content-Type", "text/javascript") } }
+    put_all(mut a, site.config.headers)
+    let given = http.Answer { status: 200, headers: a.headers.clone() }
+    let packed = if name.ends_with(".gz") { "gzip" } else if name.ends_with(".br") { "br" } else { "" }
+    let kind = mime.of(if packed.is_empty() { name.clone() } else { name[0..name.len() - 3].clone() }) ?? ""
+    if kind == "text/html" { kind = "text/html;charset=utf-8" }
+    let from: u64 = 0
+    let to = s.len
+    let range: str = r.value("range").to_owned()
+    let more: Vec<http.Header> = []
+    if !range.is_empty() {
+        let part = url.replace_first(range, "bytes=", "")
+        let dash = text.find(part, "-") ?? part.len()
+        from = number(part[0..dash])
+        let last = if dash < part.len() { number(part[dash + 1..]) } else { 0 }
+        if from >= s.len {
+            put(mut a, "Content-Range", "bytes */${s.len}")
+            a.status = 416
+            a.length = .Added
+            return .Some(move a)
+        }
+        to = if last == 0 || last >= s.len { s.len } else { last + 1 }
+        if to <= from { to = s.len }
+        a.status = 206
+        more.push(http.Header { name: "Content-Range", value: "bytes $from-${to - 1}/${s.len}" })
+        more.push(http.Header { name: "Accept-Ranges", value: "bytes" })
+    }
+    let body: Vec<u8> = []
+    if r.method != "HEAD" {
+        if a.status == 206 {
+            let part = try {
+                let fd = std.sys.Fs.open(full, .Read)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.read_exact_at(fd, from, to - from)?
+            }
+            body = part.ok() ?? { return .None }
+        } else {
+            body = (try std.sys.Fs.read(full)).ok() ?? { return .None }
+            // It can have grown.
+            to = body.len()
+        }
+    }
+    // What was set before stays.
+    a.with("Content-Length", "${to - from}")
+    a.with("Content-Type", kind)
+    a.with("Last-Modified", http.date_of(ms / 1000))
+    if !packed.is_empty() { a.with("Content-Encoding", packed) }
+    a.with("ETag", etag)
+    a.with("Cache-Control", "no-cache")
+    for h in more { a.with(h.name, h.value) }
+    let unique = http.Answer { status: a.status, length: .Own, body: move body }
+    for h in a.headers { put(mut unique, h.name, given_value(given, h)) }
+    .Some(move unique)
+}
+
+/// The value that a header had already, or its own.
+priv fn given_value(given: http.Answer, h: http.Header) -> str {
+    let wanted = text.lower(h.name)
+    for g in given.headers { if text.lower(g.name) == wanted { return g.value.clone() } }
+    h.value.clone()
+}

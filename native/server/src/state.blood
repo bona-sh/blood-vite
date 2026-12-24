@@ -77,6 +77,8 @@ pub shareable service State {
     fn done(id: str, turn: u64, move built: Option<graph.Built>)
     /// The files of a module changed.
     fn stale(id: str)
+    /// There is no such module after all.
+    fn forget(id: str)
     fn enter(asked: str, id: str, known: bool) -> Entered
     fn url_of(id: str) -> Option<str>
     /// What a module imports and accepts, by URL. Gives back the URLs that nobody imports any more.
@@ -101,6 +103,8 @@ pub shareable service State {
     fn say_to(conn: u64, message: str)
     /// The error that no page was told yet.
     fn waiting_error() -> Option<str>
+    /// Is it the first time that somebody asks for `what`?
+    fn first(what: str) -> bool
     /// The server ends, because of this.
     fn stop(why: str)
 }
@@ -116,6 +120,7 @@ priv struct Data {
     urgent_at: u64
     warm_at: u64
     allowed: Set<str>
+    said: Set<str>
     inlines: Map<str, Inline>
     replies: Vec<http.Reply>
     sockets: u64
@@ -135,7 +140,7 @@ priv fn take_job(mut list: Vec<Job>, mut at: u64) -> Option<Job> {
 pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     defer std.sys.Waker.release(move waker)
     let data: std.sync.Shared<std.sync.Mutex<Data>> = std.sync.Shared.new_mutex<Data>(Data {
-        graph: graph.Graph.new(), waiting: Map.new(), urgent: [], warm: [], urgent_at: 0, warm_at: 0, allowed: Set.new(), inlines: Map.new()
+        graph: graph.Graph.new(), waiting: Map.new(), urgent: [], warm: [], urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
         replies: [], sockets: 0, error: .None
     })
     let ticks: std.sync.Channel<u8> = std.sync.Channel.new<u8>(0)
@@ -186,6 +191,8 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         for _ in 0..n { let _ = ticks.try_send(1) }
     }
     fn stale(id: str) { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_id(id) is .Some(i) { d.graph.modules[i].built = .None; d.graph.modules[i].turn += 1 } } }
+    fn forget(id: str) { std.sync.Shared.with_mutex(data) { mut d => d.graph.forget(id) } }
+    fn first(what: str) -> bool { std.sync.Shared.with_mutex(data) { mut d => d.said.insert(what.clone()) } }
     fn enter(asked: str, id: str, known: bool) -> Entered {
         std.sync.Shared.with_mutex(data) { mut d => {
             let i = d.graph.enter(asked, id, known)

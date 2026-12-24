@@ -1,0 +1,118 @@
+/// Vite's WebSocket: who may have one, and what a page says over it.
+namespace serve
+
+/// The token of the page, without telling by the time it takes how much of it is right.
+priv fn has_token(site: state.Site, target: str) -> bool {
+    let token = site.config.token
+    let query = if text.find(target, "?") is .Some(at) { target[at + 1..].clone() } else { "" }
+    for part in query.split("&") {
+        if !part.starts_with("token=") { continue }
+        let given = url.decode_component(part[6..].clone()) catch { url.Bad { .. } => return false }
+        if given.len() != token.len() { return false }
+        let differs: u8 = 0
+        for i in 0..given.len() { differs = differs | (given.byte(i) ^ token.byte(i)) }
+        return differs == 0
+    }
+    false
+}
+
+/// 16 bytes in base64
+priv fn is_key(key: str) -> bool {
+    if key.len() != 24 || !key.ends_with("==") { return false }
+    for i in 0..22 { let b = key.byte(i); if (!text.is_word(b) || b == '_') && b != '+' && b != '/' { return false } }
+    true
+}
+
+priv fn handshake(site: state.Site, conn: u64, r: http.Request) needs { state.State } {
+    let protocol: str = r.value("sec-websocket-protocol").to_owned()
+    let is_ping = protocol == "vite-ping"
+    if (!is_ping && protocol != "vite-hmr") || url.normalize(url.clean(r.target).to_owned()) != site.config.base {
+        state.State.answer(conn, http.Answer { status: 0, then: .Silence })
+        return
+    }
+    let key: str = r.value("sec-websocket-key").to_owned()
+    let version: str = r.value("sec-websocket-version").to_owned()
+    let wrong = if r.method != "GET" { "Invalid HTTP method" }
+        else if text.lower(r.value("upgrade")) != "websocket" { "Invalid Upgrade header" }
+        else if !is_key(key) { "Missing or invalid Sec-WebSocket-Key header" }
+        else if version != "13" && version != "8" { "Missing or invalid Sec-WebSocket-Version header" }
+        else if !is_ping && (!is_host_allowed(site.config, r.header("host")) || (!r.value("origin").is_empty() && !has_token(site, r.target))) { "Bad Request" }
+        else { "" }
+    if !wrong.is_empty() {
+        let a = http.Answer { status: if r.method != "GET" { 405 } else { 400 }, body: std.bytes.of_str(wrong), then: .Close }
+        a.with("Content-Type", "text/html")
+        state.State.answer(conn, move a)
+        return
+    }
+    let a = http.Answer { status: 101, then: if is_ping { .Goodbye } else { .Socket } }
+    a.with("Upgrade", "websocket")
+    a.with("Connection", "Upgrade")
+    a.with("Sec-WebSocket-Accept", ws.accept_key(key))
+    a.with("Sec-WebSocket-Protocol", protocol)
+    state.State.answer(conn, move a)
+    if is_ping { return }
+    state.State.say_to(conn, "{\"type\":\"connected\"}")
+    if state.State.waiting_error() is .Some(e) { state.State.say_to(conn, e) }
+}
+
+/// What a page may write to the terminal: colours, but nothing that rings a bell or fills the clipboard.
+priv fn harmless(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        // U+0080 to U+009F
+        if b == 0xc2 && i + 1 < s.len() && s.byte(i + 1) < 0xa0 {
+            out.push_str("\\x")
+            out.push_str(text.hex(s.byte(i + 1).to_u64()))
+            i += 2
+            continue
+        }
+        if b == 7 { out.push_str("\\x07"); i += 1; continue }
+        if b == 27 {
+            let j = i + 1
+            if j < s.len() && s.byte(j) == '[' {
+                j += 1
+                while j < s.len() && (text.is_digit(s.byte(j)) || s.byte(j) == ';') { j += 1 }
+                if j < s.len() && s.byte(j) == 'm' { out.push_byte(b); i += 1; continue }
+            }
+            out.push_str("\\x1b")
+            i += 1
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    text.of(move out)
+}
+
+/// A message of a page. What is not known is nothing, as in Vite.
+priv fn page_says(site: state.Site, _conn: u64, message: str) needs { std.sys.Stdio, std.sys.Clock } {
+    let .Ok(v) = try std.json.Value.parse(message) else { return }
+    if text_at(v, "type") != "custom" || text_at(v, "event") != "vite:forward-console" { return }
+    let .Some(said) = v.get_view("data") else { return }
+    let .Some(data) = said.get_view("data") else { return }
+    let kind = text_at(said, "type")
+    let t = site.term
+    if kind == "error" || kind == "unhandled-rejection" {
+        let title = if kind == "error" { "[Unhandled error]" } else { "[Unhandled rejection]" }
+        let out = t.red("$title ${t.bold(text_at(data, "name"))}: ${text_at(data, "message")}\n")
+        // The lines as the browser has them: the ones of the source are not looked up.
+        for l in text.lines(text_at(data, "stack")) {
+            let line: str = text.trim(l).to_owned()
+            if line.starts_with("at ") { out.push(" > ${line[3..]}\n") }
+        }
+        t.error("${t.stamp(.Error)} ${harmless(out)}")
+        return
+    }
+    let level = text_at(data, "level")
+    let out = harmless("${t.dim("[console.$level]")} ${text_at(data, "message")}")
+    if level == "error" { t.error("${t.stamp(.Error)} $out") }
+    else if level == "warn" { t.warn("${t.stamp(.Warn)} $out") }
+    else { t.info("${t.stamp(.Info)} $out") }
+}
+
+priv fn text_at(v: std.json.Value, name: str) -> str {
+    let .Some(x) = v.get_view(name) else { return "" }
+    x.as_str() ?? ""
+}

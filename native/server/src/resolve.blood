@@ -27,7 +27,7 @@ priv fn replace_start(path: str) -> str { if path.starts_with("/") { path[1..].c
 priv fn is_bare(spec: str) -> bool { !spec.starts_with("/") && !spec.starts_with(".") && !spec.starts_with("#") && !spec.contains("\0") }
 
 /// The id of what `spec` means in `importer`, or nothing when it is not there.
-pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { tools.Native } fails { state.Unsupported } {
+pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { tools.Native, std.sys.Fs } fails { state.Unsupported } {
     let wanted = alias(site.config, spec) ?? spec.clone()
     // `vite:html-inline-proxy` and `vite:asset` keep what is theirs.
     if url.is_html_proxy(wanted) { return .Some(wanted) }
@@ -48,8 +48,25 @@ pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Imp
     .Some(r.id.clone())
 }
 
-/// `checkPublicFile`: is it a file of `public/`?
-pub fn is_public(site: state.Site, asked: str) -> bool { asked.starts_with("/") && site.publics.contains(url.clean(asked).to_owned()) }
+/// `checkPublicFile`: is it a file of `public/`? The names were read at the start, a file may be new.
+pub fn is_public(site: state.Site, asked: str) -> bool needs { std.sys.Fs } {
+    let dir = site.config.public_dir
+    if dir.is_empty() || !asked.starts_with("/") || asked.contains("\0") { return false }
+    let name = url.normalize(url.clean(asked).to_owned())
+    if site.publics.contains(name) { return true }
+    if name.ends_with("/") || !conf.is_file("$dir$name") { return false }
+    // macOS finds `/A.png` when it is `/a.png`. Vite does not.
+    let at = dir
+    let rest: str = name[1..].clone()
+    for part in rest.split("/") {
+        let there = false
+        let list: Vec<std.sys.DirEntry> = std.sys.Fs.list(at) catch { std.sys.IoError { .. } => return false }
+        for e in list { if e.name == part { there = true } }
+        if !there { return false }
+        at = "$at/$part"
+    }
+    true
+}
 
 /// `resolvedIdToModuleUrl`
 pub fn module_url(c: conf.Config, id: str) -> str needs { std.sys.Fs } {
