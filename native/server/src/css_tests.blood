@@ -20,12 +20,16 @@ priv fn test_site(root: str, aliases: Vec<conf.Alias> = []) -> state.Site needs 
     }
 }
 
-test "check_supported accepts plain CSS, @import, url(), image-set(), and .module.css; refuses preprocessors" {
+test "check_supported accepts plain CSS, Sass/SCSS, @import, url(), image-set(), and .module.css/.module.scss; refuses less/styl" {
     check_supported("/a.css", "a { color: red }")?
     check_supported("/a.css", "@import './b.css';")?
     check_supported("/a.css", "a { background: url(b.png); background-image: image-set('a.png' 1x); }")?
     check_supported("/a.module.css", ".title { color: red }")?
-    for (id, source) in [("/a.scss", ""), ("/a.less", ""), ("/a.styl", ""), ("/a.css", "a { background: data-uri('x.png') }")] {
+    check_supported("/a.scss", "$$c: red; .a { color: $$c }")?
+    check_supported("/a.sass", "$$c: red\n.a\n  color: $$c\n")?
+    check_supported("/a.module.scss", ".title { color: red }")?
+    check_supported("/a.module.sass", ".title\n  color: red\n")?
+    for (id, source) in [("/a.less", ""), ("/a.styl", ""), ("/a.css", "a { background: data-uri('x.png') }")] {
         assert (try check_supported(id, source)).is_err()
     }
 }
@@ -315,6 +319,115 @@ test "CSS modules reject unclosed blocks and unexpected closing braces while ign
                 state.Unsupported { .. } => Compiled { code: "", exports: [], deps: [] }
             }
             assert msg2.contains("Unexpected }")
+        }
+    }
+}
+
+test "native Sass/SCSS: .scss, .sass indented, _partial @use/@import, .module.scss, url() SVG inline, HMR deps, error 500, and recursion safety" {
+    provide { std.sys.Host, tools.Native } {
+        let dir = std.r#test.TempDir.with_prefix("bv-css-sass-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        write_file(root, "src/_vars.scss", "$$brand: #2563eb;\n$$gap: 8px;\n")?
+        write_file(root, "src/mixins/_index.scss", "@mixin box($$p) { padding: $$p; }\n")?
+        write_file(root, "src/legacy.scss", "$$legacy-color: #16a34a;\n")?
+        write_file(root, "src/icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>")?
+        write_file(root, "src/pic.png", "png")?
+        let site = test_site(root)?
+        let poller = std.sys.Poll.open()?
+        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+        provide { state.Live(move waker) } {
+            // 1. .scss with @use partial + index + @import + url() + <4KB SVG inlining
+            let scss_src = """
+                @use './vars';
+                @use './mixins';
+                @import './legacy';
+                .hero {
+                  @include mixins.box(vars.$$gap);
+                  color: vars.$$brand;
+                  border-color: $$legacy-color;
+                  background: url('./icon.svg');
+                  &-img { background-image: url('./pic.png'); }
+                }
+"""
+            let files: Vec<graph.Stamp> = []
+            let scss_id = "$root/src/app.scss"
+            let res = compile(site, scss_id, scss_src, mut files)?
+            assert res.code.contains(".hero {")
+            assert res.code.contains("padding: 8px;")
+            assert res.code.contains("color: #2563eb;")
+            assert res.code.contains("border-color: #16a34a;")
+            assert res.code.contains(".hero-img {")
+            assert res.code.contains("data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'")
+            assert res.code.contains("/src/pic.png")
+            assert res.deps.contains("$root/src/_vars.scss")
+            assert res.deps.contains("$root/src/mixins/_index.scss")
+            assert res.deps.contains("$root/src/legacy.scss")
+            assert res.deps.contains("$root/src/icon.svg")
+            assert res.deps.contains("$root/src/pic.png")
+            assert files.len() >= 5
+
+            // 2. HMR graph: editing _vars.scss updates importing app.scss!
+            let _ = state.State.enter("/src/app.scss", scss_id, false)
+            let dep_urls: Vec<str> = []
+            for d in res.deps {
+                let u = resolve.module_url(site.config, d)
+                let _ = state.State.enter(u, d, true)
+                dep_urls.push(u)
+            }
+            let _ = state.State.link(scss_id, dep_urls, [], [], true, 1000)
+            match state.State.change(.Update, "$root/src/_vars.scss", "src/_vars.scss", 2000) {
+                .Update { paths, .. } => assert paths.contains("/src/app.scss")
+                _ => assert false
+            }
+
+            // 3. Indented .sass syntax
+            let sass_src = "@use './vars'\n.panel\n  color: vars.$$brand\n  &:hover\n    opacity: 0.9\n"
+            let sfiles: Vec<graph.Stamp> = []
+            let sres = compile(site, "$root/src/panel.sass", sass_src, mut sfiles)?
+            assert sres.code.contains(".panel {") && sres.code.contains("color: #2563eb;")
+            assert sres.code.contains(".panel:hover {") && sres.deps.contains("$root/src/_vars.scss")
+
+            // 4. .module.scss -> Sass compiled first, then scoped by Lightning CSS
+            let mod_src = "@use './vars';\n.card {\n  color: vars.$$brand;\n  .title { font-weight: bold; }\n}\n"
+            let mfiles: Vec<graph.Stamp> = []
+            let mres = compile(site, "$root/src/Card.module.scss", mod_src, mut mfiles)?
+            assert mres.code.contains("color: #2563eb") && mres.deps.contains("$root/src/_vars.scss")
+            let has_card = false
+            let has_title = false
+            for e in mres.exports {
+                if e.key == "card" && e.value != "card" { has_card = true }
+                if e.key == "title" && e.value != "title" { has_title = true }
+            }
+            assert has_card && has_title
+
+            // 5. Syntax/undefined-variable error -> state.Broken with plugin vite:css
+            let err_plugin: str = ""
+            let err_msg: str = ""
+            let err_line: u64 = 0
+            let _ = compile(site, "$root/src/broken.scss", ".a {\n  color: $$undefined-var;\n}\n", mut mfiles) catch {
+                state.Broken { plugin, message, loc, .. } => {
+                    err_plugin = plugin
+                    err_msg = message
+                    if loc is .Some(l) { err_line = l.line }
+                    Compiled { code: "", exports: [], deps: [] }
+                }
+                state.Unsupported { .. } => Compiled { code: "", exports: [], deps: [] }
+            }
+            assert err_plugin == "vite:css" && err_msg.contains("Undefined variable") && err_line == 2
+
+            // 6. Infinite recursive mixin fails cleanly with state.Broken instead of crashing (OJ trap #53)
+            let rec_plugin: str = ""
+            let rec_msg: str = ""
+            let _ = compile(site, "$root/src/rec.scss", "@mixin boom { @include boom; }\n.x { @include boom; }\n", mut mfiles) catch {
+                state.Broken { plugin, message, .. } => {
+                    rec_plugin = plugin
+                    rec_msg = message
+                    Compiled { code: "", exports: [], deps: [] }
+                }
+                state.Unsupported { .. } => Compiled { code: "", exports: [], deps: [] }
+            }
+            assert rec_plugin == "vite:css" && rec_msg.contains("Maximum call stack size exceeded")
         }
     }
 }

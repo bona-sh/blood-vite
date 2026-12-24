@@ -24,6 +24,7 @@ oxc_resolver = { version = "=11.25.0", features = ["yarn_pnp"] }
 oxc_sourcemap = "=11.0.0"
 # The crate that npm's lightningcss 1.33.0 is published from.
 lightningcss = "=1.0.0-alpha.72"
+grass_compiler = "0.13.4"
 parcel_sourcemap = "2.1.1"
 anyhow = "1"
 arcstr = "1"

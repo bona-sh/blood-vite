@@ -129,16 +129,17 @@ test "other hosts are turned away, other origins get no permission" {
 test "what is not built here is refused, never served" {
     provide { std.sys.Host, tools.Native } {
         let got = answers([
-            ("index.html", "<p>x</p>"), ("a.scss", "$$x: 1;"), ("b.module.css", ".a { color: red }"), ("c.css", "@import './d.css';\n.c { color: green }"), ("d.css", ".d { color: blue }\n")
+            ("index.html", "<p>x</p>"), ("a.less", "@x: 1;"), ("s.scss", "$$c: red; .s { color: $$c; }"), ("b.module.css", ".a { color: red }"), ("c.css", "@import './d.css';\n.c { color: green }"), ("d.css", ".d { color: blue }\n")
             ("e.ts", "const m = import.meta.glob('./*.css')\n"), ("f.ts", "new Worker(new URL('./w.ts', import.meta.url))\n"), ("w.ts", ""), ("g.vue", "<template/>")
             ("h.ts", "import './g.vue'\n"), ("i.ts", "import d from './j.json5'\nconsole.log(d)\n"), ("j.json5", "{}")
         ], [
-            Ask { target: "/a.scss?import" }
+            Ask { target: "/a.less?import" }
             Ask { target: "/j.json5?import" }
             Ask { target: "/b.module.css?import" }
             Ask { target: "/c.css?import" }
             Ask { target: "/e.ts" }
             Ask { target: "/f.ts" }
+            Ask { target: "/s.scss?import" }
         ])?
         assert got[0].starts_with("refused: ")
         assert got[1].starts_with("refused: ")
@@ -146,6 +147,7 @@ test "what is not built here is refused, never served" {
         assert got[3].starts_with("200 ") && got[3].contains(".d { color: blue }") && got[3].contains("import.meta.hot.accept()")
         assert got[4].starts_with("200 ") && got[4].contains("Object.assign({")
         assert got[5].starts_with("200 ") && got[5].contains("?worker_file&type=classic")
+        assert got[6].starts_with("200 ") && got[6].contains("color: red;") && got[6].contains("import.meta.hot.accept()")
     }
 }
 

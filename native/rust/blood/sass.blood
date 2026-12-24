@@ -1,0 +1,30 @@
+/// Native Sass / SCSS compilation (`grass_compiler`).
+namespace tools
+
+/// The result of compiling a `.scss` or `.sass` stylesheet.
+pub struct Sass {
+    /// Compiled CSS text.
+    css: str
+    /// Files read via `@use`, `@forward`, and `@import`, for HMR tracking.
+    deps: Vec<str>
+    /// Warnings as JSON: see `tools.problems`.
+    problems: str
+}
+
+/// Compiles a `.scss` or `.sass` stylesheet natively. `options` is JSON matching
+/// `native/rust/src/sass.rs` (`loadPaths`, `syntax`, `style`, `quiet`, `aliases`), or empty.
+pub fn sass(name: str, source: str, options: str = "") -> Sass needs { Native } fails { Failed } {
+    let reply = Native.sass_compile(name, source, options)
+    defer Native.free(reply)
+    check(reply)?
+    let deps: Vec<str> = []
+    let listed = text_of(reply, FILES)
+    for file in listed.split("\0") {
+        if !file.is_empty() { deps.push(file.clone()) }
+    }
+    Sass {
+        css: text_of(reply, CODE)
+        deps
+        problems: text_of(reply, DIAGNOSTICS)
+    }
+}

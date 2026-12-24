@@ -33,4 +33,5 @@ pub shareable extern service Native {
     fn answer(answer: u64, text: u32, value: [u8]) -> bool = "bv_answer"
 
     fn css(name: [u8], source: [u8], options: [u8]) -> u64 = "bv_css"
+    fn sass_compile(name: [u8], source: [u8], options: [u8]) -> u64 = "bv_sass_compile"
 }
