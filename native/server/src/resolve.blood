@@ -5,7 +5,10 @@ namespace resolve
 pub fn options(c: conf.Config) -> str {
     let root = text.quote(c.root)
     let tsconfig_paths = if c.tsconfig_paths || !c.tsconfig_paths_plugin.is_empty() { "true" } else { "false" }
-    "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false,\"tsconfigPaths\":$tsconfig_paths},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+    let has_svelte = !c.svelte.is_empty()
+    let main_fields = if has_svelte { "[\"svelte\",\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"]" } else { "[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"]" }
+    let conditions = if has_svelte { "[\"module\",\"browser\",\"development|production\",\"svelte\"]" } else { "[\"module\",\"browser\",\"development|production\"]" }
+    "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":$main_fields,\"conditions\":$conditions,\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false,\"tsconfigPaths\":$tsconfig_paths},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
 }
 
 /// What an alias makes of `spec`, or nothing when none is for it.
@@ -70,6 +73,23 @@ pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Imp
     if !c.react.is_empty() {
         if spec == react.RUNTIME { return .Some(spec.clone()) }
         if spec == react.PREAMBLE || spec == "\0${react.PREAMBLE}" { return .Some("\0${react.PREAMBLE}") }
+    }
+    if !c.svelte.is_empty() && url.is_svelte_style(spec) {
+        let clean = url.clean(spec).to_owned()
+        let query: str = spec[clean.len()..].clone()
+        if clean.starts_with("/@fs/") {
+            let abs: str = clean[4..].clone()
+            if conf.is_file(abs) { return .Some("$abs$query") }
+        }
+        if clean.starts_with("/") {
+            if conf.is_file(clean) { return .Some(spec.clone()) }
+            let in_root = "${c.root}$clean"
+            if conf.is_file(in_root) { return .Some("$in_root$query") }
+        }
+        if clean.starts_with(".") && importer.starts_with("/") {
+            let abs = conf.resolve_path(url.dir(url.clean(importer)).to_owned(), clean)
+            if conf.is_file(abs) { return .Some("$abs$query") }
+        }
     }
     if !c.tanstack_start.is_empty() {
         if spec == tanstack.DEV_CLIENT_ENTRY || spec == tanstack.DEV_CLIENT_ENTRY_VIRTUAL { return .Some(tanstack.DEV_CLIENT_ENTRY_VIRTUAL) }

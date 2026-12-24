@@ -101,15 +101,85 @@ pub fn deps_hook(user: u64, asked: u32, a: [u8], b: [u8], flags: u32, answer: u6
     tools.NO_ANSWER
 }
 
+priv fn is_ws(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+priv fn in_comment_at(code: str, target: u64) -> bool {
+    let i: u64 = 0
+    while i < target {
+        let b = code.byte(i)
+        if b == '/' && i + 1 < code.len() {
+            let next = code.byte(i + 1)
+            if next == '/' {
+                i += 2
+                while i < code.len() && code.byte(i) != '\n' { i += 1 }
+                if i >= target { return true }
+                continue
+            }
+            if next == '*' {
+                i += 2
+                while i + 1 < code.len() && !(code.byte(i) == '*' && code.byte(i + 1) == '/') { i += 1 }
+                i = if i + 1 < code.len() { i + 2 } else { code.len() }
+                if i > target { return true }
+                continue
+            }
+        }
+        if b == '\'' || b == '"' || b == '`' {
+            let q = b
+            i += 1
+            while i < code.len() && code.byte(i) != q {
+                if code.byte(i) == '\\' && i + 1 < code.len() { i += 2; continue }
+                i += 1
+            }
+            if i < code.len() { i += 1 }
+            if i > target { return true }
+            continue
+        }
+        i += 1
+    }
+    false
+}
+
 /// Is there `new URL("...", import.meta.url)`? Then Vite writes a path from the bundle to the file.
 priv fn has_new_url(code: str) -> bool {
     let from: u64 = 0
     while text.find(code, "import.meta.url", from) is .Some(at) {
         from = at + 15
-        // `new URL(`, a string without its own quotes in it, `,`
         let i = at
-        while i > 0 && (code.byte(i - 1) == ' ' || code.byte(i - 1) == '\n' || code.byte(i - 1) == '\t' || code.byte(i - 1) == '\r') { i -= 1 }
-        if i > 0 && code.byte(i - 1) == ',' { return true }
+        while i > 0 && is_ws(code.byte(i - 1)) { i -= 1 }
+        if i == 0 || code.byte(i - 1) != ',' { continue }
+        i -= 1
+        while i > 0 && is_ws(code.byte(i - 1)) { i -= 1 }
+        if i == 0 { continue }
+        let q = code.byte(i - 1)
+        if q != '\'' && q != '"' && q != '`' { continue }
+        // Walk back to matching opening quote.
+        i -= 1
+        let found_open = false
+        while i > 0 {
+            i -= 1
+            let b = code.byte(i)
+            if b == '\n' && q != '`' { break }
+            if b == q {
+                // Count preceding backslashes to ensure the quote is not escaped.
+                let bs: u64 = 0
+                let k = i
+                while k > 0 && code.byte(k - 1) == '\\' { bs += 1; k -= 1 }
+                if bs % 2 == 0 { found_open = true; break }
+            }
+        }
+        if !found_open { continue }
+        while i > 0 && is_ws(code.byte(i - 1)) { i -= 1 }
+        if i == 0 || code.byte(i - 1) != '(' { continue }
+        i -= 1
+        while i > 0 && is_ws(code.byte(i - 1)) { i -= 1 }
+        if i < 3 || code[i - 3..i] != "URL" { continue }
+        i -= 3
+        let had_space = false
+        while i > 0 && is_ws(code.byte(i - 1)) { had_space = true; i -= 1 }
+        if !had_space || i < 3 || code[i - 3..i] != "new" { continue }
+        let new_start = i - 3
+        if new_start > 0 && text.is_word(code.byte(new_start - 1)) { continue }
+        if !in_comment_at(code, new_start) { return true }
     }
     false
 }
@@ -170,7 +240,10 @@ pub fn needs_interop(e: Exports, made: Option<Vec<str>>) -> bool {
 
 /// The resolver Vite makes for the optimizer: `asSrc` is off, and `require` prefers what Node would take.
 priv fn options_of(c: conf.Config, require: bool) -> str {
-    "{\"resolveOptions\":{\"asSrc\":false,\"root\":${text.quote(c.root)},\"scan\":true,\"isRequire\":$require,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+    let has_svelte = !c.svelte.is_empty()
+    let main_fields = if has_svelte { "[\"svelte\",\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"]" } else { "[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"]" }
+    let conditions = if has_svelte { "[\"module\",\"browser\",\"development|production\",\"svelte\"]" } else { "[\"module\",\"browser\",\"development|production\"]" }
+    "{\"resolveOptions\":{\"asSrc\":false,\"root\":${text.quote(c.root)},\"scan\":true,\"isRequire\":$require,\"mainFields\":$main_fields,\"conditions\":$conditions,\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
 }
 
 /// Where the bundles go in the end: `getDepsCacheDir`

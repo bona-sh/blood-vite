@@ -32,6 +32,7 @@ const cleanEnv = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: proce
 const HTML = '<!doctype html><div id="root"></div><script type="module" src="/src/main.ts"></script>';
 const BASE = { "index.html": HTML, "src/main.ts": "export {}", "package.json": '{"name":"app","private":true,"type":"module"}' };
 const REACT = 'import react from "@vitejs/plugin-react";\n';
+const SVELTE = 'import { svelte } from "@sveltejs/vite-plugin-svelte";\n';
 const TSCONFIG_PATHS = 'import tsconfigPaths from "vite-tsconfig-paths";\n';
 const TS = (body, before = "") => ({ "vite.config.ts": `import { defineConfig } from "vite";\n${before}export default defineConfig(${body});\n` });
 const react = (options = "") => TS(`{ plugins: [react(${options})] }`, REACT);
@@ -182,6 +183,16 @@ const table = [
   ["tailwindcss that is not installed", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss()] }` }, /`@tailwindcss\/vite` is not installed/],
   ["tailwindcss with options", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss({ optimize: false })] }` }, /`@tailwindcss\/vite` with options/],
   ["tailwindcss twice", { "vite.config.ts": `${REACT}import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [react(), tailwindcss(), tailwindcss()] }` }, /`@tailwindcss\/vite` (?:twice|is not installed)/],
+  ["svelte that is not installed", TS("{ plugins: [svelte()] }", SVELTE), /`@sveltejs\/vite-plugin-svelte` is not installed/],
+  ["svelte with options", TS("{ plugins: [svelte({ emitCss: false })] }", SVELTE), /`@sveltejs\/vite-plugin-svelte` with options/],
+  ["svelte twice", TS("{ plugins: [svelte(), svelte()] }", SVELTE), /`@sveltejs\/vite-plugin-svelte` (?:twice|is not installed)/],
+  ["svelte", TS("{ plugins: [svelte()] }", SVELTE), native, { withSvelte: true }],
+  ["svelte with empty svelte.config.js", { ...TS("{ plugins: [svelte({})] }", SVELTE), "svelte.config.js": "export default {}\n" }, native, { withSvelte: true }],
+  ["svelte with vitePreprocess svelte.config.js", { ...TS("{ plugins: [svelte()] }", SVELTE), "svelte.config.js": 'import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";\nexport default { preprocess: vitePreprocess() }\n' }, native, { withSvelte: true }],
+  ["svelte with optimizeDeps.exclude svelte", TS('{ plugins: [svelte()], optimizeDeps: { exclude: ["svelte"] } }', SVELTE), native, { withSvelte: true }],
+  ["svelte with custom compilerOptions in svelte.config.js", { ...TS("{ plugins: [svelte()] }", SVELTE), "svelte.config.js": "export default { compilerOptions: { runes: true } }\n" }, /custom Svelte config/, { withSvelte: true }],
+  ["svelte with custom preprocessor in svelte.config.js", { ...TS("{ plugins: [svelte()] }", SVELTE), "svelte.config.js": "export default { preprocess: [{ markup({ content }) { return { code: content } } }] }\n" }, /custom Svelte preprocessor/, { withSvelte: true }],
+  ["svelte with vitePreprocess custom style option", { ...TS("{ plugins: [svelte()] }", SVELTE), "svelte.config.js": 'import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";\nexport default { preprocess: vitePreprocess({ style: false }) }\n' }, /custom Svelte preprocessor/, { withSvelte: true }],
   ["tanstackStart that is not installed", { "vite.config.ts": `${REACT}import { tanstackStart } from "@tanstack/react-start/plugin/vite";\nexport default { plugins: [tanstackStart(), react()] }` }, /`@tanstack\/react-start\/plugin\/vite` is not installed/],
   ["tanstackStart with options", { "vite.config.ts": `${REACT}import { tanstackStart } from "@tanstack/react-start/plugin/vite";\nexport default { plugins: [tanstackStart({ customOption: true }), react()] }` }, /`@tanstack\/react-start\/plugin\/vite` with options/],
   ["tanstackStart twice", { "vite.config.ts": `${REACT}import { tanstackStart } from "@tanstack/react-start/plugin/vite";\nexport default { plugins: [tanstackStart(), tanstackStart(), react()] }` }, /`@tanstack\/react-start\/plugin\/vite` (?:twice|is not installed)/],
@@ -220,7 +231,7 @@ const table = [
 ];
 
 let number = 0;
-function make(files, { folder, cwd = ".", without = [], patch = {} } = {}) {
+function make(files, { folder, cwd = ".", without = [], patch = {}, withSvelte = false } = {}) {
   const top = path.join(tmp, folder ?? String(++number), "project");
   for (const [name, text] of Object.entries({ ...BASE, ...files })) {
     if (text === null) continue;
@@ -242,6 +253,37 @@ function make(files, { folder, cwd = ".", without = [], patch = {} } = {}) {
     fs.mkdirSync(path.join(into, "vite-tsconfig-paths"));
     fs.writeFileSync(path.join(into, "vite-tsconfig-paths/package.json"), '{"name":"vite-tsconfig-paths","type":"module","exports":{".":"./index.js"}}');
     fs.writeFileSync(path.join(into, "vite-tsconfig-paths/index.js"), 'export default function tsconfigPaths() { return { name: "vite-tsconfig-paths" }; }');
+  }
+  if (withSvelte) {
+    fs.mkdirSync(path.join(into, "svelte"));
+    fs.writeFileSync(path.join(into, "svelte/package.json"), JSON.stringify({
+      name: "svelte",
+      version: "5.62.0",
+      type: "module",
+      exports: {
+        ".": { types: "./index.d.ts", default: "./index.js" },
+        "./store": { types: "./store.d.ts", default: "./store.js" },
+        "./compiler": { types: "./compiler.d.ts", default: "./compiler.js" },
+        "./server": { types: "./server.d.ts", default: "./server.js" },
+        "./package.json": "./package.json",
+      },
+    }));
+    fs.writeFileSync(path.join(into, "svelte/index.js"), "export {};\n");
+    fs.mkdirSync(path.join(into, "@sveltejs/vite-plugin-svelte"), { recursive: true });
+    fs.writeFileSync(path.join(into, "@sveltejs/vite-plugin-svelte/package.json"), '{"name":"@sveltejs/vite-plugin-svelte","version":"7.3.3","type":"module","exports":{".":"./index.js"}}');
+    fs.writeFileSync(path.join(into, "@sveltejs/vite-plugin-svelte/index.js"), [
+      "export function vitePreprocess() { return { name: 'vite-preprocess' }; }",
+      "export function svelte() {",
+      "  return {",
+      "    name: 'vite-plugin-svelte',",
+      "    config(cfg) {",
+      "      const excluded = cfg?.optimizeDeps?.exclude ?? [];",
+      "      if (excluded.includes('svelte')) return {};",
+      "      return { optimizeDeps: { include: ['svelte', 'svelte/store'] } };",
+      "    },",
+      "  };",
+      "}",
+    ].join("\n"));
   }
   for (const [name, change] of Object.entries(patch)) {
     const file = path.join(into, name);

@@ -59,13 +59,14 @@ export async function startCommand(file, root, { args = [], env = {}, native, on
   return {
     child, url, origin, port: Number(port), events: () => readLines(log),
     /** Who has served until now: `node` is the reason why it is Node, or null. `wrong` when not everything says the same. */
-    who({ allowCssWorker = false, allowTanstackSsrWorker = false } = {}) {
+    who({ allowCssWorker = false, allowSvelteWorker = false, allowTanstackSsrWorker = false } = {}) {
       const events = readLines(log);
       const node = events.find((e) => e.event === "fallback")?.reason ?? null;
       const is = program(child.pid, port);
-      const extraChildren = (allowCssWorker || allowTanstackSsrWorker)
+      const extraChildren = (allowCssWorker || allowSvelteWorker || allowTanstackSsrWorker)
         ? is.startedArgs.filter((a) =>
             !(allowCssWorker && a.includes("blood/css-worker.mjs")) &&
+            !(allowSvelteWorker && a.includes("blood/svelte-worker.mjs")) &&
             !(allowTanstackSsrWorker && a.includes("blood/tanstack-ssr-worker.mjs")))
         : is.started;
       const wrong = child.exitCode !== null ? `it had ended with ${child.exitCode}`
@@ -97,6 +98,7 @@ export async function valuesOf(vite, inline = {}) {
   return {
     root: c.root, base: c.base, mode: c.mode, nodeEnv: process.env.NODE_ENV, configFile: c.configFile ?? "", publicDir: c.publicDir, cacheDir: c.cacheDir,
     outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"), tailwind: c.plugins.some((p) => p.name === "@tailwindcss/vite:scan"),
+    svelte: c.plugins.some((p) => p.name === "vite-plugin-svelte"),
     tsconfigPathsPlugin: c.plugins.some((p) => p.name === "vite-tsconfig-paths"),
     tanstackStart: c.plugins.some((p) => p.name === "tanstack-react-start:config"),
     strictPort: !!c.server.strictPort, cors: c.server.cors !== false, allHosts: c.server.allowedHosts === true, overlay: c.server.hmr?.overlay !== false, tsconfigPaths: !!c.resolve.tsconfigPaths, fsStrict: c.server.fs.strict !== false,
@@ -135,6 +137,7 @@ export function differences(ours, theirs) {
   const { force, ...mine } = ours;
   mine.react = !!mine.react;
   mine.tailwind = !!mine.tailwind;
+  mine.svelte = !!mine.svelte;
   mine.tsconfigPathsPlugin = !!mine.tsconfigPathsPlugin;
   mine.tanstackStart = !!mine.tanstackStart;
   mine.env = sorted(mine.env);

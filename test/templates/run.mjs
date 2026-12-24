@@ -95,6 +95,12 @@ const run = async (template, target) => {
     if (!events.length || events.some((e) => e.event !== "listen" || e.engine !== "native")) wrong(`the native program says ${JSON.stringify(events)}`);
     if (programs.length !== 1 || programs[0] !== "node_modules/vite/bin/blood-vite") wrong(`the server consisted of ${programs.join(", ") || "nothing"}`);
     if (usedBlood) wrong("the Node engine did some of the work");
+  } else if (engine === "native-worker" && hasNative) {
+    served[template] = "native (lazy compiler worker)";
+    if (!events.length || events.some((e) => e.event !== "listen" || e.engine !== "native")) wrong(`the native program says ${JSON.stringify(events)}`);
+    const unexpected = programs.filter((p) => p !== "node_modules/vite/bin/blood-vite" && p !== "node");
+    if (!programs.includes("node_modules/vite/bin/blood-vite") || unexpected.length) wrong(`the server consisted of ${programs.join(", ") || "nothing"}`);
+    if (usedBlood) wrong("the Node engine did some of the work");
   } else {
     const reasons = [...new Set(events.map((e) => e.reason))];
     served[template] = `Node, ${hasNative ? `because of ${reasons.join(", ")}` : "there is no native program for this system"}`;

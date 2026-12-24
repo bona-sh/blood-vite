@@ -95,6 +95,10 @@ pub struct Config {
     react: str
     /// The resolved folder of `@tailwindcss/vite`, when the project has the plugin.
     tailwind: str = ""
+    /// The resolved folder of `@sveltejs/vite-plugin-svelte`, when the project has the plugin.
+    svelte: str = ""
+    /// The resolved `svelte.config.*` path, when present alongside `@sveltejs/vite-plugin-svelte`.
+    svelte_config: str = ""
     /// The resolved folder of `vite-tsconfig-paths`, when the project has the plugin.
     tsconfig_paths_plugin: str = ""
     /// The resolved folder of `@tanstack/react-start`, when the project has the plugin.
@@ -117,7 +121,7 @@ pub fn Config.to_json(c: Config) -> str {
     let out: str = "{"
     for (name, value) in [
         ("root", c.root.clone()), ("base", c.base.clone()), ("mode", c.mode.clone()), ("nodeEnv", c.node_env.clone()), ("configFile", c.config_file.clone())
-        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("tailwind", c.tailwind.clone()), ("tsconfigPathsPlugin", c.tsconfig_paths_plugin.clone()), ("tanstackStart", c.tanstack_start.clone())
+        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("tailwind", c.tailwind.clone()), ("svelte", c.svelte.clone()), ("tsconfigPathsPlugin", c.tsconfig_paths_plugin.clone()), ("tanstackStart", c.tanstack_start.clone())
     ] { out.push("${text.quote(name)}:${text.quote(value)},") }
     for (name, value) in [
         ("strictPort", c.strict_port), ("cors", c.cors), ("allHosts", c.all_hosts), ("overlay", c.overlay), ("tsconfigPaths", c.tsconfig_paths), ("fsStrict", c.fs_strict)
@@ -616,6 +620,10 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     c.raw_base = move raw_base
     c.base = move full_base
     c.root = std.sys.Fs.resolve(root) catch { _ => fail Decline { why: "the folder `$root`" } }
+    if !c.svelte.is_empty() {
+        c.svelte_config = validate_svelte_config(c.root, c.mode)?
+        apply_svelte_defaults(mut c)
+    }
     if !c.tanstack_start.is_empty() {
         apply_tanstack_defaults(mut c)
     }
@@ -640,6 +648,9 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     c.out_dir = resolve_path(c.root, c.out_dir)
     let env_files: Vec<str> = []
     for name in [".env", ".env.local", ".env.${c.mode}", ".env.${c.mode}.local"] { env_files.push("${resolve_path(c.root, env_dir)}/$name") }
+    if !c.svelte.is_empty() {
+        for cfg in ["svelte.config.js", "svelte.config.ts", "svelte.config.mjs", "svelte.config.mts"] { env_files.push("${c.root}/$cfg") }
+    }
     c.seen = "$seen${fingerprint(env_files)}"
     if !found.path.is_empty() { c.sources.push(found.path.clone()) }
     c.sources.append_move(move env_files)
@@ -793,6 +804,116 @@ priv fn tsconfig_paths_dir(config: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+/// Finds the resolved directory of a node package walking up from `from`.
+priv fn find_node_package(from: str, pkg: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = from.clone()
+    loop {
+        let here = "$dir/node_modules/$pkg"
+        if is_file("$here/package.json") {
+            return (try std.sys.Fs.resolve(here)).ok()
+        }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+/// `@sveltejs/vite-plugin-svelte` + Svelte 5 as the config file gets them.
+priv fn svelte_dir(config: str) -> Option<str> needs { std.sys.Fs } {
+    let dir: str = url.dir(config).to_owned()
+    let real = find_node_package(dir, "@sveltejs/vite-plugin-svelte") ?? { return .None }
+    let manifest = read_json("$real/package.json") ?? { return .None }
+    if manifest.get_view("name") is .Some(n) && n.as_str() != .Some("@sveltejs/vite-plugin-svelte") { return .None }
+    let svelte_pkg = find_node_package(real, "svelte") ?? (find_node_package(dir, "svelte") ?? { return .None })
+    let svelte_manifest = read_json("$svelte_pkg/package.json") ?? { return .None }
+    if svelte_manifest.get_view("name") is .Some(n) && n.as_str() != .Some("svelte") { return .None }
+    let .Some(ver_val) = svelte_manifest.get_view("version") else { return .None }
+    let .Some(ver) = ver_val.as_str() else { return .None }
+    if !ver.starts_with("5.") { return .None }
+    .Some(real)
+}
+
+/// Validates that a `vitePreprocess(...)` call in `svelte.config.*` uses only default/standard options.
+priv fn is_standard_vite_preprocess(options: Vec<Val>) -> bool {
+    if options.is_empty() { return true }
+    if options.len() > 1 { return false }
+    let o = options[0].clone()
+    if o == Val.Undefined { return true }
+    let .Object { keys, values } = o else { return false }
+    for i in 0..keys.len() {
+        let k: view str = keys[i]
+        let v = values[i].clone()
+        if v == Val.Undefined { continue }
+        if k == "script" {
+            if !(v is .Bool(_)) { return false }
+        } else if k == "style" {
+            if v != Val.Bool(true) { return false }
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+/// Validates `svelte.config.{js,ts,mjs,mts}` statically. Accepts empty `{}` or standard
+/// `preprocess: vitePreprocess()`; declines custom preprocessors, compilerOptions, or other keys.
+priv fn validate_svelte_config(root: str, mode: str) -> str needs { tools.Native, std.sys.Env, std.sys.Fs } fails { Decline } {
+    let found_paths: Vec<str> = []
+    for name in ["svelte.config.js", "svelte.config.ts", "svelte.config.mjs", "svelte.config.mts"] {
+        let p = "$root/$name"
+        if is_file(p) { found_paths.push(p) }
+    }
+    if found_paths.is_empty() { return "" }
+    if found_paths.len() > 1 { fail Decline { why: "multiple Svelte config files" } }
+    let cfg_path = found_paths[0].clone()
+    let f = read_file(cfg_path, mode)?
+    let .Object { keys, values } = f.val else { fail f.no("custom Svelte config") }
+    for i in 0..keys.len() {
+        let k: view str = keys[i]
+        let v = values[i].clone()
+        if v == Val.Undefined || v == Val.Null { continue }
+        if k != "preprocess" { fail f.no("custom Svelte config (`$k`)") }
+        match v {
+            .Plugin { package, options } => {
+                if package != "@sveltejs/vite-plugin-svelte:vitePreprocess" || !is_standard_vite_preprocess(options) {
+                    fail f.no("custom Svelte preprocessor")
+                }
+            }
+            .List(items) => {
+                for item in items {
+                    if item == Val.Undefined || item == Val.Null || item == Val.Bool(false) { continue }
+                    if item is .Plugin { package, options } && package == "@sveltejs/vite-plugin-svelte:vitePreprocess" && is_standard_vite_preprocess(options) {
+                        continue
+                    }
+                    fail f.no("custom Svelte preprocessor")
+                }
+            }
+            _ => fail f.no("custom Svelte preprocessor")
+        }
+    }
+    f.path
+}
+
+/// Mirrors `@sveltejs/vite-plugin-svelte`'s `buildExtraConfigForSvelte` for `optimizeDeps.include`.
+priv fn apply_svelte_defaults(mut c: Config) needs { std.sys.Fs } {
+    if c.optimize_exclude.contains("svelte") { return }
+    let svelte_pkg = find_node_package(c.svelte, "svelte") ?? (find_node_package(c.root, "svelte") ?? { return })
+    let .Some(manifest) = read_json("$svelte_pkg/package.json") else { return }
+    if manifest.get_view("exports") is .Some(std.json.Value.Object { keys, values }) {
+        for i in 0..keys.len() {
+            let exp_key: view str = keys[i]
+            if exp_key == "./package.json" { continue }
+            // Skip type-only exports (`{ "types": "..." }`).
+            if values[i] is std.json.Value.Object { keys: ek, values: _ } && ek.len() == 1 && ek[0] == "types" { continue }
+            let mapped = if exp_key.starts_with(".") { "svelte${exp_key[1..]}" } else { exp_key.to_owned() }
+            if mapped == "svelte/compiler" || mapped.ends_with("/server") || mapped.contains("/server/") { continue }
+            push_unique(mut c.optimize_include, mapped)
+        }
+    }
+    if manifest.get_view("dependencies") is .Some(deps_obj) && truthy(deps_obj, "clsx") {
+        push_unique(mut c.optimize_include, "clsx")
+    }
+}
+
 /// `@tanstack/react-start` as the config file gets it, when installed with its core runtime packages.
 priv fn tanstack_start_dir(config: str) -> Option<str> needs { std.sys.Fs } {
     let dir: str = url.dir(config).to_owned()
@@ -871,6 +992,13 @@ priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails 
                     fail f.no("the plugin `$package` with options")
                 }
                 c.tailwind = tailwind_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
+            } else if package == "@sveltejs/vite-plugin-svelte" {
+                if !c.svelte.is_empty() { fail f.no("the plugin `$package` twice") }
+                for o in options {
+                    if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
+                    fail f.no("the plugin `$package` with options")
+                }
+                c.svelte = svelte_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
             } else if package == "vite-tsconfig-paths" {
                 if !c.tsconfig_paths_plugin.is_empty() { fail f.no("the plugin `$package` twice") }
                 for o in options {

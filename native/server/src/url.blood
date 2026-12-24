@@ -255,10 +255,19 @@ pub fn is_js(u: str) -> bool {
     one_of(ext, [".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts", ".vue", ".marko", ".svelte", ".astro", ".imba", ".mdx"])
 }
 
+/// Virtual Svelte style sub-module: `App.svelte?svelte&type=style&lang.css`.
+pub fn is_svelte_style(u: str) -> bool {
+    let q = clean_len(u)
+    if q >= u.len() { return false }
+    let query: view str = u[q..]
+    query.contains("svelte&type=style&lang.css")
+}
+
 pub fn is_css(u: str) -> bool { css_language(u).is_some() }
 
-/// `css` of `/a/b.css?x`. The query starts at the first `?` behind such an extension.
+/// `css` of `/a/b.css?x`, or virtual `?svelte&type=style&lang.css`. The query starts at the first `?` behind such an extension.
 pub fn css_language(u: str) -> Option<str> {
+    if is_svelte_style(u) { return .Some("css") }
     let end = u.len()
     for i in 0..u.len() { if u.byte(i) == '?' { end = i; break } }
     let ext = extension(u[0..end])
@@ -269,7 +278,7 @@ pub fn css_language(u: str) -> Option<str> {
 
 /// `x.module.css`
 pub fn is_css_module(u: str) -> bool {
-    if !is_css(u) { return false }
+    if !is_css(u) || is_svelte_style(u) { return false }
     let file = clean(u)
     let ext = extension(file)
     file[0..file.len() - ext.len()].ends_with(".module")

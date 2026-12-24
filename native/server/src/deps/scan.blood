@@ -116,8 +116,50 @@ priv fn scripts(file: str, given: str, mut items: Vec<Item>, mut specs: Vec<str>
     }
 }
 
+/// Extracts `<script>` blocks from a `.svelte` component so bare imports can be scanned natively.
+priv fn svelte_scripts(file: str, given: str, mut items: Vec<Item>) {
+    let s: str = ""
+    let at: u64 = 0
+    while text.find(given, "<!--", at) is .Some(open) {
+        let .Some(close) = text.find(given, "-->", open + 4) else { break }
+        s.push(given[at..open])
+        at = close + 3
+    }
+    s.push(given[at..])
+    let low = text.lower(s)
+    let index: u64 = 0
+    at = 0
+    while text.find(low, "<script", at) is .Some(open) {
+        let end = open + 7
+        at = end
+        if end >= s.len() || (s.byte(end) != '>' && text.space_at(s, end) == 0) { continue }
+        let q: u8 = 0
+        while end < s.len() {
+            let b = s.byte(end)
+            if q != 0 { if b == q { q = 0 } }
+            else if b == '"' || b == '\'' { q = b }
+            else if b == '>' { break }
+            end += 1
+        }
+        let .Some(close) = text.find(low, "</script>", end) else { return }
+        at = close + 9
+        let tag = s[open..end + 1].clone()
+        let content: str = s[end + 1..close].clone()
+        if text.trim(content).is_empty() { continue }
+        let lang = match attr(tag, "lang") ?? "" {
+            "ts" => tools.Lang.Ts
+            "tsx" => tools.Lang.Tsx
+            "jsx" => tools.Lang.Jsx
+            _ => tools.Lang.Js
+        }
+        items.push(Item { name: "$file?svelte_script=$index", source: move content, lang, importer: file.clone() })
+        index += 1
+    }
+}
+
 /// `/\.(?:j|t)sx?$|\.mjs$/`
-priv fn is_scannable(id: str) -> bool {
+priv fn is_scannable(id: str, svelte_on: bool = false) -> bool {
+    if svelte_on && id.ends_with(".svelte") { return true }
     for end in [".js", ".jsx", ".ts", ".tsx", ".mjs", ".html"] { if id.ends_with(end) { return true } }
     false
 }
@@ -180,14 +222,14 @@ priv fn Scan.visit(mut s: Scan, spec: str, importer: str, kind: tools.Asked) nee
             if !id.starts_with("/") || id == spec || id.contains("\0") { return }
             if url.in_node_modules(id) || included(s.site.config).contains(spec) {
                 if is_optimizable(id) { s.deps.push(Found { id: spec.clone(), src: id }) }
-            } else if is_scannable(id) { s.follow(id) }
+            } else if is_scannable(id, !s.site.config.svelte.is_empty()) { s.follow(id) }
             return
         }
         s.missing.push(Found { id: spec.clone(), src: importer.clone() })
     }
     if url.is_css(spec) || spec.ends_with(".json") || spec.ends_with(".json5") || url.clean(spec).ends_with(".wasm") || (url.is_asset(spec) && !spec.contains("?")) || is_special(spec) { return }
     if s.resolve(spec, importer, kind)? is .Some(id) {
-        if !id.starts_with("/") || id == spec || id.contains("\0") || !is_scannable(id) { return }
+        if !id.starts_with("/") || id == spec || id.contains("\0") || !is_scannable(id, !s.site.config.svelte.is_empty()) { return }
         s.follow(url.clean(id).to_owned())
     }
 }
@@ -212,7 +254,12 @@ priv fn Scan.look_at(mut s: Scan, spec: str, importer: str, kind: tools.Asked) n
         return
     }
     if file.ends_with(".json5") { s.strange = "a JSON file (${url.base_name(file)})" }
-    else { for end in LANGUAGES { if file.ends_with(end) { s.strange = "a $end file" } } }
+    else {
+        for end in LANGUAGES {
+            if end == ".svelte" && !s.site.config.svelte.is_empty() { continue }
+            if file.ends_with(end) { s.strange = "a $end file" }
+        }
+    }
 }
 
 /// The same for what is in a file, beside its imports
@@ -279,6 +326,10 @@ priv fn Scan.round(mut s: Scan, entries: Vec<str>, most: u64) needs { tools.Nati
             let specs: Vec<str> = []
             scripts(f, source, mut items, mut specs)
             for spec in specs { if s.looks { s.look_at(spec, f, .Import)? }; if !url.is_css(spec) { s.visit(spec, f, .Import)? } }
+            continue
+        }
+        if f.ends_with(".svelte") && !site.config.svelte.is_empty() {
+            svelte_scripts(f, source, mut items)
             continue
         }
         let lang = if f.ends_with(".tsx") { tools.Lang.Tsx } else if f.ends_with(".ts") { tools.Lang.Ts } else if f.ends_with(".jsx") { tools.Lang.Jsx } else { tools.Lang.Js }
