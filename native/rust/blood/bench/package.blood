@@ -1,0 +1,10 @@
+Package {
+    name: "bench"
+    entry: "bench.main"
+    ffi: Ffi {
+        symbols: ["bv_*"]
+    }
+    deps: [
+        Dep { name: "tools", allow_ffi: true }
+    ]
+}

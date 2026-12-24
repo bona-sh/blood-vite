@@ -1,2 +1,4 @@
 .blood/
 lib/
+# The .gitignore at the top hides every bench/.
+!bench/

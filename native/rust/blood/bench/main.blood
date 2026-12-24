@@ -1,0 +1,125 @@
+/// What the native tools cost, called from Blood. `native/rust/test/bench.mjs` runs it beside the
+/// same work in Node.
+///
+///   bench start                         only the library, for its start cost
+///   bench all FILES.txt ROOT ROUNDS     the files listed in FILES.txt, one path per line
+///   bench memory FILES.txt ROOT ROUNDS  the same files over and over, to look for leaks
+namespace bench
+
+priv const OXC: str = "{\"jsx\":{\"development\":true,\"runtime\":\"automatic\",\"importSource\":\"react\",\"refresh\":true},\"cwd\":\"/\"}"
+
+struct Source {
+    name: str
+    text: str
+}
+
+fn say(name: str, total_ns: u64, count: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("{\"name\":\"$name\",\"ns\":${total_ns / count},\"count\":$count}\n")?
+}
+
+fn one(t: tools.Transformer, s: Source, how: tools.How) -> u64 needs { tools.Native } {
+    let m = t.module(s.name, s.text, how) catch { tools.Failed { .. } => return 0 }
+    m.code.len()
+}
+
+fn each(t: tools.Transformer, sources: [Source], how: tools.How) -> u64 needs { tools.Native } {
+    let total: u64 = 0
+    for s in sources { total += one(t, s, how) }
+    total
+}
+
+fn quickest(rounds: u64, work: || -> u64 fails E) -> u64 needs { std.sys.Clock } fails E {
+    let best = std.u64.MAX
+    for _ in 0..rounds {
+        let from = std.sys.Clock.now()
+        let done = work()?
+        assert done > 0
+        let took = std.sys.Clock.now() - from
+        if took < best { best = took }
+    }
+    best
+}
+
+fn resolver_options(root: str) -> str {
+    "{\"resolveOptions\":{\"asSrc\":true,\"root\":\"$root\",\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+}
+
+fn resolve_many(r: tools.Resolver, id: str, from: str) -> u64 needs { tools.Native } {
+    for _ in 0..10000 {
+        let found = r.resolve(id, from) catch { tools.Failed { .. } => return 0 }
+        if found.is_none() { return 0 }
+    }
+    1
+}
+
+fn all(sources: [Source], root: str, rounds: u64) needs { tools.Native, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, tools.Failed } {
+    let files = sources.len()
+    let bytes: u64 = 0
+    for s in sources { bytes += s.text.len() }
+
+    say("a call that does nothing", quickest(rounds, { => { let n: u64 = 0; for _ in 0..1000000 { n += tools.Native.abi_version().to_u64() }; n } }), 1000000)?
+
+    let t = tools.Transformer.new(OXC)?
+    defer t.free()
+    let first = std.sys.Clock.now()
+    let _ = one(t, sources[0], tools.How {})
+    say("the first transform", std.sys.Clock.now() - first, 1)?
+    say("transform, map and read, per file", quickest(rounds, { => each(t, sources, tools.How {}) }), files)?
+    say("transform and map, per file", quickest(rounds, { => each(t, sources, tools.How { read: false }) }), files)?
+    say("transform, per file", quickest(rounds, { => each(t, sources, tools.How { read: false, sourcemap: false }) }), files)?
+    let batch = tools.Batch.new()
+    for s in sources { batch.add(s.name, s.text) }
+    say("transform, map and read, all files in one batch", quickest(rounds, { => t.modules(batch).len() }), 1)?
+    say("transform, map and read, all files on Blood's threads", quickest(rounds, { => std.tasks.par_map(sources, { s => one(t, s, tools.How {}) }).len() }), 1)?
+
+    // What was read once is read again: the results of the files above, as a browser gets them.
+    let codes: Vec<Source> = []
+    for s in sources {
+        let m = t.module(s.name, s.text, tools.How { read: false, sourcemap: false }) catch { tools.Failed { .. } => continue }
+        codes.push(Source { name: s.name.clone(), text: m.code.clone() })
+    }
+    say("read, per file", quickest(rounds, { => { for s in codes { let _ = one(t, s, tools.How { transform: false, lang: .Js }) }; 1 } }), codes.len())?
+
+    let r = tools.Resolver.new(resolver_options(root))?
+    defer r.free()
+    let from = "$root/main.js"
+    say("resolve a package, known", quickest(rounds, { => resolve_many(r, "react", from) }), 10000)?
+    say("resolve a file, known", quickest(rounds, { => resolve_many(r, "./main.js", from) }), 10000)?
+    let config = "import { defineConfig } from 'vite'\nimport react from '@vitejs/plugin-react'\n\nexport default defineConfig({\n  plugins: [react()],\n  server: { port: 3000 },\n})\n"
+    say("syntax tree of a config", quickest(rounds, { => { for _ in 0..1000 { let _ = tools.syntax_tree("/vite.config.ts", config)? }; 1 } }), 1000)?
+    say("bytes of the files", bytes, 1)?
+}
+
+fn run(args: Vec<str>) needs { tools.Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Malformed, std.Overflow, tools.Failed } {
+    if args.len() == 1 && args[0] == "start" {
+        assert tools.Native.abi_version() == tools.ABI_VERSION
+        return
+    }
+    if args.len() != 4 { fail Malformed { at: 0 } }
+    let sources: Vec<Source> = []
+    let list = std.sys.Fs.read_text(args[1])?
+    for name in list.lines() { sources.push(Source { name: name.clone(), text: std.sys.Fs.read_text(name)? }) }
+    let rounds = std.num.parse_u64(args[3])?
+    if args[0] == "all" {
+        all(sources, args[2], rounds)?
+    } else {
+        let t = tools.Transformer.new(OXC)?
+        defer t.free()
+        for _ in 0..rounds { let _ = each(t, sources, tools.How {}) }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let said = try {
+        provide { tools.Native, std.tasks.PoolTasks } { run(args)? }
+        ""
+    } catch {
+        tools.Failed { problems, .. } => problems.clone()
+        std.sys.IoError { .. } => "cannot read the files"
+        Malformed { .. } | std.Overflow { .. } => "usage: bench start | all FILES.txt ROOT ROUNDS | memory FILES.txt ROOT ROUNDS"
+    }
+    if said.is_empty() { return 0 }
+    std.sys.Stdio.eprintln(said)
+    1
+}
