@@ -5,8 +5,17 @@ namespace conf
 /// Another server has the project. The message is Vite's.
 pub struct Busy { message: str }
 
+pub shareable extern service Processes {
+    fn started(pid: u64) -> i64 = "blood_vite_started"
+}
+
+/// The time as `ps -o lstart=` writes it with LC_ALL=C and TZ=UTC, which is what Vite asks.
+priv fn lstart(seconds: i64) -> str {
+    std.time.format_civil(std.time.utc(std.time.Timestamp { ns: seconds * 1000000000 }), "%a %b %e %H:%M:%S %Y")
+}
+
 /// When a process started, as Vite writes it, so that a number that is used again is not taken for it.
-priv fn start_time(pid: u64) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+priv fn start_time(pid: u64) -> Option<str> needs { Processes, std.sys.Fs } {
     if std.os.linux() {
         let stat = (try std.sys.Fs.read_text("/proc/$pid/stat")).ok() ?? { return .None }
         let all = (try std.sys.Fs.read_text("/proc/stat")).ok() ?? { return .None }
@@ -17,15 +26,9 @@ priv fn start_time(pid: u64) -> Option<str> needs { std.sys.Process, std.sys.Fs 
         for line in all.split("\n") { if line.starts_with("btime ") { return .Some("linux:${line[6..]}:${fields[19]}") } }
         return .None
     }
-    let cmd = std.sys.command("/bin/ps")
-    cmd.args = ["-p", "$pid", "-o", "lstart="]
-    cmd.env = .Some(["LC_ALL=C", "TZ=UTC", "PATH=/usr/bin:/bin"])
-    cmd.timeout_ns = 5000000000
-    let out = (try std.sys.run_bytes(cmd, 4096)).ok() ?? { return .None }
-    let said: str = text.trim(std.text.from_utf8_lossy(out.stdout.view_of())).to_owned()
-    let ok = out.status is .Code { code } && code == 0
-    if said.is_empty() || !ok { return .None }
-    .Some("darwin:$said")
+    let at = Processes.started(pid)
+    if at <= 0 { return .None }
+    .Some("darwin:${lstart(at)}")
 }
 
 pub struct Lock {
@@ -77,7 +80,7 @@ pub fn Lock.release(mut l: Lock) needs { std.sys.Fs } {
 }
 
 /// The lock of this process, when no other one has the project.
-pub fn take_lock(c: Config) -> Lock needs { std.sys.Fs, std.sys.Process } fails { Busy } {
+pub fn take_lock(c: Config) -> Lock needs { Processes, std.sys.Fs, std.sys.Process } fails { Busy } {
     let pid = std.sys.Process.pid().to_u64()
     let l = Lock { dir: "${c.cache_dir}/lock", path: "", started: start_time(pid), pid }
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(l.dir) catch { std.sys.IoError { .. } => [] }

@@ -3,6 +3,7 @@ Package {
     entry: "server.main"
     ffi: Ffi {
         symbols: ["bv_*", "blood_vite_*", "execv"]
+        common: Link { c_sources: ["src/conf/started.c"] }
     }
     deps: [
         Dep { name: "tools", allow_ffi: true }

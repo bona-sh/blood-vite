@@ -1,7 +1,7 @@
 namespace conf
 
 test "the lock of a server that runs is respected, any other one is swept" {
-    provide { std.sys.Host, tools.Native } {
+    provide { std.sys.Host, tools.Native, Processes } {
         let dir = std.r#test.TempDir.with_prefix("blood-vite")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = std.sys.Fs.resolve(dir.path())?
@@ -30,5 +30,23 @@ test "the lock of a server that runs is respected, any other one is swept" {
         assert !std.sys.Fs.exists(old.path)?
         l.release()
         assert std.sys.Fs.list(l.dir)?.is_empty()
+    }
+}
+
+test "the time of a process is the one that Vite gets from ps" {
+    assert lstart(1766361907) == "Mon Dec 22 00:05:07 2025"
+    assert lstart(86400 * 3) == "Sun Jan  4 00:00:00 1970"
+    provide { std.sys.Host, Processes } {
+        if !std.os.linux() {
+            let both: Vec<u64> = [1, std.sys.Process.pid().to_u64()]
+            for pid in both {
+                let cmd = std.sys.command("/bin/ps")
+                cmd.args = ["-p", "$pid", "-o", "lstart="]
+                cmd.env = .Some(["LC_ALL=C", "TZ=UTC"])
+                let out = std.sys.run_bytes(cmd, 4096)?
+                assert start_time(pid) == .Some("darwin:${text.trim(std.text.from_utf8_lossy(out.stdout.view_of()))}")
+            }
+        }
+        assert start_time(999999999).is_none()
     }
 }

@@ -2,7 +2,7 @@
 namespace server
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, tools.Native, Exec, deps.Hooks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tools.Native, Exec, conf.Processes, deps.Hooks } {
         let begun = std.sys.Clock.now()
         std.sys.Process.ignore_sigpipe()
         let args = std.os.args()
@@ -61,7 +61,7 @@ priv fn list_public(dir: str, under: str, depth: u64, mut out: Set<str>) needs {
     }
 }
 
-priv fn serve_project(cli: conf.Cli, c: conf.Config, cwd: str, begun: u64) -> Ended needs { deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
+priv fn serve_project(cli: conf.Cli, c: conf.Config, cwd: str, begun: u64) -> Ended needs { conf.Processes, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
     let t = term.Term.new(c.log_level, c.clear_screen)
     let lock: Option<conf.Lock> = .None
     if c.lock { lock = .Some(conf.take_lock(c) catch { conf.Busy { message } => return not_started(t, message) }) }
