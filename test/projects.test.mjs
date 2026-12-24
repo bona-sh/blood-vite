@@ -66,7 +66,7 @@ const PROJECTS = {
     files: { ...workspace({ workspaces: ["apps/*", "packages/*"] }), "postcss.config.mjs": "export default { plugins: [{ postcssPlugin: 'x', Once(root) { root.walkDecls('color', (d) => { d.value = d.value.replace('2', '20') }) } }] }\n" },
   },
   "Tailwind as a plugin": {
-    manager: "npm", engine: /`@tailwindcss\/vite` in vite\.config\.ts:3/,
+    manager: "npm", engine: "native", cssWorker: true,
     files: single({ ...REACT, ...PLUGIN, tailwindcss: "4.3.5", "@tailwindcss/vite": "4.3.5" }, {
       "vite.config.ts": CONFIG().replace("\n\n", "\nimport tailwindcss from '@tailwindcss/vite'\n\n").replace("react()", "react(), tailwindcss()"),
       "index.html": HTML("/src/main.tsx"), "src/main.tsx": `import './index.css'\n${MAIN}`, "src/index.css": '@import "tailwindcss";\n',
@@ -225,7 +225,7 @@ async function play(name, spec, side) {
       // Each step on its own: what was said, and how often the page was loaded in it
       states[step].said = states[step].said.slice(Object.values(states).slice(0, -1).reduce((n, s) => n + s.said.length, 0));
     }
-    return { states, who: side === "blood" ? server.who() : null, output };
+    return { states, who: side === "blood" ? server.who({ allowCssWorker: !!spec.cssWorker }) : null, output };
   } finally {
     await page.close();
     await server.stop();

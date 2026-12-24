@@ -59,6 +59,8 @@ pub struct Config {
     out_dir: str
     /// The folder of `@vitejs/plugin-react` with its runtime, when the project has the plugin.
     react: str
+    /// The resolved folder of `@tailwindcss/vite`, when the project has the plugin.
+    tailwind: str = ""
     /// Bundle the dependencies again
     force: bool
     /// `input` or `build.rolldownOptions.input`: full paths. Empty for all pages.
@@ -77,7 +79,7 @@ pub fn Config.to_json(c: Config) -> str {
     let out: str = "{"
     for (name, value) in [
         ("root", c.root.clone()), ("base", c.base.clone()), ("mode", c.mode.clone()), ("nodeEnv", c.node_env.clone()), ("configFile", c.config_file.clone())
-        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone())
+        ("publicDir", c.public_dir.clone()), ("cacheDir", c.cache_dir.clone()), ("outDir", c.out_dir.clone()), ("react", c.react.clone()), ("tailwind", c.tailwind.clone())
     ] { out.push("${text.quote(name)}:${text.quote(value)},") }
     for (name, value) in [
         ("strictPort", c.strict_port), ("cors", c.cors), ("allHosts", c.all_hosts), ("overlay", c.overlay), ("fsStrict", c.fs_strict)
@@ -496,7 +498,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
         all_hosts: false, allowed_hosts: [], headers: Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
         package: "", token: "", forward_console: has_agent(), log_level: cli.log_level ?? term.Level.Info, clear_screen: cli.clear_screen ?? true
         lock: !cli.bypass_lock, cli_mode: cli.mode.clone(), sources: [], seen: "", out_dir: "dist"
-        react: "", force: cli.force, input: [], optimize_include: [], optimize_exclude: [], product: "VITE", version: VERSION
+        react: "", tailwind: "", force: cli.force, input: [], optimize_include: [], optimize_exclude: [], product: "VITE", version: VERSION
     }
     let root = if cli.root.is_empty() { cwd.clone() } else { started.clone() }
     let base: str = "/"
@@ -696,18 +698,56 @@ priv fn react_dir(config: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+/// Whether `pkg` exists in any ancestor `node_modules/` starting from `from`.
+priv fn has_node_package(from: str, pkg: str) -> bool needs { std.sys.Fs } {
+    let dir = from.clone()
+    loop {
+        if is_file("$dir/node_modules/$pkg/package.json") { return true }
+        if dir == "/" || dir.is_empty() { return false }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+/// `@tailwindcss/vite` (v4) as the config file gets it, when installed with its node + oxide deps.
+priv fn tailwind_dir(config: str) -> Option<str> needs { std.sys.Fs } {
+    let dir: str = url.dir(config).to_owned()
+    loop {
+        let here = "$dir/node_modules/@tailwindcss/vite"
+        if is_dir(here) {
+            let real = (try std.sys.Fs.resolve(here)).ok() ?? { return .None }
+            let manifest = read_json("$real/package.json") ?? { return .None }
+            if manifest.get_view("name") is .Some(n) && n.as_str() != .Some("@tailwindcss/vite") { return .None }
+            if manifest.get_view("version") is .Some(v) && v.as_str() is .Some(ver) && !ver.starts_with("4.") { return .None }
+            if !has_node_package(real, "@tailwindcss/node") || !has_node_package(real, "@tailwindcss/oxide") { return .None }
+            return .Some(real)
+        }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
 priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails { Decline } {
     match v {
         .List(list) => for one in list { f.plugins(one, mut c)? }
         .Undefined | .Null | .Bool(_) => ()
         .Plugin { package, options } => {
-            if package != "@vitejs/plugin-react" { fail f.no("the plugin `$package`") }
-            if !c.react.is_empty() { fail f.no("the plugin `$package` twice") }
-            for o in options {
-                if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
-                fail f.no("the plugin `$package` with options")
+            if package == "@vitejs/plugin-react" {
+                if !c.react.is_empty() { fail f.no("the plugin `$package` twice") }
+                for o in options {
+                    if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
+                    fail f.no("the plugin `$package` with options")
+                }
+                c.react = react_dir(f.path) ?? { fail f.no("the plugin `$package` in a version that is not known") }
+            } else if package == "@tailwindcss/vite" {
+                if !c.tailwind.is_empty() { fail f.no("the plugin `$package` twice") }
+                for o in options {
+                    if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
+                    fail f.no("the plugin `$package` with options")
+                }
+                c.tailwind = tailwind_dir(f.path) ?? { fail f.no("the plugin `$package` is not installed") }
+            } else {
+                fail f.no("the plugin `$package`")
             }
-            c.react = react_dir(f.path) ?? { fail f.no("the plugin `$package` in a version that is not known") }
         }
         _ => fail f.no("a plugin")
     }

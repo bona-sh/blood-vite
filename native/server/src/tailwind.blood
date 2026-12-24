@@ -1,0 +1,581 @@
+/// Tailwind CSS v4 (`@tailwindcss/vite`) integration: disk-cached compiled stylesheets with an
+/// on-demand persistent Node CSS worker (`css-worker.mjs`) that is only spawned on cache miss or
+/// live edit, keeping warm boots at zero Node processes.
+namespace tailwind
+
+priv const CACHE_VERSION: u64 = 1
+
+/// Result of attempting to compile a stylesheet with Tailwind CSS v4.
+pub enum Outcome {
+    /// This stylesheet uses no Tailwind features; handle it with the native CSS pipeline.
+    NotTailwind
+    /// Compiled Tailwind CSS plus its CSS/JS dependencies and scanned source files.
+    Compiled {
+        code: str
+        deps: Vec<str>
+        scanned_files: Vec<str>
+    }
+}
+
+/// On-disk stamp of one input file (or an absent file that would invalidate the cache if created).
+@derive(Eq, std.Json)
+pub struct FileStamp {
+    path: str
+    exists: bool
+    len: u64
+    mtime_ns: i64
+    hash: str
+}
+
+/// On-disk snapshot of one scanned directory's sorted non-ignored entries.
+@derive(Eq, std.Json)
+pub struct DirStamp {
+    dir: str
+    entries: Vec<str>
+}
+
+/// Metadata written next to a cached compiled stylesheet in `<cache_dir>/blood-tailwind/`.
+@derive(std.Json)
+pub struct CacheMeta {
+    version: u64
+    sheet: str
+    root: str
+    tailwind_dir: str
+    aliases_hash: str
+    is_tailwind: bool
+    deps: Vec<str>
+    scanned_files: Vec<str>
+    files: Vec<FileStamp>
+    dirs: Vec<DirStamp>
+}
+
+/// Raw JSON response returned by `css-worker.mjs` for one compile request.
+pub struct WorkerReply {
+    ok: bool
+    is_tailwind: bool
+    css: str
+    deps: Vec<str>
+    scanned_files: Vec<str>
+    glob_bases: Vec<str>
+    message: str
+    file: str
+    line: u64
+    column: u64
+}
+
+/// Service owning the lazy persistent Node CSS worker process so it stays alive across live edits
+/// and is guaranteed to terminate cleanly when the server exits or restarts.
+pub shareable service Worker default Off {
+    fn compile(c: conf.Config, file: str, source: str) -> WorkerReply fails { state.Broken }
+}
+
+priv linear struct WorkerSlot {
+    children: Vec<std.sys.IoChild>
+    next_id: u64
+    pending: std.bytes.Bytes
+}
+
+priv fn shutdown_slot(move s: WorkerSlot) needs { std.sys.Process } {
+    let WorkerSlot { children, next_id: _, pending: _ } = move s
+    Vec.drain_with(move children) { move child => {
+        let c = move child
+        c.close_stdin()
+        let _ = try c.wait_within(500000000)
+        c.abort()
+    } }
+}
+
+priv fn close_slot(move slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>>) needs { std.sys.Process } {
+    std.sync.Shared.release_mutex_with(move slot) { move s => shutdown_slot(move s) }
+}
+
+/// Resolves the `node` executable and `css-worker.mjs` path once from the environment before
+/// spawning worker threads (since `std.sys.Env` is single-threaded).
+pub fn resolve_worker(c: conf.Config) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
+    let node = std.sys.Env.var("BLOOD_VITE_NODE") ?? "node"
+    let script = if std.sys.Env.var("BLOOD_VITE_CSS_WORKER") is .Some(p) && !p.is_empty() && conf.is_file(p) {
+        p
+    } else if conf.is_file("${c.package}/blood/css-worker.mjs") {
+        "${c.package}/blood/css-worker.mjs"
+    } else {
+        ""
+    }
+    (node, script)
+}
+
+/// Live worker layer: starts zero child processes until `compile` is called on a cache miss, then
+/// reuses one persistent `node css-worker.mjs` child and tears it down in `defer`.
+pub layer Live(node: str, script: str): Worker needs { std.sys.Process } {
+    let slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>> = std.sync.Shared.new_mutex<WorkerSlot>(WorkerSlot {
+        children: Vec.new_linear<std.sys.IoChild>()
+        next_id: 1
+        pending: std.bytes.Bytes.new()
+    })
+    defer close_slot(move slot)
+
+    fn compile(c: conf.Config, file: str, source: str) -> WorkerReply fails { state.Broken } {
+        std.sync.Shared.with_mutex(slot) { mut s => run_compile(mut s, node, script, c, file, source)? }
+    }
+}
+
+/// No-op worker layer used when Tailwind is disabled or in unit tests that do not spawn Node.
+pub layer Off: Worker {
+    fn compile(_c: conf.Config, file: str, source: str) -> WorkerReply fails { state.Broken } {
+        fail broken_css(file, source, "Tailwind CSS worker is not available", .None)
+    }
+}
+
+priv fn spawn_worker(node: str, script: str, c: conf.Config, file: str, source: str) -> std.sys.IoChild needs { std.sys.Process } fails { state.Broken } {
+    if script.is_empty() {
+        fail broken_css(file, source, "Tailwind CSS worker script (blood/css-worker.mjs) was not found", .None)
+    }
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = [node.clone(), script.clone()]
+    cmd.cwd = c.root.clone()
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+        detached: false
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch { e =>
+        fail broken_css(file, source, "Failed to start Tailwind CSS worker: $e", .None)
+    }
+    child
+}
+
+priv fn encode_request(id: u64, c: conf.Config, file: str, source: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(source.len() + 256)
+    out.push_str("{\"id\":$id,\"cmd\":\"compile\",\"file\":")
+    text.push_quoted(mut out, file)
+    out.push_str(",\"source\":")
+    text.push_quoted(mut out, source)
+    out.push_str(",\"root\":")
+    text.push_quoted(mut out, c.root)
+    out.push_str(",\"tailwindDir\":")
+    text.push_quoted(mut out, c.tailwind)
+    out.push_str(",\"aliases\":[")
+    for i in 0..c.aliases.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_byte('[')
+        text.push_quoted(mut out, c.aliases[i].find)
+        out.push_byte(',')
+        text.push_quoted(mut out, c.aliases[i].to)
+        out.push_byte(']')
+    }
+    out.push_str("]}\n")
+    text.of(move out)
+}
+
+/// Reads one newline-terminated JSON line from `child`, buffering any trailing bytes in `pending`.
+priv fn read_line(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes) -> Option<str> {
+    let timeout_ns: u64 = 60000000000
+    loop {
+        let view = pending.view_of()
+        let nl: Option<u64> = .None
+        for i in 0..view.len() {
+            if view[i] == '\n' { nl = .Some(i); break }
+        }
+        if nl is .Some(at) {
+            let line = std.text.from_utf8_lossy(view[0..at])
+            let rest = std.bytes.Bytes.with_capacity(view.len() - at - 1)
+            if at + 1 < view.len() { rest.push_bytes(view[at + 1..view.len()]) }
+            pending = move rest
+            return .Some(line)
+        }
+        let got = child.read_stdout_within(mut pending, timeout_ns) catch { std.sys.IoError { .. } => return .None }
+        if got == 0 { return .None }
+    }
+}
+
+priv fn parse_reply(line: str, file: str, source: str) -> WorkerReply fails { state.Broken } {
+    let v = std.json.Value.parse(line) catch { _ =>
+        fail broken_css(file, source, "Invalid JSON from Tailwind CSS worker", .None)
+    }
+    let ok = if v.get_view("ok") is .Some(x) { x.as_bool() ?? false } else { false }
+    if !ok {
+        let message = if v.get_view("message") is .Some(x) { x.as_str() ?? "Tailwind CSS compilation failed" } else { "Tailwind CSS compilation failed" }
+        let err_file = if v.get_view("file") is .Some(x) { x.as_str() ?? file.clone() } else { file.clone() }
+        let line_num = if v.get_view("line") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+        let col_num = if v.get_view("column") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+        return WorkerReply {
+            ok: false, is_tailwind: false, css: "", deps: [], scanned_files: [], glob_bases: []
+            message, file: if err_file.is_empty() { file.clone() } else { err_file }, line: line_num, column: col_num
+        }
+    }
+    let is_tailwind = if v.get_view("isTailwind") is .Some(x) { x.as_bool() ?? false } else { false }
+    let css = if v.get_view("css") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let deps: Vec<str> = []
+    if v.get_view("deps") is .Some(arr) {
+        for i in 0..arr.len() {
+            if arr.at_view(i) is .Some(item) && item.as_str() is .Some(s) { deps.push(s) }
+        }
+    }
+    let scanned_files: Vec<str> = []
+    if v.get_view("scannedFiles") is .Some(arr) {
+        for i in 0..arr.len() {
+            if arr.at_view(i) is .Some(item) && item.as_str() is .Some(s) { scanned_files.push(s) }
+        }
+    }
+    let glob_bases: Vec<str> = []
+    if v.get_view("globs") is .Some(arr) {
+        for i in 0..arr.len() {
+            if arr.at_view(i) is .Some(g) && g.get_view("base") is .Some(b) && b.as_str() is .Some(s) {
+                if !glob_bases.contains(s) { glob_bases.push(s) }
+            }
+        }
+    }
+    WorkerReply { ok: true, is_tailwind, css, deps, scanned_files, glob_bases, message: "", file: "", line: 0, column: 0 }
+}
+
+priv fn run_compile(mut slot: WorkerSlot, node: str, script: str, c: conf.Config, file: str, source: str) -> WorkerReply needs { std.sys.Process } fails { state.Broken } {
+    // Allow one clean retry if a previously alive worker exited or broke its pipe.
+    for attempt in 0..2 {
+        let child = if !Vec.is_empty_linear(slot.children) {
+            Vec.pop_linear(mut slot.children) catch { _ => spawn_worker(node, script, c, file, source)? }
+        } else {
+            slot.pending.clear()
+            spawn_worker(node, script, c, file, source)?
+        }
+        let id = slot.next_id
+        slot.next_id += 1
+        let req = encode_request(id, c, file, source)
+        let write_ok = (try child.write_all(std.bytes.of_str(req))).is_ok()
+        let line_opt: Option<str> = if write_ok { read_line(mut child, mut slot.pending) } else { .None }
+        if line_opt is .Some(line) {
+            Vec.push_linear(mut slot.children, move child)
+            return parse_reply(line, file, source)?
+        }
+        child.abort()
+        slot.pending.clear()
+        if attempt == 1 {
+            fail broken_css(file, source, "Tailwind CSS worker exited unexpectedly while compiling ${url.base_name(file)}", .None)
+        }
+    }
+    fail broken_css(file, source, "Tailwind CSS worker failed", .None)
+}
+
+/// Builds a `state.Broken` with `plugin: "vite:css"` so Vite renders the error overlay and returns 500.
+pub fn broken_css(file: str, source: str, message: str, loc: Option<state.Loc>) -> state.Broken {
+    let frame: str = ""
+    if loc is .Some(l) && l.line > 0 && !source.is_empty() {
+        let offset = offset_of(source, l.line, l.column)
+        frame = text.frame(source, offset)
+    }
+    state.Broken { message: message.clone(), id: file.clone(), frame, plugin: "vite:css", code: source.clone(), loc: loc.clone() }
+}
+
+priv fn offset_of(source: str, line: u64, column: u64) -> u64 {
+    let cur: u64 = 1
+    let i: u64 = 0
+    while i < source.len() && cur < line {
+        if source.byte(i) == '\n' { cur += 1 }
+        i += 1
+    }
+    let col: u64 = 0
+    while i < source.len() && source.byte(i) != '\n' && col < column {
+        i += 1
+        col += 1
+    }
+    i
+}
+
+/// Cache directory inside Vite's cache folder (`node_modules/.vite/blood-tailwind`).
+pub fn cache_dir(c: conf.Config) -> str { "${c.cache_dir}/blood-tailwind" }
+
+/// Deterministic key for a stylesheet under `root`.
+pub fn cache_key(root: str, sheet: str) -> str { text.hash("$root\0$sheet", 16) }
+
+/// Hash of configured resolve aliases so changing aliases invalidates the disk cache.
+pub fn aliases_hash(c: conf.Config) -> str {
+    let out = std.bytes.Bytes.new()
+    for a in c.aliases {
+        out.push_str(a.find)
+        out.push_byte('\0')
+        out.push_str(a.to)
+        out.push_byte('\n')
+    }
+    text.hash(text.of(move out), 16)
+}
+
+/// Computes an on-disk stamp for `path` (recording missing files as `exists: false`).
+pub fn stamp_file(path: str) -> FileStamp needs { std.sys.Fs } {
+    let os = std.path.OsPath.from_str(path)
+    if (try std.sys.Fs.stat_follow_os(os)).ok() is .Some(s) && s.kind == .File {
+        let bytes = (try std.sys.Fs.read(path)).ok() ?? []
+        let h = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+        return FileStamp { path: path.clone(), exists: true, len: s.len, mtime_ns: s.modified.ns, hash: h }
+    }
+    FileStamp { path: path.clone(), exists: false, len: 0, mtime_ns: 0, hash: "" }
+}
+
+/// Validates a file stamp: checks existence, then `(len, mtime_ns)` fast path, then SHA-256 content
+/// fallback when mtime moved without content changing.
+pub fn file_stamp_valid(stamp: FileStamp) -> bool needs { std.sys.Fs } {
+    let os = std.path.OsPath.from_str(stamp.path)
+    let stat_opt = (try std.sys.Fs.stat_follow_os(os)).ok()
+    if !stamp.exists {
+        if stat_opt is .Some(s) && s.kind == .File { return false }
+        return true
+    }
+    let .Some(s) = stat_opt else { return false }
+    if s.kind != .File { return false }
+    if s.len == stamp.len && s.modified.ns == stamp.mtime_ns { return true }
+    let bytes = (try std.sys.Fs.read(stamp.path)).ok() ?? { return false }
+    let h = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    h == stamp.hash
+}
+
+/// Whether a directory name or path should be ignored when snapshotting scanned project trees.
+priv fn ignored_dir_name(name: str) -> bool {
+    name == ".git" || name == "node_modules" || name == "test-results" || name == ".vite" || name == ".next" || name == "coverage"
+}
+
+priv fn list_sorted_entries(dir: str, cache: str, out_dir: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let list = (try std.sys.Fs.list(dir)).ok() ?? { return .None }
+    let names: Vec<str> = []
+    for e in list {
+        if ignored_dir_name(e.name) { continue }
+        let full = if dir == "/" { "/${e.name}" } else { "$dir/${e.name}" }
+        if !cache.is_empty() && url.is_in(cache, full) { continue }
+        if !out_dir.is_empty() && out_dir != dir && url.is_in(out_dir, full) { continue }
+        names.push(e.name.clone())
+    }
+    names.sort()
+    .Some(names)
+}
+
+/// Walks a directory tree (skipping ignored folders) and appends `DirStamp` snapshots.
+priv fn snapshot_tree(dir: str, cache: str, out_dir: str, depth: u64, mut seen: Set<str>, mut out: Vec<DirStamp>) needs { std.sys.Fs } {
+    if depth > 16 || !seen.insert(dir.clone()) { return }
+    let .Some(entries) = list_sorted_entries(dir, cache, out_dir) else { return }
+    out.push(DirStamp { dir: dir.clone(), entries: entries.clone() })
+    for name in entries {
+        let child = if dir == "/" { "/$name" } else { "$dir/$name" }
+        if (try std.sys.Fs.lstat(child)).ok() is .Some(s) && s.kind == .Dir {
+            snapshot_tree(child, cache, out_dir, depth + 1, mut seen, mut out)
+        }
+    }
+}
+
+priv fn dir_stamps_valid(dirs: Vec<DirStamp>, cache: str, out_dir: str) -> bool needs { std.sys.Fs } {
+    for d in dirs {
+        let .Some(now) = list_sorted_entries(d.dir, cache, out_dir) else { return false }
+        if now != d.entries { return false }
+    }
+    true
+}
+
+/// Finds the nearest ancestor `node_modules/<pkg>/package.json` starting from `from`.
+priv fn package_manifest(from: str, pkg: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = from.clone()
+    loop {
+        let p = "$dir/node_modules/$pkg/package.json"
+        if conf.is_file(p) { return .Some(p) }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+/// Collects all implicit toolchain, lockfile, config, browserslist, and `.gitignore` paths that
+/// can affect Tailwind CSS output (even when absent so creating one invalidates the cache).
+pub fn implicit_inputs(c: conf.Config) -> Vec<str> needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    let roots: Vec<str> = [c.root.clone()]
+    if !c.workspace.is_empty() && c.workspace != c.root { roots.push(c.workspace.clone()) }
+    let names: Vec<str> = [
+        "package.json"
+        "package-lock.json"
+        "pnpm-lock.yaml"
+        "yarn.lock"
+        "bun.lock"
+        "bun.lockb"
+        "node_modules/.package-lock.json"
+        "node_modules/.pnpm/lock.yaml"
+        "node_modules/.yarn-state.yml"
+        "tailwind.config.js"
+        "tailwind.config.cjs"
+        "tailwind.config.mjs"
+        "tailwind.config.ts"
+        ".browserslistrc"
+        "browserslist"
+        ".gitignore"
+    ]
+    for base in roots {
+        for name in names {
+            let p = "$base/$name"
+            if seen.insert(p.clone()) { out.push(p) }
+        }
+    }
+    if !c.tailwind.is_empty() {
+        let tw_pkg = "${c.tailwind}/package.json"
+        if seen.insert(tw_pkg.clone()) { out.push(tw_pkg) }
+        for pkg in ["@tailwindcss/node", "@tailwindcss/oxide", "tailwindcss"] {
+            if package_manifest(c.tailwind, pkg) is .Some(p) && seen.insert(p.clone()) { out.push(p) }
+        }
+    }
+    out
+}
+
+/// Probes the filesystem clock inside `dir` by creating and statting a temporary probe file so
+/// cache-write race checks compare against the filesystem's clock, not the system clock (OJ §4).
+pub fn fs_clock_ns(dir: str) -> i64 needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let probe = "$dir/.clock.${std.sys.Process.pid()}.${std.sys.Clock.now()}"
+    let ok = (try std.sys.Fs.write(probe, [])).is_ok()
+    if ok {
+        let mtime: Option<i64> = if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(probe))).ok() is .Some(s) {
+            .Some(s.modified.ns)
+        } else {
+            .None
+        }
+        let _ = try std.sys.Fs.remove(probe)
+        if mtime is .Some(ns) { return ns }
+    }
+    std.sys.Clock.wall().ns
+}
+
+/// Reads and validates a cached Tailwind entry from disk. Returns `.Some(Outcome)` on a valid hit,
+/// with zero Node processes spawned.
+pub fn load_cache(c: conf.Config, sheet: str) -> Option<Outcome> needs { std.sys.Fs } {
+    let dir = cache_dir(c)
+    let key = cache_key(c.root, sheet)
+    let meta_text = (try std.sys.Fs.read_text("$dir/$key.meta.json")).ok() ?? { return .None }
+    let meta = (try std.json.decode<CacheMeta>(meta_text)).ok() ?? { return .None }
+    if meta.version != CACHE_VERSION { return .None }
+    if meta.sheet != sheet || meta.root != c.root || meta.tailwind_dir != c.tailwind { return .None }
+    if meta.aliases_hash != aliases_hash(c) { return .None }
+    for f in meta.files {
+        if !file_stamp_valid(f) { return .None }
+    }
+    if !dir_stamps_valid(meta.dirs, c.cache_dir, c.out_dir) { return .None }
+    if !meta.is_tailwind { return .Some(.NotTailwind) }
+    let css = (try std.sys.Fs.read_text("$dir/$key.css")).ok() ?? { return .None }
+    .Some(.Compiled { code: css, deps: meta.deps, scanned_files: meta.scanned_files })
+}
+
+/// Stamps all inputs and writes the cache entry atomically unless any input file was modified at
+/// or after `compile_start_ns` (preventing concurrent-save cache poisoning, OJ §4 / trap #12).
+/// Returns `true` if written to disk.
+pub fn save_cache(
+    c: conf.Config,
+    sheet: str,
+    is_tailwind: bool,
+    css: str,
+    deps: Vec<str>,
+    scanned_files: Vec<str>,
+    glob_bases: Vec<str>,
+    compile_start_ns: i64,
+) -> bool needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    let all_files: Vec<str> = []
+    if seen.insert(sheet.clone()) { all_files.push(sheet.clone()) }
+    for d in deps { if seen.insert(d.clone()) { all_files.push(d.clone()) } }
+    for f in scanned_files { if seen.insert(f.clone()) { all_files.push(f.clone()) } }
+    for imp in implicit_inputs(c) { if seen.insert(imp.clone()) { all_files.push(imp.clone()) } }
+
+    let stamps: Vec<FileStamp> = []
+    for p in all_files {
+        let st = stamp_file(p)
+        if st.exists && st.mtime_ns >= compile_start_ns {
+            // Input changed at or after compile start — do not cache potentially stale output.
+            return false
+        }
+        stamps.push(st)
+    }
+
+    let dirs: Vec<DirStamp> = []
+    if is_tailwind {
+        let seen_dirs: Set<str> = Set.new()
+        snapshot_tree(c.root, c.cache_dir, c.out_dir, 0, mut seen_dirs, mut dirs)
+        for gb in glob_bases {
+            if !gb.contains("/node_modules/") && !gb.ends_with("/node_modules") {
+                snapshot_tree(gb, c.cache_dir, c.out_dir, 0, mut seen_dirs, mut dirs)
+            }
+        }
+    }
+
+    let dir = cache_dir(c)
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    let key = cache_key(c.root, sheet)
+    let meta = CacheMeta {
+        version: CACHE_VERSION
+        sheet: sheet.clone()
+        root: c.root.clone()
+        tailwind_dir: c.tailwind.clone()
+        aliases_hash: aliases_hash(c)
+        is_tailwind
+        deps: deps.clone()
+        scanned_files: scanned_files.clone()
+        files: stamps
+        dirs
+    }
+    let meta_json = std.json.encode<CacheMeta>(meta)
+    if is_tailwind {
+        if (try std.sys.Fs.write_atomic("$dir/$key.css", std.bytes.of_str(css))).is_err() { return false }
+    }
+    if (try std.sys.Fs.write_atomic("$dir/$key.meta.json", std.bytes.of_str(meta_json))).is_err() { return false }
+    true
+}
+
+/// Whether `file` is a source or config file that may affect Tailwind CSS output.
+pub fn is_candidate_file(file: str) -> bool {
+    if file.contains("/node_modules/") || file.contains("/.git/") { return false }
+    let name = url.base_name(file).to_owned()
+    if name == ".gitignore" || name == ".browserslistrc" || name == "browserslist" { return true }
+    for end in [".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".mts", ".cts", ".html", ".htm", ".vue", ".svelte", ".astro", ".mdx", ".md", ".css", ".json"] {
+        if file.ends_with(end) { return true }
+    }
+    false
+}
+
+/// Pre-transforms a stylesheet with Tailwind CSS v4 if enabled in `site.config`.
+/// Checks the disk cache first (zero Node processes on warm hit), falling back to the persistent
+/// CSS worker on cache miss or live edit.
+pub fn transform(site: state.Site, id: str, source: str, mut files: Vec<graph.Stamp>) -> Outcome needs { Worker, state.State, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { state.Broken } {
+    let c = site.config
+    if c.tailwind.is_empty() { return .NotTailwind }
+    // A stylesheet with no `@` at-rules cannot invoke Tailwind (`@import`, `@tailwind`, `@theme`, `@apply`, ...).
+    if !source.contains("@") { return .NotTailwind }
+    let sheet = url.clean(id).to_owned()
+
+    // Warm path: serve from disk cache with zero Node processes.
+    if load_cache(c, sheet) is .Some(hit) {
+        if hit is .Compiled { code, deps, scanned_files } {
+            record_deps(mut files, deps)
+            return .Compiled { code, deps, scanned_files }
+        }
+        return .NotTailwind
+    }
+
+    // Cold / invalidated path: probe filesystem clock before invoking the persistent worker.
+    let start_ns = fs_clock_ns(cache_dir(c))
+    let reply = Worker.compile(c, sheet, source)?
+    if !reply.ok {
+        let loc: Option<state.Loc> = if reply.line > 0 {
+            .Some(state.Loc { file: reply.file.clone(), line: reply.line, column: reply.column })
+        } else {
+            .None
+        }
+        let err_source = if reply.file == sheet { source.clone() } else { (try std.sys.Fs.read_text(reply.file)).ok() ?? source.clone() }
+        fail broken_css(reply.file, err_source, reply.message, loc)
+    }
+
+    let _ = save_cache(c, sheet, reply.is_tailwind, reply.css, reply.deps, reply.scanned_files, reply.glob_bases, start_ns)
+    if !reply.is_tailwind { return .NotTailwind }
+    record_deps(mut files, reply.deps)
+    .Compiled { code: reply.css, deps: reply.deps, scanned_files: reply.scanned_files }
+}
+
+priv fn record_deps(mut files: Vec<graph.Stamp>, deps: Vec<str>) needs { state.State, std.sys.Fs } {
+    for d in deps {
+        state.State.allow(d)
+        if serve.stamp_of(d) is .Some(s) {
+            let have = for existing in files { if existing.path == s.path { break true } } else { false }
+            if !have { files.push(s) }
+        }
+    }
+}

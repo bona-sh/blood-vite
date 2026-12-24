@@ -21,7 +21,7 @@ priv fn base_answers(base: str, files: Vec<(str, str)>, asks: Vec<Ask>) -> Vec<B
     let poller = std.sys.Poll.open()?
     let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
     let out: Vec<BaseReply> = []
-    provide { state.Live(move waker) } {
+    provide { state.Live(move waker), tailwind.Off } {
         state.State.put_public("/icon.svg", true)
         for a in asks {
             let headers: Vec<http.Header> = [http.Header { name: "host", value: "localhost:5173" }]

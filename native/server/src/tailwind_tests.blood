@@ -1,0 +1,100 @@
+namespace tailwind
+
+priv fn test_config(root: str) -> conf.Config {
+    conf.Config {
+        root: root.clone(), base: "/", raw_base: "/", mode: "development", node_env: "development", config_file: ""
+        public_dir: "", cache_dir: "$root/node_modules/.vite", workspace: root.clone()
+        env: conf.Vars {}, env_prefixes: [], define: conf.Vars {}, host: conf.Host.Default, port: 5173, strict_port: false, cors: true, cors_any: false
+        all_hosts: false, allowed_hosts: [], headers: conf.Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
+        package: "", token: "", forward_console: false, log_level: term.Level.Silent, clear_screen: false
+        lock: false, cli_mode: .None, sources: [], seen: "", out_dir: "$root/dist"
+        react: "", tailwind: "$root/node_modules/@tailwindcss/vite", force: false, input: [], optimize_include: [], optimize_exclude: [], product: "VITE", version: conf.VERSION
+    }
+}
+
+test "disk cache hits when unchanged and invalidates on edits, new files, missing configs, and aliases" {
+    provide { std.sys.Host } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("bv-tw-cache-") else { assert false; return }
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path()) catch { std.sys.IoError { .. } => dir.path() }
+        let _ = try std.sys.Fs.make_dir_all("$root/src")
+        let _ = try std.sys.Fs.make_dir_all("$root/node_modules/@tailwindcss/vite")
+        let _ = try std.sys.Fs.write("$root/package.json", std.bytes.of_str("{\"name\":\"app\"}\n"))
+        let _ = try std.sys.Fs.write("$root/node_modules/@tailwindcss/vite/package.json", std.bytes.of_str("{\"name\":\"@tailwindcss/vite\",\"version\":\"4.3.5\"}\n"))
+        let sheet = "$root/src/index.css"
+        let app = "$root/src/App.tsx"
+        let _ = try std.sys.Fs.write(sheet, std.bytes.of_str("@import \"tailwindcss\";\n"))
+        let _ = try std.sys.Fs.write(app, std.bytes.of_str("export default () => <h1 className=\"text-red-500\">hi</h1>\n"))
+
+        let c = test_config(root)
+        // Use a future compile_start_ns so all files are strictly older than compile start.
+        let future_ns: i64 = std.sys.Clock.wall().ns + 60000000000
+        let saved = save_cache(c, sheet, true, ".text-red-500{color:red}", [], [app.clone()], [root.clone()], future_ns)
+        assert saved
+
+        // Warm cache hit without spawning any worker.
+        let hit = load_cache(c, sheet)
+        assert hit is .Some(.Compiled { code, .. }) && code == ".text-red-500{color:red}"
+
+        // Touching App.tsx with identical content still hits via SHA-256 content fallback.
+        let _ = try std.sys.Fs.write(app, std.bytes.of_str("export default () => <h1 className=\"text-red-500\">hi</h1>\n"))
+        assert load_cache(c, sheet) is .Some(.Compiled { .. })
+
+        // Changing App.tsx content invalidates the cache.
+        let _ = try std.sys.Fs.write(app, std.bytes.of_str("export default () => <h1 className=\"bg-emerald-500\">hi</h1>\n"))
+        assert load_cache(c, sheet).is_none()
+
+        // Re-save with updated App.tsx.
+        assert save_cache(c, sheet, true, ".bg-emerald-500{background:green}", [], [app.clone()], [root.clone()], future_ns + 60000000000)
+        assert load_cache(c, sheet) is .Some(.Compiled { code, .. }) && code == ".bg-emerald-500{background:green}"
+
+        // Creating a previously missing tailwind.config.ts invalidates the cache!
+        let _ = try std.sys.Fs.write("$root/tailwind.config.ts", std.bytes.of_str("export default {}\n"))
+        assert load_cache(c, sheet).is_none()
+        let _ = try std.sys.Fs.remove("$root/tailwind.config.ts")
+        assert load_cache(c, sheet) is .Some(.Compiled { .. })
+
+        // Adding a new file in src/ invalidates the cache via DirStamp!
+        let _ = try std.sys.Fs.write("$root/src/New.tsx", std.bytes.of_str("export const x = 'p-8'\n"))
+        assert load_cache(c, sheet).is_none()
+        let _ = try std.sys.Fs.remove("$root/src/New.tsx")
+        assert load_cache(c, sheet) is .Some(.Compiled { .. })
+
+        // Changing resolve.alias invalidates the cache!
+        let c2 = c.clone()
+        c2.aliases.push(conf.Alias { find: "@", to: "$root/src" })
+        assert load_cache(c2, sheet).is_none()
+    }
+}
+
+test "disk cache refuses to write when any input mtime >= compile start (OJ trap #12)" {
+    provide { std.sys.Host } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("bv-tw-race-") else { assert false; return }
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path()) catch { std.sys.IoError { .. } => dir.path() }
+        let _ = try std.sys.Fs.make_dir_all("$root/src")
+        let sheet = "$root/src/index.css"
+        let _ = try std.sys.Fs.write(sheet, std.bytes.of_str("@import \"tailwindcss\";\n"))
+        let c = test_config(root)
+
+        // compile_start_ns = 0 is strictly <= every real file mtime -> must refuse to write!
+        let saved = save_cache(c, sheet, true, ".a{}", [], [], [root.clone()], 0)
+        assert !saved
+        assert load_cache(c, sheet).is_none()
+    }
+}
+
+test "cache distinguishes non-Tailwind CSS files" {
+    provide { std.sys.Host } {
+        let .Ok(dir) = try std.r#test.TempDir.with_prefix("bv-tw-plain-") else { assert false; return }
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path()) catch { std.sys.IoError { .. } => dir.path() }
+        let _ = try std.sys.Fs.make_dir_all("$root/src")
+        let sheet = "$root/src/other.css"
+        let _ = try std.sys.Fs.write(sheet, std.bytes.of_str("@media screen { h1 { color: red } }\n"))
+        let c = test_config(root)
+        let future_ns: i64 = std.sys.Clock.wall().ns + 60000000000
+        assert save_cache(c, sheet, false, "", [], [], [], future_ns)
+        assert load_cache(c, sheet) is .Some(.NotTailwind)
+    }
+}
