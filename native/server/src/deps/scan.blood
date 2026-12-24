@@ -198,7 +198,10 @@ priv const LANGUAGES: [str; 6] = [".vue", ".svelte", ".marko", ".astro", ".imba"
 /// Would `build` refuse this import? The same reasons, in the same words.
 priv fn Scan.look_at(mut s: Scan, spec: str, importer: str, kind: tools.Asked) needs { tools.Native, std.sys.Fs } fails { NotScanned } {
     if url.is_external(spec) || url.is_data(spec) || spec.is_empty() { return }
-    if spec.starts_with(resolve.HELPERS) { s.strange = resolve.helper(spec); return }
+    if spec.starts_with(resolve.HELPERS) {
+        if js.resolve_oxc_helper(spec, importer).is_none() { s.strange = resolve.helper(spec) }
+        return
+    }
     if url.has_word(spec, "raw") || url.has_word(spec, "url") { return }
     let file = url.clean(spec).to_owned()
     if url.is_css(spec) {

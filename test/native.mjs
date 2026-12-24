@@ -93,7 +93,8 @@ export async function valuesOf(vite, inline = {}) {
   return {
     root: c.root, base: c.base, mode: c.mode, nodeEnv: process.env.NODE_ENV, configFile: c.configFile ?? "", publicDir: c.publicDir, cacheDir: c.cacheDir,
     outDir: path.resolve(c.root, c.build.outDir), react: c.plugins.some((p) => p.name === "vite:react-refresh"), tailwind: c.plugins.some((p) => p.name === "@tailwindcss/vite:scan"),
-    strictPort: !!c.server.strictPort, cors: c.server.cors !== false, allHosts: c.server.allowedHosts === true, overlay: c.server.hmr?.overlay !== false, fsStrict: c.server.fs.strict !== false,
+    tsconfigPathsPlugin: c.plugins.some((p) => p.name === "vite-tsconfig-paths"),
+    strictPort: !!c.server.strictPort, cors: c.server.cors !== false, allHosts: c.server.allowedHosts === true, overlay: c.server.hmr?.overlay !== false, tsconfigPaths: !!c.resolve.tsconfigPaths, fsStrict: c.server.fs.strict !== false,
     forwardConsole: !!(c.server.forwardConsole?.enabled ?? c.server.forwardConsole), clearScreen: c.clearScreen !== false,
     port: c.server.port, inlineLimit: c.build.assetsInlineLimit, host: host === undefined ? null : host, logLevel: c.logLevel ?? "info",
     envPrefix: [c.envPrefix ?? "VITE_"].flat(), allowedHosts: c.server.allowedHosts === true ? [] : c.server.allowedHosts, fsAllow: c.server.fs.allow,
@@ -129,6 +130,7 @@ export function differences(ours, theirs) {
   const { force, ...mine } = ours;
   mine.react = !!mine.react;
   mine.tailwind = !!mine.tailwind;
+  mine.tsconfigPathsPlugin = !!mine.tsconfigPathsPlugin;
   mine.env = sorted(mine.env);
   mine.define = sorted(mine.define);
   // Vite adds the name in `host` more than once.

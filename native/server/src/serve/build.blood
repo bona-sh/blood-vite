@@ -271,6 +271,9 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
         source = react.preamble()
     } else if id == js.DYNAMIC_IMPORT_HELPER_ID {
         source = js.DYNAMIC_IMPORT_HELPER_CODE
+    } else if js.oxc_helper_code(id) is .Some(helper_code) {
+        source = helper_code
+        mapped = .Empty
     } else if url.is_html_proxy(id) {
         let script = state.State.inline(id) ?? { fail js.broken("vite:html-inline-proxy", "No matching HTML proxy module found from $id", id, "", .None) }
         source = script.code
@@ -314,8 +317,8 @@ priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool
     let original = source.clone()
     let is_worker = js.is_worker(id)
     // Its name is enough: oxc also gets what `?raw` made of a `.ts` file.
-    // Skip oxc for `?worker` / `?sharedworker` wrapper modules (already formatted JS with empty map).
-    let lang: Option<tools.Lang> = if js.is_worker_wrapper(id) { .None } else { language(site.config, id) }
+    // Skip oxc for `?worker` / `?sharedworker` wrapper modules and virtual oxc runtime helpers.
+    let lang: Option<tools.Lang> = if js.is_worker_wrapper(id) || js.is_oxc_helper(id) { .None } else { language(site.config, id) }
     let got: Option<tools.Module> = .None
     let react_wrap: Option<bool> = .None
     if lang is .Some(l) {

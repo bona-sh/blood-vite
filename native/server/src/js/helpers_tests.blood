@@ -1,0 +1,124 @@
+namespace js
+
+test "oxc helper resolution and loading" {
+    let dec = resolve_oxc_helper("@oxc-project/runtime/helpers/decorate", "/app/src/a.ts")
+    assert dec == .Some("\0@oxc-project+runtime@0.163.0/helpers/esm/decorate.js")
+    assert is_oxc_helper("\0@oxc-project+runtime@0.163.0/helpers/esm/decorate.js")
+    let dec_code = oxc_helper_code("\0@oxc-project+runtime@0.163.0/helpers/esm/decorate.js") ?? ""
+    assert dec_code.contains("function __decorate(")
+    assert dec_code.contains("export { __decorate as default };")
+
+    let meta = resolve_oxc_helper("@oxc-project/runtime/helpers/esm/decorateMetadata.js", "/app/src/a.ts")
+    assert meta == .Some("\0@oxc-project+runtime@0.163.0/helpers/esm/decorateMetadata.js")
+    let meta_code = oxc_helper_code("\0@oxc-project+runtime@0.163.0/helpers/esm/decorateMetadata.js") ?? ""
+    assert meta_code.contains("function __decorateMetadata(")
+
+    let param = resolve_oxc_helper("@oxc-project/runtime/helpers/decorateParam", "/app/src/a.ts")
+    assert param == .Some("\0@oxc-project+runtime@0.163.0/helpers/esm/decorateParam.js")
+    let param_code = oxc_helper_code("\0@oxc-project+runtime@0.163.0/helpers/esm/decorateParam.js") ?? ""
+    assert param_code.contains("function __decorateParam(")
+
+    // TC39 stage 3 decorator helpers & sibling relative imports
+    let elem = resolve_oxc_helper("@oxc-project/runtime/helpers/decorateElement", "/app/src/a.ts")
+    assert elem == .Some("\0@oxc-project+runtime@0.163.0/helpers/esm/decorateElement.js")
+    let sib = resolve_oxc_helper("./setClassName.js", "\0@oxc-project+runtime@0.163.0/helpers/esm/decorateElement.js")
+    assert sib == .Some("\0@oxc-project+runtime@0.163.0/helpers/esm/setClassName.js")
+    let sib_code = oxc_helper_code("\0@oxc-project+runtime@0.163.0/helpers/esm/setClassName.js") ?? ""
+    assert sib_code.contains("function _setClassName(")
+
+    // Direct virtual ID pass-through (when fetched via /@id/__x00__...)
+    assert resolve_oxc_helper("\0@oxc-project+runtime@0.163.0/helpers/esm/decorate.js", "/app/index.html") == .Some("\0@oxc-project+runtime@0.163.0/helpers/esm/decorate.js")
+
+    // Unknown helper declines to None so server hands off to Node
+    assert resolve_oxc_helper("@oxc-project/runtime/helpers/nonExistentHelper", "/app/src/a.ts").is_none()
+    assert resolve_oxc_helper("./nope.js", "\0@oxc-project+runtime@0.163.0/helpers/esm/decorateElement.js").is_none()
+    assert oxc_helper_code("/app/src/a.ts").is_none()
+}
+
+test "tsconfig paths resolver and alias precedence" {
+    provide { tools.Native, std.sys.Host } {
+    let dir = std.r#test.TempDir.with_prefix("bv-tsconfig-paths-")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let root = std.sys.Fs.resolve(dir.path())?
+    std.sys.Fs.make_dir_all("$root/src")?
+    std.sys.Fs.make_dir_all("$root/override")?
+    std.sys.write_text("$root/tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"./src/*\"],\"#/*\":[\"./src/*\"]}},\"include\":[\"**/*\"]}")?
+    std.sys.write_text("$root/src/a.ts", "import '@/b'")?
+    std.sys.write_text("$root/src/b.ts", "export const b = 1")?
+    std.sys.write_text("$root/override/b.ts", "export const b = 2")?
+
+    let cfg = conf.Config {
+        root: root.clone(), base: "/", raw_base: "/", mode: "development", node_env: "development", config_file: "", public_dir: "", cache_dir: "$root/.vite", workspace: root.clone()
+        env: conf.Vars {}, env_prefixes: [], define: conf.Vars {}, host: .Default, port: 5173, strict_port: false, cors: true, cors_any: false
+        all_hosts: false, allowed_hosts: [], headers: conf.Vars {}, proxy: [], overlay: true, aliases: [], tsconfig_paths: true, fs_strict: true, fs_allow: [root.clone()], inline_limit: 4096
+        package: "", token: "", forward_console: false, log_level: .Silent, clear_screen: false, lock: false, cli_mode: .None, sources: [], seen: "", out_dir: "$root/dist"
+        react: "", force: false, input: [], optimize_include: [], optimize_exclude: [], product: "VITE", version: conf.VERSION
+    }
+    let opts = resolve.options(cfg)
+    assert opts.contains("\"tsconfigPaths\":true")
+    let r = tools.Resolver.new(opts)?
+    defer r.free()
+    let found = r.resolve("@/b", "$root/src/a.ts", tools.Ask { kind: .Import })?
+    assert found is .Some(m) && m.id == "$root/src/b.ts"
+    let hash_found = r.resolve("#/b", "$root/src/a.ts", tools.Ask { kind: .Import })?
+    assert hash_found is .Some(m) && m.id == "$root/src/b.ts"
+
+    // OJ trap #50: resolve.alias must take precedence over tsconfig paths
+    cfg.aliases.push(conf.Alias { find: "@", to: "$root/override" })
+    let aliased = resolve.alias(cfg, "@/b")
+    assert aliased == .Some("$root/override/b")
+    let found_alias = r.resolve(aliased ?? "@/b", "$root/src/a.ts", tools.Ask { kind: .Import })?
+    assert found_alias is .Some(m) && m.id == "$root/override/b.ts"
+
+    // Plugin-only mode also enables tsconfigPaths in resolver options
+    cfg.tsconfig_paths = false
+    cfg.tsconfig_paths_plugin = "$root/node_modules/vite-tsconfig-paths"
+    assert resolve.options(cfg).contains("\"tsconfigPaths\":true")
+    cfg.tsconfig_paths_plugin = ""
+    assert resolve.options(cfg).contains("\"tsconfigPaths\":false")
+    }
+}
+
+test "tsconfig paths fallback targets, nested references, and glob alias" {
+    provide { tools.Native, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bv-tsconfig-glob-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$root/src/glob")?
+        std.sys.Fs.make_dir_all("$root/src/nested")?
+        std.sys.Fs.make_dir_all("$root/fallback")?
+        std.sys.write_text("$root/tsconfig.json", "// comment\n{\n  \"compilerOptions\": {\n    \"paths\": {\n      \"@/*\": [\"./src/*\"],\n      \"@fallback/*\": [\"./src/*\", \"./fallback/*\"],\n      \"#/*\": [\"./src/*\"],\n    },\n  },\n  \"include\": [\"**/*\", \"index.html\"],\n}\n")?
+        std.sys.write_text("$root/index.html", "<!doctype html>")?
+        std.sys.write_text("$root/fallback/fallback.js", "export default 'ok'")?
+        std.sys.write_text("$root/src/glob/a.ts", "export default 'a'")?
+        std.sys.write_text("$root/src/glob/b.ts", "export default 'b'")?
+        std.sys.write_text("$root/src/nested/tsconfig.json", "{\"include\":[],\"references\":[{\"path\":\"./tsconfig.a.json\"},{\"path\":\"./tsconfig.b.json\"}]}")?
+        std.sys.write_text("$root/src/nested/tsconfig.a.json", "{\"include\":[\"./a.ts\"],\"compilerOptions\":{\"paths\":{\"@imported\":[\"./a-imported.ts\"]}}}")?
+        std.sys.write_text("$root/src/nested/tsconfig.b.json", "{\"include\":[\"./b.ts\"],\"compilerOptions\":{\"paths\":{\"@imported\":[\"./b-imported.ts\"]}}}")?
+        std.sys.write_text("$root/src/nested/a.ts", "export * from '@imported'")?
+        std.sys.write_text("$root/src/nested/b.ts", "export * from '@imported'")?
+        std.sys.write_text("$root/src/nested/a-imported.ts", "export const v = 'a'")?
+        std.sys.write_text("$root/src/nested/b-imported.ts", "export const v = 'b'")?
+
+        let cfg = conf.Config {
+            root: root.clone(), base: "/", raw_base: "/", mode: "development", node_env: "development", config_file: "", public_dir: "", cache_dir: "$root/.vite", workspace: root.clone()
+            env: conf.Vars {}, env_prefixes: [], define: conf.Vars {}, host: .Default, port: 5173, strict_port: false, cors: true, cors_any: false
+            all_hosts: false, allowed_hosts: [], headers: conf.Vars {}, proxy: [], overlay: true, aliases: [], tsconfig_paths: true, fs_strict: true, fs_allow: [root.clone()], inline_limit: 4096
+            package: "", token: "", forward_console: false, log_level: .Silent, clear_screen: false, lock: false, cli_mode: .None, sources: [], seen: "", out_dir: "$root/dist"
+            react: "", force: false, input: [], optimize_include: [], optimize_exclude: [], product: "VITE", version: conf.VERSION
+        }
+        let r = tools.Resolver.new(resolve.options(cfg))?
+        defer r.free()
+        // Fallback target from index.html?html-proxy
+        let fb = r.resolve("@fallback/fallback", "$root/index.html?html-proxy&index=0.js", tools.Ask { kind: .Import })?
+        assert fb is .Some(m) && m.id == "$root/fallback/fallback.js"
+        // Nested project references
+        let na = r.resolve("@imported", "$root/src/nested/a.ts", tools.Ask { kind: .Import })?
+        assert na is .Some(m) && m.id == "$root/src/nested/a-imported.ts"
+        let nb = r.resolve("@imported", "$root/src/nested/b.ts", tools.Ask { kind: .Import })?
+        assert nb is .Some(m) && m.id == "$root/src/nested/b-imported.ts"
+        // Glob alias mapping through JSONC tsconfig.json
+        assert resolve.tsconfig_glob_alias(cfg, "@/glob/**/*", "$root/index.html") == .Some("$root/src/glob/**/*")
+        assert resolve.tsconfig_glob_alias(cfg, "#/glob/*.ts", "$root/src/nested/a.ts") == .Some("$root/src/glob/*.ts")
+    }
+}

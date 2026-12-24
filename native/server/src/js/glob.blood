@@ -311,7 +311,7 @@ priv struct GlobOptions {
 priv fn is_virtual(id: str) -> bool { id.starts_with("virtual:") || id.starts_with("\0") || !id.contains("/") }
 
 /// `toAbsoluteGlob`
-priv fn to_absolute_glob(site: state.Site, glob_in: str, importer: str, opt_base: str) -> str fails { state.Broken } {
+priv fn to_absolute_glob(site: state.Site, glob_in: str, importer: str, opt_base: str) -> str needs { std.sys.Fs } fails { state.Broken } {
     let pre = if glob_in.starts_with("!") { "!" } else { "" }
     let pat: str = if glob_in.starts_with("!") { glob_in[1..].clone() } else { glob_in.clone() }
     let root = site.config.root
@@ -325,6 +325,9 @@ priv fn to_absolute_glob(site: state.Site, glob_in: str, importer: str, opt_base
     if pat.starts_with("**") { return "$pre$pat" }
     if resolve.alias(site.config, pat) is .Some(aliased) && aliased.starts_with("/") {
         return "$pre${url.normalize(aliased)}"
+    }
+    if resolve.tsconfig_glob_alias(site.config, pat, importer) is .Some(mapped) && mapped.starts_with("/") {
+        return "$pre${url.normalize(mapped)}"
     }
     fail broken("vite:import-glob", "Invalid glob: \"$pat\" (resolved: \"$pat\"). It must start with '/' or './'", importer, "", .None)
 }
@@ -693,7 +696,7 @@ priv fn dynamic_import_to_glob(template_code: str) -> Option<DynamicPattern> nee
 
 /// `vite:dynamic-import-vars`: rewrites variable dynamic `import(\`...\`)` into
 /// `__variableDynamicImportRuntimeHelper((import.meta.glob(...)), \`...\`, segs)`.
-pub fn transform_dynamic_import_vars(site: state.Site, id: str, source: str) -> Option<str> needs { tools.Native } {
+pub fn transform_dynamic_import_vars(site: state.Site, id: str, source: str) -> Option<str> needs { tools.Native, std.sys.Fs } {
     if !source.contains("import") || !source.contains("`") { return .None }
     if id == "${site.config.client()}/client.mjs" { return .None }
     let read = (try site.transformer.module("$id.js", source, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js })).ok() ?? { return .None }
@@ -715,7 +718,8 @@ pub fn transform_dynamic_import_vars(site: state.Site, id: str, source: str) -> 
         // Resolve aliased prefixes like `@/pages/${x}.ts` to relative paths first.
         if import_source.len() > 2 && import_source.byte(1) != '.' && import_source.byte(1) != '/' {
             let inner: str = import_source[1..import_source.len() - 1].clone()
-            let .Some(aliased) = resolve.alias(site.config, inner) else { continue }
+            let resolved_prefix: Option<str> = if resolve.alias(site.config, inner) is .Some(a) { .Some(a) } else { resolve.tsconfig_glob_alias(site.config, inner, importer) }
+            let .Some(aliased) = resolved_prefix else { continue }
             let rel = url.relative(dir, aliased)
             import_source = "`${if rel.starts_with(".") { "" } else { "./" }}$rel`"
         }
