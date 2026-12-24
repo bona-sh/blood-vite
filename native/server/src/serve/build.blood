@@ -122,7 +122,7 @@ priv fn asset(site: state.Site, id: str, move l: Loaded, mut files: Vec<graph.St
 }
 
 /// `assetToDataURL`
-priv fn data_url(file: str, bytes: Vec<u8>) -> str {
+pub fn data_url(file: str, bytes: Vec<u8>) -> str {
     if file.ends_with(".svg") { return svg_url(bytes) }
     let kind = mime.of(file) ?? "application/octet-stream"
     "data:$kind;base64,${std.enc.base64_str(bytes.view_of(), .Standard)}"
@@ -357,33 +357,33 @@ priv fn final_map(map: str, file: str) -> graph.Mapped {
     .Json(sent)
 }
 
-priv fn style(site: state.Site, id: str, source: str, files: Vec<graph.Stamp>) -> Made needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Broken, state.Unsupported } {
-    let whole = css.compile(id, source)?
-    let content = without_bom(whole)
+priv fn style(site: state.Site, id: str, source: str, given_files: Vec<graph.Stamp>) -> Made needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+    let files = given_files.clone()
+    let compiled = css.compile(site, id, source, mut files)?
+    let dep_urls: Vec<str> = []
+    for dep_file in compiled.deps {
+        let dep_url = resolve.module_url(site.config, dep_file)
+        let _ = state.State.enter(dep_url, dep_file, true)
+        dep_urls.push(dep_url)
+    }
     if url.is_direct(id) {
-        // Only what goes into JavaScript loses its byte order mark.
-        content = whole
-        let _ = state.State.link(id, [], [], [], true, js.now())
+        let content = compiled.code
+        let _ = state.State.link(id, dep_urls, [], [], true, js.now())
         return Made { built: graph.Built { etag: text.etag(std.bytes.of_str(content)), code: content, map: .Empty, is_css: true, files: files.clone() }, warm: [] }
     }
+    let content = without_bom(compiled.code)
     let code: str = ""
-    let mapped = graph.Mapped.Empty
-    let warm: Vec<str> = []
-    let links: Vec<graph.Link> = []
     if url.has_word(id, "inline") {
         code = "export default ${text.quote(content)}"
-        let _ = state.State.link(id, [], [], [], false, js.now())
+        let _ = state.State.link(id, dep_urls, [], [], false, js.now())
     } else {
-        let script = css.module_of(id, content)
-        let read = site.transformer.module("$id.js", script, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js }) catch {
-            tools.Failed { .. } => fail state.Unsupported { why: "the stylesheet ${url.base_name(url.clean(id))}" }
-        }
-        let done = js.analyse(site, id, script, read.records)?
-        code = done.code
-        warm = done.warm
-        links = done.links
+        let is_module = url.is_css_module(id)
+        let script = css.module_of(id, content, compiled.exports, is_module)
+        let own = state.State.url_of(id) ?? id.clone()
+        code = "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(${text.quote(own)});$script"
+        let _ = state.State.link(id, dep_urls, [], [], !is_module, js.now())
     }
-    Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: mapped, is_css: false, files: files.clone(), links }, warm }
+    Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: .Empty, is_css: false, files: files.clone(), links: [] }, warm: [] }
 }
 
 priv fn warn_oxc(site: state.Site, id: str, problems: str) needs { std.sys.Stdio, std.sys.Clock } {
