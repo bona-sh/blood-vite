@@ -181,6 +181,22 @@ priv fn oxc_error(id: str, source: str, problems: str) -> state.Broken {
     state.Broken { message, id: id.clone(), frame: "", plugin: "vite:oxc", code: source.clone(), loc: .None }
 }
 
+/// `createParseErrorInfo`. Vite finds errors with es-module-lexer, which sees fewer of them, and some of
+/// them further behind: the message is the same, the place can be another.
+priv fn unparsed(id: str, source: str, problems: str) -> state.Broken {
+    let end = url.extension(id).to_owned()
+    let why = if id.ends_with(".vue") { "Install @vitejs/plugin-vue to handle .vue files." }
+        else if url.is_js(id) {
+            if id.ends_with(".jsx") || id.ends_with(".tsx") { "If you use tsconfig.json, make sure to not set jsx to preserve." }
+            else { "If you are using JSX, make sure to name the file with the .jsx or .tsx extension." }
+        } else { "You may need to install appropriate plugins to handle the $end file format, or if it's an asset, add \"**/*$end\" to `assetsInclude` in your configuration." }
+    let at: Option<u64> = .None
+    let list: Vec<tools.Problem> = tools.problems(problems) catch { std.json.Bad { .. } => [] }
+    for p in list { if at.is_none() { at = p.pos } }
+    if source.contains("\u{fffd}") { at = .None }
+    js.broken("vite:import-analysis", "Failed to parse source for import analysis because the content contains invalid JS syntax. $why", id, source, at)
+}
+
 /// Which of oxc's languages a file is in, or nothing for JavaScript, which stays as it is.
 priv fn language(id: str) -> Option<tools.Lang> {
     for name in [id.clone(), url.clean(id).to_owned()] {
@@ -227,11 +243,11 @@ pub fn make(site: state.Site, asked: str, id: str, for_page: bool) -> Made needs
     if url.is_css(id) && !special { return style(site, id, source, files)? }
     if is_code {
         if file.ends_with(".json") || file.ends_with(".json5") { fail state.Unsupported { why: "a JSON file (${url.base_name(file)})" } }
-        if !url.is_html_proxy(id) && !url.is_js(file) { fail state.Unsupported { why: "the kind of the file ${url.base_name(file)}" } }
         if file.ends_with(".cts") || file.ends_with(".cjs") { fail state.Unsupported { why: "a ${url.extension(file)} file" } }
         if source.contains("sourceMappingURL=") && !url.is_in(site.config.client(), file) { fail state.Unsupported { why: "a source map in ${url.base_name(file)}" } }
     }
     let original = source.clone()
+    // Its name is enough: oxc also gets what `?raw` made of a `.ts` file.
     let lang = language(id)
     let got: Option<tools.Module> = .None
     if lang is .Some(l) {
@@ -241,8 +257,8 @@ pub fn make(site: state.Site, asked: str, id: str, for_page: bool) -> Made needs
         }
         for f in m.tsconfig_files { if stamp_of(f) is .Some(s) { files.push(s) } }
         source = m.code.clone()
-        // `?raw` and assets keep the map that they have.
-        mapped = .Json(m.map.clone())
+        // A map in front of it that has nothing leaves nothing.
+        if !(mapped is .Empty) { mapped = .Json(m.map.clone()) }
         if m.problems.len() > 0 { warn_oxc(site, id, m.problems) }
         got = .Some(move m)
     }
@@ -257,8 +273,8 @@ pub fn make(site: state.Site, asked: str, id: str, for_page: bool) -> Made needs
         if source.starts_with("\u{feff}") { source = without_bom(source); got = .None }
         let read = move got ?? {
             site.transformer.module("$id.js", source, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js }) catch {
-                // A browser says what is wrong with it better than this can, and Vite leaves it to the browser.
-                tools.Failed { .. } => fail state.Unsupported { why: "a syntax error in ${url.base_name(file)}" }
+                tools.Failed { why: .Refused, problems } => fail unparsed(id, source, problems)
+                tools.Failed { .. } => fail state.Unsupported { why: "something in ${url.base_name(file)} that oxc cannot do" }
             }
         }
         let done = js.analyse(site, id, source, read.records)?

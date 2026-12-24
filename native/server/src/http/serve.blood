@@ -252,7 +252,8 @@ priv fn Loop.pump(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { Desk,
         match move parsed {
             .More => break
             .Bad(said) => {
-                l.conns[i].output.push_str(said)
+                // Node has the date in the one that has a body.
+                l.conns[i].output.push_str(url.replace_first(said, "Transfer-Encoding", "Date: ${date_of(std.time.wall_ns() / 1000000000)}\r\nTransfer-Encoding"))
                 l.conns[i].closing = true
             }
             .Got { request, taken, body, chunked } => {

@@ -98,8 +98,8 @@ priv fn send_file(site: state.Site, r: http.Request, vary: Vec<http.Header>, pat
     a.with("ETag", etag)
     a.with("Cache-Control", "no-cache")
     for h in more { a.with(h.name, h.value) }
-    let unique = http.Answer { status: a.status, length: .Own, body: move body }
-    for h in a.headers { put(mut unique, h.name, given_value(given, h)) }
+    let unique = http.Answer { status: a.status, headers: vary.clone(), length: .Own, body: move body }
+    for i in vary.len()..a.headers.len() { put(mut unique, a.headers[i].name, given_value(given, a.headers[i])) }
     .Some(move unique)
 }
 

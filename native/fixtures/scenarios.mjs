@@ -67,6 +67,115 @@ const write = (file, text) => (root) => fs.writeFileSync(path.join(root, file), 
 const remove = (file) => (root) => fs.rmSync(path.join(root, file));
 const stamp = (messages) => messages.findLast((m) => m.updates)?.updates[0].timestamp;
 
+/** What must not be served. */
+function secrets(root) {
+  fs.writeFileSync(path.join(root, ".env.local"), "VITE_LOCAL=1\nPASSWORD=hunter2\n");
+  fs.mkdirSync(path.join(root, "../outside"));
+  fs.writeFileSync(path.join(root, "../outside/secret.txt"), "secret\n");
+}
+
+/** Everything that can be asked for by name, with the files of an app in the place of `entry` and the others. */
+async function routes(t, { entry, part, css, sheet, asset, hasReact }) {
+  await t.page("load", "/");
+  const h = `Host: localhost:${t.port}\r\n`;
+  await t.raw("the head of a transformed module, byte by byte", `GET ${css} HTTP/1.1\r\n${h}\r\n`);
+  await t.raw("the head of a static file, byte by byte", `GET /favicon.svg HTTP/1.1\r\n${h}\r\n`);
+  await t.raw("HTTP/1.1 without a Host", "GET / HTTP/1.1\r\n\r\n");
+  await t.raw("a path that climbs out of the project", `GET /../../../../../../../../etc/passwd HTTP/1.1\r\n${h}\r\n`);
+  await t.raw("not HTTP", "hello\r\n\r\n");
+  await t.raw("an Upgrade without a protocol", `GET / HTTP/1.1\r\n${h}Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
+
+  const asks = {
+    "the page by name": ["/index.html", DOCUMENT],
+    "the page, no Accept": ["/", {}],
+    "the page, Accept: */*": ["/", { accept: "*/*" }],
+    "the page as an image": ["/", IMAGE],
+    "the page with a query": ["/?a=1&b", DOCUMENT],
+    "index.html as a script": ["/index.html", SCRIPT],
+    "a route of the app": ["/about/team", DOCUMENT],
+    "a route with a dot": ["/users/a.b", DOCUMENT],
+    "a missing script": ["/nope.js", SCRIPT],
+    "a missing module": ["/src/nope.ts", SCRIPT],
+    "a missing module with ?import": ["/src/nope.ts?import", SCRIPT],
+    "a missing stylesheet": ["/nope.css", STYLE],
+    "a missing image": ["/nope.png", IMAGE],
+    "a missing file, any Accept": ["/nope.png", FETCH],
+    "favicon.ico": ["/favicon.ico", IMAGE],
+    "a folder": ["/src", DOCUMENT],
+    "a folder with a slash": ["/src/", DOCUMENT],
+    "a module opened in a tab": [part, DOCUMENT],
+    "a module without its extension": [part.replace(/\.tsx?$/, ""), SCRIPT],
+    "a module, no headers": [entry, {}],
+    "a module with ?import": [`${entry}?import`, SCRIPT],
+    "a module with ?t=": [`${entry}?t=1700000000000`, SCRIPT],
+    "a module with an unknown query": [`${entry}?foo`, SCRIPT],
+    "a module with ?raw": [`${entry}?raw`, SCRIPT],
+    "a module with ?url": [`${entry}?url`, SCRIPT],
+    "a module by /@fs/": [`/@fs${t.root}${entry}`, SCRIPT],
+    "a module by its path on disk": [`${t.root}${entry}`, SCRIPT],
+    "the source map of a module": [`${part}.map`, FETCH],
+    "a stylesheet with ?direct": [`${sheet}?direct`, FETCH],
+    "a stylesheet for <link>": [sheet, STYLE],
+    "a stylesheet with ?inline": [`${sheet}?inline`, SCRIPT],
+    "a stylesheet with ?raw": [`${sheet}?raw`, SCRIPT],
+    "a stylesheet opened in a tab": [sheet, DOCUMENT],
+    "an asset": [asset, IMAGE],
+    "an asset with ?import": [`${asset}?import`, SCRIPT],
+    "an asset with ?url": [`${asset}?url`, SCRIPT],
+    "an asset with ?raw": ["/src/assets/vite.svg?raw", SCRIPT],
+    "an asset asked as a script": [asset, SCRIPT],
+    "an asset with a version": [`${asset}?v=1`, IMAGE],
+    "a public file": ["/favicon.svg", IMAGE],
+    "a public file with a query": ["/favicon.svg?x=1", IMAGE],
+    "a public file with ?import": ["/favicon.svg?import", SCRIPT],
+    "a public file by /public/": ["/public/favicon.svg", IMAGE],
+    "package.json": ["/package.json", FETCH],
+    "a pre-bundled file without a version": ["/node_modules/.vite/deps/react.js", SCRIPT],
+    "a pre-bundled file with an old version": ["/node_modules/.vite/deps/react.js?v=00000000", SCRIPT],
+    "a pre-bundled file that is not there": ["/node_modules/.vite/deps/gone.js?v=00000000", SCRIPT],
+    "the source map of a pre-bundled file": ["/node_modules/.vite/deps/react.js.map", FETCH],
+    "the source map of a pre-bundled file that is not there": ["/node_modules/.vite/deps/gone.js.map", FETCH],
+    "the metadata of pre-bundling": ["/node_modules/.vite/deps/_metadata.json", FETCH],
+    "a dependency that is not pre-bundled": ["/node_modules/scheduler/index.js", SCRIPT],
+    "/@id/ with a package": ["/@id/react", SCRIPT],
+    "/@id/ with a virtual module nobody has": ["/@id/__x00__virtual:nobody", SCRIPT],
+    "/@vite/env": ["/@vite/env", SCRIPT],
+    "/@react-refresh": ["/@react-refresh", SCRIPT],
+    ".env.local": ["/.env.local", FETCH],
+    ".env.local with ?raw": ["/.env.local?raw", SCRIPT],
+    ".env.local by /@fs/": [`/@fs${t.root}/.env.local`, FETCH],
+    "a file outside the project": [`/@fs${t.home}/outside/secret.txt`, FETCH],
+    "a file outside the project with ?raw": [`/@fs${t.home}/outside/secret.txt?raw`, SCRIPT],
+    "a file outside the project that is not there": [`/@fs${t.home}/outside/nope.txt`, FETCH],
+    "a bad escape": ["/%", DOCUMENT],
+    "a bad UTF-8 escape": ["/src/%E0%A4%A.ts", SCRIPT],
+    "a # in the request": [`${entry}#x`, SCRIPT],
+    "two slashes": [`/${entry}`, SCRIPT],
+    "the ping of the client": ["/", { accept: "text/x-vite-ping" }],
+    "open in editor without a file": ["/__open-in-editor", FETCH],
+  };
+  for (const [step, [url, headers]] of Object.entries(asks)) if (hasReact || !/pre-bundl|react/i.test(step + url)) await t.get(step, url, headers);
+
+  await t.get("HEAD of the page", "/", DOCUMENT, { method: "HEAD" });
+  await t.get("HEAD of a module", css, SCRIPT, { method: "HEAD" });
+  await t.get("HEAD of a static file", "/favicon.svg", IMAGE, { method: "HEAD" });
+  await t.get("POST to the page", "/", { ...DOCUMENT, "content-type": "text/plain" }, { method: "POST", body: "x" });
+  await t.get("POST to a module", css, SCRIPT, { method: "POST", body: "x" });
+  await t.get("POST to a static file", "/favicon.svg", FETCH, { method: "POST", body: "x" });
+  for (const range of ["bytes=0-9", "bytes=9000-99999", "bytes=99999-"]) await t.get(`a static file, Range: ${range}`, "/favicon.svg", { ...IMAGE, range });
+  await t.get("a module, Range: bytes=0-9", css, { ...SCRIPT, range: "bytes=0-9" });
+  await t.get("a module, gzip accepted", css, { ...SCRIPT, "accept-encoding": "gzip, deflate, br, zstd" });
+  const { etag } = (await t.request(css, SCRIPT)).headers;
+  await t.get("the etag of an imported stylesheet used for <link>", css, { ...STYLE, "if-none-match": etag });
+
+  for (const origin of ["http://localhost:3000", "https://app.localhost", "http://127.0.0.1", "http://evil.example", "null"]) {
+    await t.get(`Origin: ${origin}`, css, { ...SCRIPT, origin });
+    await t.get(`preflight, Origin: ${origin}`, css, { origin, "access-control-request-method": "GET", "access-control-request-headers": "x-custom" }, { method: "OPTIONS" });
+  }
+  await t.get("OPTIONS without an Origin", css, {}, { method: "OPTIONS" });
+  for (const host of ["127.0.0.1", "[::1]:1234", "app.localhost", "192.168.0.7:5173", "evil.example", "localhost.evil.example"]) await t.get(`Host: ${host}`, css, { ...SCRIPT, host });
+}
+
 export const scenarios = {
   "vanilla-ts load": {
     app: "vanilla-ts",
@@ -124,111 +233,14 @@ export const scenarios = {
 
   "routes and errors": {
     app: "react-ts",
-    prepare(root) {
-      fs.writeFileSync(path.join(root, ".env.local"), "VITE_LOCAL=1\nPASSWORD=hunter2\n");
-      fs.mkdirSync(path.join(root, "../outside"));
-      fs.writeFileSync(path.join(root, "../outside/secret.txt"), "secret\n");
-    },
-    async run(t) {
-      await t.page("load", "/");
-      const h = `Host: localhost:${t.port}\r\n`;
-      await t.raw("the head of a transformed module, byte by byte", `GET /src/App.css HTTP/1.1\r\n${h}\r\n`);
-      await t.raw("the head of a static file, byte by byte", `GET /favicon.svg HTTP/1.1\r\n${h}\r\n`);
-      await t.raw("HTTP/1.1 without a Host", "GET / HTTP/1.1\r\n\r\n");
-      await t.raw("a path that climbs out of the project", `GET /../../../../../../../../etc/passwd HTTP/1.1\r\n${h}\r\n`);
-      await t.raw("not HTTP", "hello\r\n\r\n");
-      await t.raw("an Upgrade without a protocol", `GET / HTTP/1.1\r\n${h}Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
+    prepare: secrets,
+    run: (t) => routes(t, { entry: "/src/main.tsx", part: "/src/App.tsx", css: "/src/App.css", sheet: "/src/index.css", asset: "/src/assets/react.svg", hasReact: true }),
+  },
 
-      const asks = {
-        "the page by name": ["/index.html", DOCUMENT],
-        "the page, no Accept": ["/", {}],
-        "the page, Accept: */*": ["/", { accept: "*/*" }],
-        "the page as an image": ["/", IMAGE],
-        "the page with a query": ["/?a=1&b", DOCUMENT],
-        "index.html as a script": ["/index.html", SCRIPT],
-        "a route of the app": ["/about/team", DOCUMENT],
-        "a route with a dot": ["/users/a.b", DOCUMENT],
-        "a missing script": ["/nope.js", SCRIPT],
-        "a missing module": ["/src/nope.ts", SCRIPT],
-        "a missing module with ?import": ["/src/nope.ts?import", SCRIPT],
-        "a missing stylesheet": ["/nope.css", STYLE],
-        "a missing image": ["/nope.png", IMAGE],
-        "a missing file, any Accept": ["/nope.png", FETCH],
-        "favicon.ico": ["/favicon.ico", IMAGE],
-        "a folder": ["/src", DOCUMENT],
-        "a folder with a slash": ["/src/", DOCUMENT],
-        "a module opened in a tab": ["/src/App.tsx", DOCUMENT],
-        "a module without its extension": ["/src/App", SCRIPT],
-        "a module, no headers": ["/src/main.tsx", {}],
-        "a module with ?import": ["/src/main.tsx?import", SCRIPT],
-        "a module with ?t=": ["/src/main.tsx?t=1700000000000", SCRIPT],
-        "a module with an unknown query": ["/src/main.tsx?foo", SCRIPT],
-        "a module with ?raw": ["/src/main.tsx?raw", SCRIPT],
-        "a module with ?url": ["/src/main.tsx?url", SCRIPT],
-        "a module by /@fs/": [`/@fs${t.root}/src/main.tsx`, SCRIPT],
-        "a module by its path on disk": [`${t.root}/src/main.tsx`, SCRIPT],
-        "the source map of a module": ["/src/App.tsx.map", FETCH],
-        "a stylesheet with ?direct": ["/src/index.css?direct", FETCH],
-        "a stylesheet for <link>": ["/src/index.css", STYLE],
-        "a stylesheet with ?inline": ["/src/index.css?inline", SCRIPT],
-        "a stylesheet with ?raw": ["/src/index.css?raw", SCRIPT],
-        "a stylesheet opened in a tab": ["/src/index.css", DOCUMENT],
-        "an asset": ["/src/assets/react.svg", IMAGE],
-        "an asset with ?import": ["/src/assets/react.svg?import", SCRIPT],
-        "an asset with ?url": ["/src/assets/react.svg?url", SCRIPT],
-        "an asset with ?raw": ["/src/assets/vite.svg?raw", SCRIPT],
-        "an asset asked as a script": ["/src/assets/react.svg", SCRIPT],
-        "an asset with a version": ["/src/assets/react.svg?v=1", IMAGE],
-        "a public file": ["/favicon.svg", IMAGE],
-        "a public file with a query": ["/favicon.svg?x=1", IMAGE],
-        "a public file with ?import": ["/favicon.svg?import", SCRIPT],
-        "a public file by /public/": ["/public/favicon.svg", IMAGE],
-        "package.json": ["/package.json", FETCH],
-        "a pre-bundled file without a version": ["/node_modules/.vite/deps/react.js", SCRIPT],
-        "a pre-bundled file with an old version": ["/node_modules/.vite/deps/react.js?v=00000000", SCRIPT],
-        "a pre-bundled file that is not there": ["/node_modules/.vite/deps/gone.js?v=00000000", SCRIPT],
-        "the source map of a pre-bundled file": ["/node_modules/.vite/deps/react.js.map", FETCH],
-        "the source map of a pre-bundled file that is not there": ["/node_modules/.vite/deps/gone.js.map", FETCH],
-        "the metadata of pre-bundling": ["/node_modules/.vite/deps/_metadata.json", FETCH],
-        "a dependency that is not pre-bundled": ["/node_modules/scheduler/index.js", SCRIPT],
-        "/@id/ with a package": ["/@id/react", SCRIPT],
-        "/@id/ with a virtual module nobody has": ["/@id/__x00__virtual:nobody", SCRIPT],
-        "/@vite/env": ["/@vite/env", SCRIPT],
-        "/@react-refresh": ["/@react-refresh", SCRIPT],
-        ".env.local": ["/.env.local", FETCH],
-        ".env.local with ?raw": ["/.env.local?raw", SCRIPT],
-        ".env.local by /@fs/": [`/@fs${t.root}/.env.local`, FETCH],
-        "a file outside the project": [`/@fs${t.home}/outside/secret.txt`, FETCH],
-        "a file outside the project with ?raw": [`/@fs${t.home}/outside/secret.txt?raw`, SCRIPT],
-        "a file outside the project that is not there": [`/@fs${t.home}/outside/nope.txt`, FETCH],
-        "a bad escape": ["/%", DOCUMENT],
-        "a bad UTF-8 escape": ["/src/%E0%A4%A.ts", SCRIPT],
-        "a # in the request": ["/src/main.tsx#x", SCRIPT],
-        "two slashes": ["//src/main.tsx", SCRIPT],
-        "the ping of the client": ["/", { accept: "text/x-vite-ping" }],
-        "open in editor without a file": ["/__open-in-editor", FETCH],
-      };
-      for (const [step, [url, headers]] of Object.entries(asks)) await t.get(step, url, headers);
-
-      await t.get("HEAD of the page", "/", DOCUMENT, { method: "HEAD" });
-      await t.get("HEAD of a module", "/src/App.css", SCRIPT, { method: "HEAD" });
-      await t.get("HEAD of a static file", "/favicon.svg", IMAGE, { method: "HEAD" });
-      await t.get("POST to the page", "/", { ...DOCUMENT, "content-type": "text/plain" }, { method: "POST", body: "x" });
-      await t.get("POST to a module", "/src/App.css", SCRIPT, { method: "POST", body: "x" });
-      await t.get("POST to a static file", "/favicon.svg", FETCH, { method: "POST", body: "x" });
-      for (const range of ["bytes=0-9", "bytes=9000-99999", "bytes=99999-"]) await t.get(`a static file, Range: ${range}`, "/favicon.svg", { ...IMAGE, range });
-      await t.get("a module, Range: bytes=0-9", "/src/App.css", { ...SCRIPT, range: "bytes=0-9" });
-      await t.get("a module, gzip accepted", "/src/App.css", { ...SCRIPT, "accept-encoding": "gzip, deflate, br, zstd" });
-      const { etag } = (await t.request("/src/App.css", SCRIPT)).headers;
-      await t.get("the etag of an imported stylesheet used for <link>", "/src/App.css", { ...STYLE, "if-none-match": etag });
-
-      for (const origin of ["http://localhost:3000", "https://app.localhost", "http://127.0.0.1", "http://evil.example", "null"]) {
-        await t.get(`Origin: ${origin}`, "/src/App.css", { ...SCRIPT, origin });
-        await t.get(`preflight, Origin: ${origin}`, "/src/App.css", { origin, "access-control-request-method": "GET", "access-control-request-headers": "x-custom" }, { method: "OPTIONS" });
-      }
-      await t.get("OPTIONS without an Origin", "/src/App.css", {}, { method: "OPTIONS" });
-      for (const host of ["127.0.0.1", "[::1]:1234", "app.localhost", "192.168.0.7:5173", "evil.example", "localhost.evil.example"]) await t.get(`Host: ${host}`, "/src/App.css", { ...SCRIPT, host });
-    },
+  "vanilla-ts routes and errors": {
+    app: "vanilla-ts",
+    prepare: secrets,
+    run: (t) => routes(t, { entry: "/src/main.ts", part: "/src/counter.ts", css: "/src/style.css", sheet: "/src/style.css", asset: "/src/assets/typescript.svg" }),
   },
 
   websocket: {
