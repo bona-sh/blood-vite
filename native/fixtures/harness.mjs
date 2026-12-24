@@ -19,6 +19,12 @@ import { stripVTControlCharacters } from "node:util";
 export const here = path.dirname(fileURLToPath(import.meta.url));
 const installs = path.resolve(here, "../../.conformance/contract");
 const sha1 = (data) => createHash("sha1").update(data).digest("base64");
+// Vite puts `const useState = __vite__cjsImport0_react["useState"];` in front of the code when it is
+// done with that import, and it works on all imports at once: their order is a race. Here it is by number.
+const inOrder = (code) => code.replace(/(?:const [\w$]+ = !?__vite__cjsImport\d+_[^;]*;(?: (?=const ))?)+/g, (run) => {
+  const number = (part) => Number(part.match(/__vite__cjsImport(\d+)_/)[1]);
+  return run.split(/(?<=;)(?=const )/).sort((a, b) => number(a) - number(b)).join("");
+});
 export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const INLINE_LIMIT = 16_000; // longer bodies are recorded as size and hash
 const MAP_LIMIT = 4_000; // and longer source maps too
@@ -202,7 +208,7 @@ export async function open({ app, overlay, command, prepare, expected, save }) {
       fs.mkdirSync(path.dirname(to), { recursive: true });
       fs.writeFileSync(to, isText ? name(code) : body);
     }
-    const text = isText ? name(cleanStacks(code)).replace(/(wsToken = )"[\w-]+"/, '$1"<token>"') : "";
+    const text = isText ? inOrder(name(cleanStacks(code))).replace(/(wsToken = )"[\w-]+"/, '$1"<token>"') : "";
     if (!body.length) {}
     else if (!isText) seen.body = { bytes: body.length, sha1: sha1(body) };
     else if (sources.length && fs.readFileSync(sources[0], "utf8") === code) seen.body = `= ${name(sources[0])}`;

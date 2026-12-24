@@ -210,7 +210,7 @@ Files of `node_modules` are listed in both `ignoreList` and `x_google_ignoreList
 
 `node_modules/.vite/deps/`: a file per dependency (`react-dom/client` → `react-dom_client.js`), shared chunks with a hash in the name (`react-DgVJeC5g.js`), maps, `package.json` and `_metadata.json`. The first page waits for them; no reload follows. React's plugin adds `react`, `react-dom`, `react/jsx-dev-runtime` and `react/jsx-runtime` to what the scan finds.
 
-- CommonJS is imported as a default export and taken apart: `import __vite__cjsImport0_react from "..."` stays in its line, and `const useState = __vite__cjsImport0_react["useState"];` goes in front of everything.
+- CommonJS is imported as a default export and taken apart: `import __vite__cjsImport0_react from "..."` stays in its line, and `const useState = __vite__cjsImport0_react["useState"];` goes in front of everything. Between imports the order of these is a race in Vite (`Promise.all` in `importAnalysis.ts`); it was seen once here, with the fork. The replay sorts them by the number of the import, so any order is equal.
 - `?v=` is not one value. In a first start every dependency found by the scan has its own, made of what was known at that moment and the time of the start. After a second start all have the `browserHash` of the metadata. What counts: one file, one version, and a new one when the file changed.
 - An old version, or a file that is not there, is `504 Outdated Optimize Dep`. Without any `?v=` it is served.
 - A `.map` that is not there is an empty map with status 200.
