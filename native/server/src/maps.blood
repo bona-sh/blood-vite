@@ -102,17 +102,14 @@ pub fn comment(map: str) -> str {
 /// `node_modules` listed as not to be stepped into. The order of the keys is that of rolldown.
 pub fn relative(map: str, dir: str) -> str fails { std.json.Bad } {
     let c = std.json.Cursor.new(std.bytes.of_str(map))
-    let out = std.bytes.Bytes.with_capacity(map.len() + 32)
-    out.push_byte('{')
-    let some = false
+    let names: Vec<str> = []
+    let values: Vec<str> = []
     let ignored: Vec<u64> = []
     while c.next_field()? is .Some(f) {
-        if some { out.push_byte(',') }
-        some = true
         let key = std.text.from_utf8_lossy(f.key_raw)
-        text.push_quoted(mut out, key)
-        out.push_byte(':')
-        if key != "sources" { out.push_bytes(f.value.raw()?); continue }
+        names.push(key.clone())
+        if key != "sources" { values.push(std.text.from_utf8_lossy(f.value.raw()?)); continue }
+        let out = std.bytes.Bytes.new()
         out.push_byte('[')
         let n: u64 = 0
         let list = f.value
@@ -124,14 +121,27 @@ pub fn relative(map: str, dir: str) -> str fails { std.json.Bad } {
             n += 1
         }
         out.push_byte(']')
+        values.push(text.of(move out))
     }
     if ignored.len() > 0 {
-        for name in ["ignoreList", "x_google_ignoreList"] {
-            out.push_str(",\"$name\":[")
-            for i in 0..ignored.len() { if i > 0 { out.push_byte(',') }; out.push_u64(ignored[i]) }
-            out.push_byte(']')
-        }
+        let list: str = "["
+        for i in 0..ignored.len() { list.push("${if i > 0 { "," } else { "" }}${ignored[i]}") }
+        list.push("]")
+        for name in ["ignoreList", "x_google_ignoreList"] { names.push(name.clone()); values.push(list.clone()) }
     }
+    // The fields in the order that they have in Vite: rolldown's, or the one of magic-string for a script in a page.
+    let first: Vec<str> = if names.contains("file") { [] } else { ["mappings", "names", "sources", "version", "sourcesContent"] }
+    let out = std.bytes.Bytes.with_capacity(map.len() + 32)
+    out.push_byte('{')
+    for name in first { for i in 0..names.len() { if names[i] == name { push_field(mut out, name, values[i]) } } }
+    for i in 0..names.len() { if !first.contains(names[i]) { push_field(mut out, names[i], values[i]) } }
     out.push_byte('}')
     text.of(move out)
+}
+
+priv fn push_field(mut out: std.bytes.Bytes, name: str, value: str) {
+    if out.len() > 1 { out.push_byte(',') }
+    text.push_quoted(mut out, name)
+    out.push_byte(':')
+    out.push_str(value)
 }
