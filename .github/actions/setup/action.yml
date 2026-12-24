@@ -1,7 +1,8 @@
 name: Setup
-description: Node, the pinned Vite checkout and, to build, the Blood toolchain with wasm-ld and wasm-opt
+description: Node, the pinned Vite checkout and, to build, the Blood toolchain
 inputs:
   node-version:
+    description: What the job runs on. The setup itself always runs on Node 22, which building Vite's checkout needs.
     default: "22.23.4"
   blood:
     description: Install what building needs
@@ -14,7 +15,7 @@ runs:
   steps:
     - uses: actions/setup-node@v4
       with:
-        node-version: ${{ inputs.node-version }}
+        node-version: "22.23.4"
 
     - if: inputs.blood == 'true'
       id: toolchain
@@ -22,20 +23,19 @@ runs:
       with:
         path: |
           ~/.local/blood
-          ~/.local/binaryen
-        key: toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup/action.yml') }}
+          .engine/tools
+        key: toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup/action.yml', 'scripts/wasm.mjs') }}
 
     - if: inputs.blood == 'true' && steps.toolchain.outputs.cache-hit != 'true'
-      name: Download Blood and Binaryen, checked against their SHA-256
+      name: Download Blood, checked against its SHA-256
       shell: bash
       env:
         BLOOD: "0.0.19"
-        BINARYEN: "123"
       run: |
         set -euo pipefail
         case "$(uname -sm)" in
-          "Darwin arm64") blood=macos-arm64; binaryen=arm64-macos; sum=74428be348c1a09863e7b642a1fa948cabf8ec9561052233d8288e941951725b ;;
-          "Linux x86_64") blood=linux-x86_64; binaryen=x86_64-linux; sum=e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe ;;
+          "Darwin arm64") blood=macos-arm64 ;;
+          "Linux x86_64") blood=linux-x86_64 ;;
           *) echo "no toolchain for $(uname -sm)" >&2; exit 1 ;;
         esac
         check() { if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
@@ -46,27 +46,14 @@ runs:
         curl -fsSLO "$base/$archive"
         curl -fsSLO "$base/SHA256SUMS.txt"
         grep "  $archive\$" SHA256SUMS.txt | check
-        mkdir -p "$HOME/.local/blood" "$HOME/.local/binaryen"
+        mkdir -p "$HOME/.local/blood"
         tar -xzf "$archive" -C "$HOME/.local/blood"
         test -s "$HOME/.local/blood/std-store/sysroot.k2"
-        curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN/binaryen-version_$BINARYEN-$binaryen.tar.gz" -o binaryen.tar.gz
-        echo "$sum  binaryen.tar.gz" | check
-        tar -xzf binaryen.tar.gz -C "$HOME/.local/binaryen" --strip-components 1
 
     - if: inputs.blood == 'true'
-      name: Put the toolchain on the PATH
+      name: Put Blood on the PATH
       shell: bash
-      run: |
-        set -euo pipefail
-        if [ "$RUNNER_OS" = Linux ]; then
-          sudo apt-get update -q
-          sudo apt-get install -qy lld
-        else
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install lld
-          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
-        fi
-        echo "$HOME/.local/blood" >> "$GITHUB_PATH"
-        echo "$HOME/.local/binaryen/bin" >> "$GITHUB_PATH"
+      run: echo "$HOME/.local/blood" >> "$GITHUB_PATH"
 
     - if: inputs.checkout == 'true'
       uses: actions/cache@v4
@@ -83,3 +70,8 @@ runs:
         set -euo pipefail
         vite="$(node test/conformance/setup.mjs | tail -n 1)"
         node "$vite/node_modules/playwright-chromium/cli.js" install --with-deps chromium
+
+    - if: inputs.node-version != '22.23.4'
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}

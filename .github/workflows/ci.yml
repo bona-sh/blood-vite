@@ -47,14 +47,18 @@ jobs:
           node scripts/build.mjs --worker
       - name: Vite's unit tests on our source
         run: node test/unit.mjs
+      - name: The scripts that keep and release that source
+        run: node test/scripts.test.mjs
       - name: blood-vite-worker in workerd
         run: |
           npm install --prefix "$RUNNER_TEMP/workerd" --no-audit --no-fund workerd
           WORKERD_BIN="$RUNNER_TEMP/workerd/node_modules/.bin/workerd" node test/worker.test.mjs
+      # In a tar, because an artifact does not keep the permission to run bin/vite.js.
+      - run: tar -cf package.tar packages/blood-vite
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.os }}
-          path: packages/blood-vite
+          path: package.tar
           if-no-files-found: error
           retention-days: 7
 
@@ -82,7 +86,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: package-${{ matrix.os }}
-          path: packages/blood-vite
+      - run: tar -xf package.tar
       - run: ${{ matrix.suite.run }}
 
   node:
@@ -104,5 +108,5 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: package-ubuntu-24.04
-          path: packages/blood-vite
+      - run: tar -xf package.tar
       - run: node test/package.test.mjs

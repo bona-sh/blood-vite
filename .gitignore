@@ -10,3 +10,4 @@ packages/blood-vite/*
 !packages/blood-vite/LICENSE
 !packages/blood-vite/NOTICE.md
 packages/*/*.tgz
+package.tar
