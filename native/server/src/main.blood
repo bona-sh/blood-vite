@@ -76,11 +76,16 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
     let t = first_term
     let l = listen(c, t) catch { NoPort { message } => return not_started(t, message) }
     let again = false
+    let moved = false
     // One round for each configuration.
     let ended = loop {
         let site = site_of(cli, c, cwd, t, l.port, l.name) catch { tools.Failed { problems, .. } => break not_started(t, problems) }
         if lock is .Some(mine) { let held = mine.clone(); held.publish(c, .Some((l.local.clone(), l.network.clone()))); lock = .Some(held) }
-        if !again {
+        let begin = deps.look(site)
+        if again {
+            t.info("${t.stamp(.Info)} server restarted.")
+            if moved { t.info(""); print_urls(l, c, t) }
+        } else {
             note("{\"event\":\"listen\",\"engine\":\"native\",\"pid\":${std.sys.Process.pid()},\"port\":${l.port}}")
             let mode = if c.cli_mode is .Some(m) && m != "development" { "  ${t.on_green(" ${t.bold(m)} ")}" } else { "" }
             let ms = (std.sys.Clock.now() - begun + 999999) / 1000000
@@ -95,7 +100,7 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
                 let publics: Set<str> = Set.new()
                 if !c.public_dir.is_empty() { list_public(c.public_dir, "", 0, mut publics) }
                 for p in publics.items() { state.State.put_public(p, true) }
-                let end = run(site, move poller, l.raws, signals)?
+                let end = run(site, move begin, move poller, l.raws, signals)?
                 next = state.State.next_config()
                 end
             }
@@ -121,8 +126,7 @@ priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_t
             l.raws.clear()
             l = listen(c, t) catch { NoPort { message } => break not_started(t, message) }
         }
-        t.info("${t.stamp(.Info)} server restarted.")
-        if moves { t.info(""); print_urls(l, c, t) }
+        moved = moves
     }
     for raw in l.raws { let_go(raw) }
     ended
@@ -137,10 +141,10 @@ priv fn talk(queue: std.sync.Mutex<std.sys.Poller>, listeners: [i32], signals: s
 }
 
 /// The threads that work, the one that talks and this one, which watches the files, until it is over.
-priv fn run(site: state.Site, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { state.State, http.Desk, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+priv fn run(site: state.Site, move begin: deps.Begin, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { state.State, http.Desk, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let n = std.num.clamp(std.tasks.Tasks.width(), 2, 8)
     let queue = std.sync.Mutex.new(move poller)
-    let cold = deps.open(site)
+    let cold = deps.open(site, move begin)
     let ended = scope {
         let pool = fork { std.tasks.parallel_for(n) { _ => serve.work(site) } }
         let loop_ends = fork { talk(queue, listeners, signals) }

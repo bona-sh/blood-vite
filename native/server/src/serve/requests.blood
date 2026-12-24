@@ -82,8 +82,9 @@ priv fn moving(r: http.Request) -> http.Answer {
     a.with("Cache-Control", "no-store")
     a.with("Retry-After", "2")
     if is_document(r.value("sec-fetch-dest").to_owned()) {
+        a.moves = true
         a.with("Content-Type", "text/html")
-        a.body = std.bytes.of_str("<!doctype html><title>Vite</title><script>const again = () => setTimeout(() => fetch(location.href, { headers: { accept: 'text/x-vite-ping' } }).then(() => location.reload(), again), 200); again()</script>\n")
+        a.body = std.bytes.of_str("<!doctype html><title>Vite</title><script>const again = () => setTimeout(() => fetch(location.href, { headers: { accept: 'text/x-vite-ping' } }).then((r) => r.status == 503 ? again() : location.reload(), again), 200); again()</script>\n")
     } else {
         a.with("Content-Type", "text/plain")
         a.body = std.bytes.of_str("The dev server is being given to Node. Ask again in a moment.\n")
@@ -97,6 +98,11 @@ pub fn work(site: state.Site) needs { state.State, tools.Native, std.sys.Fs, std
         match move job {
             .Http { conn, request } => {
                 if request.upgrade { handshake(site, conn, request); continue }
+                // What is loading gets what it needs to know of the end. Who begins now waits for Node.
+                if state.State.is_leaving() && (is_document(request.value("sec-fetch-dest").to_owned()) || request.value("accept") == "text/x-vite-ping") {
+                    state.State.answer(conn, moving(request))
+                    continue
+                }
                 try { if answer(site, conn, request)? is .Some(a) { state.State.answer(conn, a.clone()) } } catch {
                     state.Unsupported { why } => {
                         state.State.answer(conn, moving(request))

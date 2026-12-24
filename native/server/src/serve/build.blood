@@ -191,8 +191,7 @@ priv fn oxc_error(id: str, source: str, problems: str) -> state.Broken {
 /// them further behind: the message is the same, the place can be another.
 priv fn unparsed(id: str, source: str, problems: str) -> state.Broken {
     let end = url.extension(id).to_owned()
-    let why = if id.ends_with(".vue") { "Install @vitejs/plugin-vue to handle .vue files." }
-        else if url.is_js(id) {
+    let why = if url.is_js(id) {
             if id.ends_with(".jsx") || id.ends_with(".tsx") { "If you use tsconfig.json, make sure to not set jsx to preserve." }
             else { "If you are using JSX, make sure to name the file with the .jsx or .tsx extension." }
         } else { "You may need to install appropriate plugins to handle the $end file format, or if it's an asset, add \"**/*$end\" to `assetsInclude` in your configuration." }
@@ -239,7 +238,7 @@ priv fn dependency(id: str, file: str, waited: bool) -> Dependency needs { state
 
 /// `asked` is the URL, `id` what it was resolved to. `for_page` when a page asks, and not Vite itself.
 /// `waited` when it waited for a bundle: then it gets what is in there, whatever version it asked for.
-pub fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+priv fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool) -> Made needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
     if for_page && !id.starts_with("\0") { check_id(site, id)? }
     let file = url.clean(id).to_owned()
     let files: Vec<graph.Stamp> = []
@@ -322,7 +321,14 @@ pub fn make(site: state.Site, asked: str, id: str, for_page: bool, waited: bool)
         if source.starts_with("\u{feff}") { source = without_bom(source); got = .None }
         let read = move got ?? {
             site.transformer.module("$id.js", source, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js }) catch {
-                tools.Failed { why: .Refused, problems } => fail unparsed(id, source, problems)
+                tools.Failed { why: .Refused, problems } => {
+                    let end = url.extension(file).to_owned()
+                    // es-module-lexer takes more than oxc, and then the browser gets it as it is. For a file in
+                    // another language, as `.vue`, it is not known here which of both happens.
+                    let known: Vec<str> = [".js", ".mjs", ".jsx", ".ts", ".tsx", ".mts", ".html", ""]
+                    if !known.contains(end) { fail state.Unsupported { why: "a $end file" } }
+                    fail unparsed(id, source, problems)
+                }
                 tools.Failed { .. } => fail state.Unsupported { why: "something in ${url.base_name(file)} that oxc cannot do" }
             }
         }

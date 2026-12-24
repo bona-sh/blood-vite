@@ -19,7 +19,12 @@ const cases = {
   "a JSON file": { "src/m.json": () => '{"m":"1"}', "src/main.ts": importing("./m.json") },
   "a CSS module": { "src/m.module.css": () => ".m{color:red}", "src/main.ts": importing("./m.module.css") },
   "the page itself": { "index.html": (s) => s.replace("</body>", '<img srcset="/favicon.svg 1x"><i>MARK</i></body>') },
+  "a PostCSS config": { "src/m.ts": () => "export const m = 1", "src/main.ts": importing("./m"), "postcss.config.mjs": () => "export default { plugins: [] }" },
+  // Vite's own errors, because the packages for them are not installed
+  "a Sass file": { "src/m.scss": () => "$a: red; b { color: $a }", "src/main.ts": (s) => `import './m.scss'\n${s}` },
+  "a Vue file": { "src/m.vue": () => "<script setup>\nimport { ref } from 'vue'\nconst a = ref(`1`)\n</script>\n\n<template><b>{{ a }}</b></template>\n", "src/main.ts": (s) => `import './m.vue'\n${s}` },
 };
+const errors = { "a Sass file": 'Preprocessor dependency "sass', "a Vue file": "Install @vitejs/plugin-vue" };
 
 const browser = await launchBrowser();
 let failed = 0;
@@ -47,7 +52,9 @@ for (const [name, files] of Object.entries(cases)) {
       fs.writeFileSync(full, change(fs.existsSync(full) ? fs.readFileSync(full, "utf8") : ""));
     }
     page.reload().catch(() => {});
-    await page.waitForFunction(() => document.body?.innerText.includes("MARK"), null, { timeout: 20000 });
+    await page.waitForFunction((error) => (error
+      ? document.querySelector("vite-error-overlay")?.shadowRoot.querySelector(".message").textContent.includes(error)
+      : document.body?.innerText.includes("MARK")), errors[name], { timeout: 20000 });
     if (program() !== "node") wrong.push("it is not Node that runs");
     if (!out.includes("[blood-vite] Node takes over")) wrong.push("no reason was printed");
   } catch (error) {

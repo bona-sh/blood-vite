@@ -166,6 +166,7 @@ pub shareable service State {
     fn repeated(line: str) -> u64
     /// Node goes on, because of this.
     fn stop(why: str)
+    fn is_leaving() -> bool
     /// The server begins again, with these options.
     fn restart(move c: conf.Config)
     fn next_config() -> Option<conf.Config>
@@ -206,6 +207,7 @@ priv struct Data {
     lines: u64
     config: Option<conf.Config>
     over: bool
+    leaving: bool
     book: deps.Book
     deps_dir: str
     stamp: str
@@ -234,7 +236,7 @@ priv fn take_job(mut list: Vec<Job>, mut at: u64) -> Option<Job> {
 priv fn nothing_yet() -> Data {
     Data {
         graph: graph.Graph.new(), waiting: Map.new(), urgent: [], warm: [], urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
-        replies: [], sockets: 0, kept: .None, error: .None, error_at: 0, publics: Set.new(), outside: Set.new(), to_watch: [], line: "", lines: 0, config: .None, over: false
+        replies: [], sockets: 0, kept: .None, error: .None, error_at: 0, publics: Set.new(), outside: Set.new(), to_watch: [], line: "", lines: 0, config: .None, over: false, leaving: false
         book: deps.Book {}, deps_dir: "", stamp: "", batch: 1, parked: [], found_at: .None, scanned: false, building: 0, stirs: 0
     }
 }
@@ -467,9 +469,10 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     }
     fn next_config() -> Option<conf.Config> { std.sync.Shared.with_mutex(data) { mut d => std.mem.replace(mut d.config, Option.None) } }
     fn stop(why: str) {
-        std.sync.Shared.with_mutex(data) { mut d => d.replies.push(http.Reply { conn: 0, what: .Stop(why.clone()) }) }
+        std.sync.Shared.with_mutex(data) { mut d => { d.leaving = true; d.replies.push(http.Reply { conn: 0, what: .Stop(why.clone()) }) } }
         waker.wake()
     }
+    fn is_leaving() -> bool { std.sync.Shared.with_mutex(data) { mut d => d.leaving } }
 
     fn ask(move a: http.Ask) {
         let job = match move a {

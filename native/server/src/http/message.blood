@@ -182,6 +182,8 @@ pub struct Answer {
     then: Then = .Next
     /// A page whose client will open a WebSocket soon.
     is_page: bool = false
+    /// A page that only waits for the next server
+    moves: bool = false
 }
 
 pub fn Answer.with(mut a: Answer, name: str, value: str) { a.headers.push(Header { name: name.clone(), value: value.clone() }) }

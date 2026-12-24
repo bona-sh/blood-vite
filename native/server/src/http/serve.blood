@@ -25,6 +25,9 @@ pub struct Reply {
 
 pub const ALL: u64 = 0
 
+/// How a message begins that makes a page load again.
+priv const RELOAD: str = "{\"type\":\"full-reload\""
+
 /// Between the loop and the workers. Everything on it returns at once.
 pub shareable service Desk {
     fn ask(move a: Ask)
@@ -85,9 +88,12 @@ pub struct Loop {
     /// Pages that were sent and did not open their WebSocket yet, and when the last one was sent.
     priv pages: u64
     priv page_at: u64
+    /// Pages that were told to load again and did not ask yet, and when the last one was told.
+    priv told: u64
+    priv told_at: u64
 }
 
-pub fn Loop.new() -> Loop { Loop { conns: [], free: [], next: 1, open: 0, sockets: 0, full: false, pages: 0, page_at: 0 } }
+pub fn Loop.new() -> Loop { Loop { conns: [], free: [], next: 1, open: 0, sockets: 0, full: false, pages: 0, page_at: 0, told: 0, told_at: 0 } }
 
 priv const LISTENERS: u64 = 1048576
 pub const WAKE: u64 = 2097152
@@ -104,6 +110,10 @@ priv const INPUT: u64 = 262144
 /// How long the end waits for a page to open its WebSocket, and how long for answers on their way.
 priv const PAGE_TIME: u64 = 3000000000
 priv const CALM: u64 = 50000000
+/// How long the end waits for a page that was told to load again.
+priv const TOLD_TIME: u64 = 500000000
+/// And how long for all of it.
+priv const END_TIME: u64 = 6000000000
 /// macOS lets a program have 256 files open, and the workers need some.
 pub const MAX_CONNS: u64 = 200
 
@@ -120,9 +130,10 @@ pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signa
     }
     let events: Vec<std.sys.PollEvent> = []
     let swept = std.sys.Clock.now()
-    // What a `Stop` said, and when it is done.
+    // What a `Stop` said and when, and until when there was a page to wait for.
     let why: Option<str> = .None
-    let stop_at: u64 = 0
+    let stopped: u64 = 0
+    let calm: u64 = 0
     let end = loop {
         std.sys.Poll.wait(mut poller, mut events, .Some(if why.is_some() { CALM / 5 } else if l.open > l.sockets || l.full { SECOND } else { SECOND * 60 }))?
         let stop: Option<End> = .None
@@ -150,17 +161,22 @@ pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signa
             let Reply { conn, what } = move r
             match move what {
                 .Stop(said) => {
-                    if why.is_none() { stop_at = std.num.max(l.page_at + PAGE_TIME, std.sys.Clock.now() + CALM); why = .Some(said) }
+                    if why.is_none() { stopped = std.sys.Clock.now(); calm = stopped; why = .Some(said) }
                 }
-                .Text(message) => l.send_text(mut poller, conn, message)
+                // The end of its WebSocket makes a page load again when there is a server for it. Not earlier.
+                .Text(message) => if message.starts_with(RELOAD) {
+                    if why is .Some(said) && !said.is_empty() { continue }
+                    if conn == ALL { l.told = l.sockets; l.told_at = std.sys.Clock.now() }
+                    l.send_text(mut poller, conn, message)
+                } else { l.send_text(mut poller, conn, message) }
                 .Answer(a) => l.answer(mut poller, conn, a)
             }
         }
         if stop is .Some(_) { break stop }
         if why is .Some(said) {
             let time = std.sys.Clock.now()
-            if l.pages == 0 || said.is_empty() { stop_at = std.num.min(stop_at, time + CALM) }
-            if time >= stop_at { break Option.Some(End.Stopped(said.clone())) }
+            if !said.is_empty() && time < stopped + END_TIME && l.is_awaited(time, stopped) { calm = time }
+            if time >= calm + CALM { break Option.Some(End.Stopped(said.clone())) }
         }
         if accept { for i in 0..listeners.len() { l.accept(mut poller, listeners, i) } }
         let now = std.sys.Clock.now()
@@ -177,6 +193,14 @@ pub fn Loop.run(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], signa
     for raw in listeners { let _ = try std.sys.Poll.deregister(mut poller, raw) }
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { let _ = try std.sys.Poll.deregister_fd(mut poller, fd) }
     end ?? End.Stopped("")
+}
+
+/// Is there a page that would be left without a server in the middle of loading?
+priv fn Loop.is_awaited(l: Loop, now: u64, stopped: u64) -> bool {
+    if l.pages > 0 && now < l.page_at + PAGE_TIME { return true }
+    if l.told > 0 && now < l.told_at + TOLD_TIME { return true }
+    if now < stopped + TOLD_TIME { for c in l.conns { if c.open && !c.socket && (c.busy || c.sent < c.output.len()) { return true } } }
+    false
 }
 
 priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, listeners: [i32], which: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } {
@@ -436,6 +460,7 @@ priv fn Loop.answer(mut l: Loop, mut poller: std.sys.Poller, id: u64, a: Answer)
         l.conns[i].file_left = p.len
     }
     l.conns[i].busy = false
+    if (a.is_page || a.moves) && l.told > 0 { l.told -= 1 }
     if a.is_page {
         let now = std.sys.Clock.now()
         if now > l.page_at + PAGE_TIME { l.pages = 0 }

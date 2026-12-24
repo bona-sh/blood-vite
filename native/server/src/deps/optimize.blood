@@ -23,28 +23,47 @@ priv fn remove_old(cache: str) needs { std.sys.Fs, std.sys.Clock } {
     }
 }
 
-/// `init`: what is on the disk, when it is still right. `true` when everything has to be bundled.
-pub fn open(site: state.Site) -> bool needs { state.State, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+/// What a server begins with
+pub struct Begin {
+    book: Book
+    /// The book is of the disk and still right: nothing has to be bundled.
+    warm: bool
+    stamp: str
+}
+
+/// `init`: what is on the disk, when it is still right. Says so when it is not, before the server says that
+/// it is ready.
+pub fn look(site: state.Site) -> Begin needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let c = site.config
     let t = site.term
     let dir = dir_of(c)
     let stamp = "${js.now()}"
-    remove_old(c.cache_dir)
     let now = empty_book(c, std.sys.Env.var("npm_config_user_agent") ?? "", stamp)
     let why = ""
     if c.force { why = "Forced re-optimization of dependencies" }
     else if (try std.sys.Fs.read_text("$dir/_metadata.json")).ok() is .Some(json) && read(json, dir) is .Some(b) {
         if b.lock != now.lock { why = "Re-optimizing dependencies because lockfile has changed" }
         else if b.config != now.config { why = "Re-optimizing dependencies because vite config has changed" }
-        else {
-            state.State.open_book(b.clone(), dir, stamp)
-            state.State.scanned()
-            return false
-        }
+        else { return Begin { book: b.clone(), warm: true, stamp } }
     }
     if !why.is_empty() { t.info("${t.stamp(.Info)} ${t.dim("(client)")} $why") }
+    Begin { book: move now, warm: false, stamp }
+}
+
+/// `true` when everything has to be bundled.
+pub fn open(site: state.Site, move begin: Begin) -> bool needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let c = site.config
+    let t = site.term
+    let dir = dir_of(c)
+    remove_old(c.cache_dir)
+    let Begin { book, warm, stamp } = move begin
+    if warm {
+        state.State.open_book(move book, dir, stamp)
+        state.State.scanned()
+        return false
+    }
     drop(dir)
-    state.State.open_book(now, dir, stamp)
+    state.State.open_book(move book, dir, stamp)
     for id in included(c) {
         let got = (try site.resolver.resolve(resolve.alias(c, id) ?? id.clone(), "", tools.Ask { scan: true })).ok() ?? .None
         let src = if got is .Some(r) { r.id.clone() } else { "" }
