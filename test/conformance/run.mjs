@@ -14,29 +14,21 @@
 // counts only when the package under test did the serving and used Blood in every process
 // that should have.
 // Exits 1 on a regression and 2 when the run itself proves nothing.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { bloodEvidence, checkoutWithOurs, PACKAGE } from "../package.mjs";
+import { checkoutWithOurs, PACKAGE } from "../package.mjs";
+import { checkFilters, here, runPlaygrounds, stop, takeTurn } from "./playgrounds.mjs";
 import { setup, VITE_TAG } from "./setup.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
 const countedFile = path.join(here, "counted.json");
 const baselineFile = path.join(here, "baseline.json");
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith("--")));
 const filters = args.filter((a) => !a.startsWith("--"));
-const stop = (message) => {
-  console.error(message);
-  process.exit(2);
-};
 const unknown = [...flags].filter((f) => !["--update", "--vite", "--control"].includes(f));
 if (unknown.length || flags.size > 1) stop(`unknown or conflicting flags: ${[...flags].join(" ")}\nflags: --update --vite --control (one at a time)`);
 const checkout = setup();
-const missing = filters.filter((f) => !fs.existsSync(path.join(checkout, "playground", f, "package.json")));
-if (missing.length) stop(`no such playground: ${missing.join(" ")}`);
+checkFilters(checkout, filters);
 
 const TARGETS = {
   vite: { checkout: () => checkout, package: "vite" },
@@ -44,128 +36,38 @@ const TARGETS = {
   blood: { checkout: () => checkoutWithOurs(checkout), package: PACKAGE },
 };
 
-// The module hooks.mjs serves as `vite`.
-function writeShim(dir, entry, server = entry) {
-  const [vite, own] = [entry, server].map((f) => JSON.stringify(pathToFileURL(f).href));
-  fs.writeFileSync(path.join(dir, "vite.mjs"), `export * from ${vite};
-import { createServer as targetCreateServer } from ${own};
-export async function createServer(...args) {
-  const server = await targetCreateServer(...args);
-  globalThis.__conformanceEvidence("createServer");
-  return server;
-}
-`);
-}
-
 // Rolldown does the bundling and the HMR of full-bundle mode, no module that is in Blood runs.
-const NO_BLOOD = /^(hmr-full-bundle-mode|ssr-bundled-dev)\//;
-const LIMIT = 20 * 60_000; // a target stuck in a loop would keep its worker busy for ever
-const cleanUps = new Set();
+// The deny spec only asks for files that are refused: it uses Blood when other specs share its
+// process, and none when it runs alone.
+const NO_BLOOD = /^(hmr-full-bundle-mode|ssr-bundled-dev|fs-serve\/__tests__\/deny)\//;
 
 async function runTarget(name) {
   const target = TARGETS[name];
-  const checkout = target.checkout();
-  const viteDir = fs.realpathSync(path.join(checkout, "packages/vite"));
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bv-conformance-"));
-  const removeTmp = () => fs.rmSync(tmp, { recursive: true, force: true });
-  cleanUps.add(removeTmp);
-  const evidence = path.join(tmp, "evidence.jsonl");
-  const report = path.join(tmp, "report.json");
-  fs.writeFileSync(evidence, "");
-  const blood = bloodEvidence(path.join(tmp, "blood.txt"));
-  writeShim(tmp, path.join(viteDir, "dist/node/index.js"), target.server);
-  const log = fs.openSync(path.join(tmp, "vitest.log"), "w");
-  const child = spawn(
-    process.execPath,
-    [path.join(checkout, "node_modules/vitest/vitest.mjs"), "run", "-c", path.join(here, "vitest.config.mjs"), "--project", "serve",
-      "--reporter=json", `--outputFile=${report}`, ...(target.workers ? [`--maxWorkers=${target.workers}`] : []), ...filters.map((f) => `playground/${f}/`)],
-    {
-      cwd: checkout,
-      detached: true, // its own process group, so that everything it started can be killed
-      stdio: ["pipe", log, log],
-      env: {
-        ...process.env,
-        CONFORMANCE_CHECKOUT: checkout,
-        CONFORMANCE_VITE_DIR: viteDir,
-        CONFORMANCE_SHIM_DIR: tmp,
-        CONFORMANCE_TARGET_BIN: target.bin || "",
-        BLOOD_EVIDENCE: blood.file,
-        CONFORMANCE_EVIDENCE: evidence,
-        CONFORMANCE_TIMEOUT: String(process.env.CONFORMANCE_TIMEOUT || target.timeout || 5000),
-      },
-    },
-  );
-  const kill = () => {
-    try { process.kill(-child.pid, "SIGKILL"); } catch {}
-  };
-  cleanUps.add(kill);
-  let timer;
-  const inTime = await Promise.race([
-    new Promise((ok) => child.once("exit", () => ok(true))),
-    new Promise((ok) => { timer = setTimeout(ok, LIMIT, false); }),
-  ]);
-  clearTimeout(timer);
-  kill();
-  cleanUps.delete(kill);
-  if (!inTime) stop(`${name} was still running after ${LIMIT / 60_000} minutes`);
-  if (!fs.existsSync(report)) stop(`no report from ${name}:\n${fs.readFileSync(path.join(tmp, "vitest.log"), "utf8").slice(-4000)}`);
-  const events = fs.readFileSync(evidence, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  const strangers = new Set(events.map((e) => e.package).filter((p) => p !== target.package));
-  if (strangers.size) stop(`${name} was served by ${[...strangers].join(", ")} instead of ${target.package}`);
+  const { specs, events, usedBlood } = await runPlaygrounds("serve", target.checkout(), { ...target, timeout: process.env.CONFORMANCE_TIMEOUT || target.timeout || 5000 }, filters);
   const starts = events.filter((e) => e.event === "createServer" && e.spec);
   const served = new Set(starts.map((e) => e.spec));
   const commandRan = events.some((e) => e.event === "cli");
-  const usedBlood = blood.read();
   if (name !== "blood" && usedBlood.size) stop(`Blood ran in ${usedBlood.size} processes of ${name}, which has none`);
   const passed = new Set();
   const failed = [];
   const failures = {};
-  for (const file of JSON.parse(fs.readFileSync(report, "utf8")).testResults) {
-    const spec = path.relative(path.join(checkout, "playground"), file.name);
-    const started = served.has(file.name) || (commandRan && /^cli(-module)?\//.test(spec));
-    const reason = (file.message || file.assertionResults.find((a) => a.failureMessages?.length)?.failureMessages[0] || "").split("\n")[0];
-    if (reason) failures[spec] = reason;
+  for (const { file, message, tests } of specs) {
+    const started = served.has(file) || (commandRan && /^cli(-module)?\//.test(file));
+    const reason = (message || tests.find((a) => a.failureMessages?.length)?.failureMessages[0] || "").split("\n")[0];
+    if (reason) failures[file] = reason;
     const seen = {};
-    for (const a of file.assertionResults) {
-      let id = `${spec} > ${a.fullName}`;
+    for (const a of tests) {
+      let id = `${file} > ${a.fullName}`;
       seen[id] = (seen[id] || 0) + 1;
       if (seen[id] > 1) id += ` #${seen[id]}`;
       if (a.status === "passed" && started) passed.add(id);
       if (a.status === "failed") failed.push(id);
     }
   }
-  fs.closeSync(log);
-  removeTmp();
-  cleanUps.delete(removeTmp);
   return { passed, failed, failures, starts, usedBlood };
 }
 
-// Playgrounds use fixed ports and one shared temp folder, so only one run at a time.
-const lock = path.join(os.tmpdir(), "blood-vite-conformance.lock");
-for (let waited = false; ; waited = true) {
-  try {
-    fs.writeFileSync(lock, String(process.pid), { flag: "wx" });
-    // Another run may have been about to remove a dead run's lock and removed this one.
-    await new Promise((ok) => setTimeout(ok, 100));
-    if (fs.readFileSync(lock, "utf8") === String(process.pid)) break;
-  } catch {
-    let pid = 0;
-    try { pid = Number(fs.readFileSync(lock, "utf8")); } catch {}
-    let alive = true;
-    try { if (pid) process.kill(pid, 0); } catch { alive = false; }
-    if (!alive) fs.rmSync(lock, { force: true });
-    else {
-      if (!waited) console.log(`waiting for another conformance run (pid ${pid})`);
-      await new Promise((ok) => setTimeout(ok, 500));
-    }
-  }
-}
-process.on("exit", () => {
-  for (const cleanUp of cleanUps) cleanUp();
-  fs.rmSync(lock, { force: true });
-});
-for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process.exit(130));
-
+await takeTurn();
 const inScope = (id) => !filters.length || filters.some((f) => id.startsWith(`${f}/`));
 const write = (file, ids) => fs.writeFileSync(file, JSON.stringify([...ids].sort(), null, 1) + "\n");
 
@@ -216,7 +118,7 @@ for (const [name, r] of Object.entries(byPlayground).sort()) {
   console.log(`${String(r.passed).padStart(4)}/${String(r.total).padEnd(4)} ${name.padEnd(28)} ${why}`);
 }
 const servers = new Map(); // pid: the specs it served
-for (const { pid, spec } of starts) servers.set(pid, (servers.get(pid) || new Set()).add(spec.split("/playground/")[1]));
+for (const { pid, spec } of starts) servers.set(pid, (servers.get(pid) || new Set()).add(spec));
 const withoutBlood = [...servers].filter(([pid, specs]) => !usedBlood.get(pid)?.includes("scan") && ![...specs].every((s) => NO_BLOOD.test(s)));
 console.log(`\nBlood ran in ${[...servers.keys()].filter((pid) => usedBlood.has(pid)).length} of the ${servers.size} processes that served specs, ${usedBlood.size} processes in all.`);
 if (now.length && (withoutBlood.length || !usedBlood.size)) stop(`served without Blood:\n  ${withoutBlood.map(([, specs]) => [...specs].join(" ")).join("\n  ")}`);

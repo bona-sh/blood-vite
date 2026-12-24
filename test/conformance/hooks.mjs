@@ -1,7 +1,7 @@
 // Loaded with --import into every Vitest worker and every Node process a spec starts. Records
 // which package served the specs, and refuses a second copy of Vite beside the one under test.
-// `vite` resolves to the shim run.mjs wrote: the package under test with a createServer that
-// leaves a record, or with the one of null-server.mjs.
+// `vite` resolves to the shim playgrounds.mjs wrote: the package under test with functions that
+// leave a record, or with the createServer of null-server.mjs.
 // Only a `resolve` hook is used, because with a `load` hook Node before 22.22.3 cannot
 // require() an ES module, which express does ("module not been linked").
 import fs from "node:fs";

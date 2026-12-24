@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const checkout = process.env.CONFORMANCE_CHECKOUT;
 const base = (await import(pathToFileURL(path.join(checkout, "vitest.config.e2e.ts")).href)).default;
-const serve = base.test.projects.find((p) => p.test.name === "serve");
+const project = base.test.projects.find((p) => p.test.name === process.env.CONFORMANCE_PROJECT);
 const setupUtils = path.join(checkout, "playground/vitestSetupUtils.ts");
 
 // The control that must fail everything has no command line, see null-bin.mjs.
@@ -20,9 +20,9 @@ const swapBin = {
   },
 };
 
-const timeout = Number(process.env.CONFORMANCE_TIMEOUT);
+const timeout = Number(process.env.CONFORMANCE_TIMEOUT) || base.test.testTimeout;
 
-// run.mjs holds the other end of stdin. When it dies, even by SIGKILL, take the workers down too.
+// playgrounds.mjs holds the other end of stdin. When it dies, even by SIGKILL, take the workers down too.
 process.stdin.on("end", () => process.kill(-process.pid, "SIGKILL")).resume().unref();
 
 export default {
@@ -38,7 +38,7 @@ export default {
       {
         extends: true,
         plugins: [swapBin],
-        test: { ...serve.test, execArgv: [`--import=${pathToFileURL(path.join(here, "hooks.mjs")).href}`] },
+        test: { ...project.test, execArgv: [`--import=${pathToFileURL(path.join(here, "hooks.mjs")).href}`] },
       },
     ],
   },
