@@ -1,0 +1,180 @@
+/// When dependencies are bundled, and what the pages are told about it: Vite's
+/// `optimizer/optimizer.ts`. `open` is called before anything is answered, and `keep` has a thread
+/// of its own.
+namespace deps
+
+priv const MS: u64 = 1000000
+
+/// `debounceMs`
+priv const WAIT: u64 = 100
+
+/// `callCrawlEndIfIdleAfterMs`
+priv const IDLE: u64 = 50
+
+/// Folders that a server left behind which was killed.
+priv const OLD: i64 = 86400000
+
+priv fn remove_old(cache: str) needs { std.sys.Fs, std.sys.Clock } {
+    let list: Vec<std.sys.DirEntry> = (try std.sys.Fs.list(cache)).ok() ?? { return }
+    for e in list {
+        if !e.name.contains("_temp_") { continue }
+        let s = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$cache/${e.name}"))).ok() ?? { continue }
+        if s.kind == .Dir && std.time.wall_ns() - s.modified.ns > OLD * MS.to_i64() { drop("$cache/${e.name}") }
+    }
+}
+
+/// `init`: what is on the disk, when it is still right. `true` when everything has to be bundled.
+pub fn open(site: state.Site) -> bool needs { state.State, tools.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let c = site.config
+    let t = site.term
+    let dir = dir_of(c)
+    let stamp = "${js.now()}"
+    remove_old(c.cache_dir)
+    let now = empty_book(c, std.sys.Env.var("npm_config_user_agent") ?? "", stamp)
+    let why = ""
+    if c.force { why = "Forced re-optimization of dependencies" }
+    else if (try std.sys.Fs.read_text("$dir/_metadata.json")).ok() is .Some(json) && read(json, dir) is .Some(b) {
+        if b.lock != now.lock { why = "Re-optimizing dependencies because lockfile has changed" }
+        else if b.config != now.config { why = "Re-optimizing dependencies because vite config has changed" }
+        else {
+            state.State.open_book(b.clone(), dir, stamp)
+            state.State.scanned()
+            return false
+        }
+    }
+    if !why.is_empty() { t.info("${t.stamp(.Info)} ${t.dim("(client)")} $why") }
+    drop(dir)
+    state.State.open_book(now, dir, stamp)
+    for id in included(c) {
+        let got = (try site.resolver.resolve(resolve.alias(c, id) ?? id.clone(), "", tools.Ask { scan: true })).ok() ?? .None
+        let src = if got is .Some(r) { r.id.clone() } else { "" }
+        if src.starts_with("/") && is_optimizable(src) { let _ = state.State.need(id, src, std.sys.Clock.now()) }
+        else { t.warn("${if src.is_empty() { "Failed to resolve dependency" } else { "Cannot optimize dependency" }}: ${t.cyan(id)}, present in client 'optimizeDeps.include'") }
+    }
+    true
+}
+
+/// What goes on between two bundles
+priv struct Going {
+    /// `firstRunCalled`
+    ran: bool
+    to_log: Vec<str>
+    log_at: Option<u64>
+    /// Makes the name of a folder new.
+    turn: u64
+}
+
+/// Bundles until the server is over. Something that cannot be bundled here is for Node.
+pub fn keep(site: state.Site, cold: bool) needs { Hooks, state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let g = Going { ran: !cold, to_log: [], log_at: .None, turn: js.now() }
+    try { if cold { begin(site, mut g)? } } catch { Refused { why } => { state.State.scanned(); state.State.stop(why); return } }
+    while !state.State.is_over() {
+        let now = std.sys.Clock.now()
+        let next: u64 = 0
+        if g.log_at is .Some(at) {
+            if now >= at { log_new(site, mut g) } else { next = at - now }
+        }
+        if state.State.found_at() is .Some(at) {
+            let due = at + WAIT * MS
+            // Something newer is on its way: then both are logged together.
+            g.log_at = .None
+            if now >= due {
+                try { again(site, mut g)? } catch { Refused { why } => { state.State.stop(why); return } }
+                continue
+            }
+            next = due - now
+        }
+        state.State.nap(next)
+    }
+}
+
+/// The first bundle: of what is found in the files, and of what the first page needs beyond that.
+priv fn begin(site: state.Site, mut g: Going) needs { Hooks, state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Refused } {
+    let t = site.term
+    let found = try { scan(site)? }
+    if found is .Err(NotScanned { message }) {
+        t.error("${t.stamp(.Error)} ${t.dim("(client)")} ${t.red("(!) Failed to run dependency scan. Skipping dependency pre-bundling. Error: $message")}")
+        state.State.scanned()
+        wait_idle()
+        if state.State.is_over() { return }
+        g.ran = state.State.book().discovered.is_empty()
+        return again(site, mut g)?
+    }
+    if found is .Ok(list) { for d in list { let _ = state.State.need(d.id, d.src, std.sys.Clock.now()) } }
+    let known = state.State.next_batch()
+    state.State.scanned()
+    let made = run(site, known, mut g)?
+    wait_idle()
+    if state.State.is_over() { drop(made.dir); return }
+    let b = state.State.book()
+    let missed = !b.mismatches(made.book).is_empty()
+    for d in b.discovered { if of_id(made.book.optimized, d.id).is_none() { missed = true } }
+    if missed {
+        // The page did not get anything of it yet.
+        drop(made.dir)
+        return again(site, mut g)?
+    }
+    let _ = state.State.next_batch()
+    settle(site, made, mut g)?
+}
+
+/// `waitForRequestsIdle`: nothing was built for a while.
+priv fn wait_idle() needs { state.State, std.sys.Clock } {
+    let last = state.State.stir()
+    let since = std.sys.Clock.now()
+    while !state.State.is_over() {
+        std.sys.Clock.sleep(std.time.millis(5))
+        let s = state.State.stir()
+        let now = std.sys.Clock.now()
+        if s.busy || s.count != last.count { last = s; since = now }
+        else if now - since >= IDLE * MS { return }
+    }
+}
+
+priv fn run(site: state.Site, known: Vec<Dep>, mut g: Going) -> Result needs { Hooks, state.State, tools.Native, std.sys.Fs } fails { Refused } {
+    g.turn += 1
+    bundle(site.config, site.transformer, known, state.State.book(), g.turn)?
+}
+
+/// `runOptimizer`: everything that is known, with what is new.
+priv fn again(site: state.Site, mut g: Going) needs { Hooks, state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Refused } {
+    let known = state.State.next_batch()
+    let made = run(site, known, mut g)?
+    if state.State.is_over() { drop(made.dir); return }
+    settle(site, made, mut g)?
+}
+
+/// Puts a bundle in the place of the one before, and says what the pages have to do.
+priv fn settle(site: state.Site, made: Result, mut g: Going) needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Refused } {
+    let t = site.term
+    let client = t.dim("(client)")
+    let is_rerun = std.mem.replace(mut g.ran, true)
+    let reload = state.State.book().is_broken_by(made.book)
+    // There is something new again: one reload is enough.
+    if reload && state.State.found_at().is_some() { drop(made.dir); return }
+    g.turn += 1
+    commit(made, site.config, g.turn)?
+    let turned = state.State.put_book(made.book.clone(), !reload)
+    if is_rerun { for id in turned.added { g.to_log.push(id.clone()) } }
+    if !reload && turned.mismatches.is_empty() {
+        g.log_at = .Some(std.sys.Clock.now() + 2 * WAIT * MS)
+        return
+    }
+    g.log_at = .None
+    log_new(site, mut g)
+    t.info("${t.stamp(.Info)} $client ${t.green("optimized dependencies changed. reloading")}")
+    if !turned.mismatches.is_empty() {
+        t.warn("${t.stamp(.Warn)} $client Mixed ESM and CJS detected in ${t.yellow(std.text.join(turned.mismatches, ", "))}, add ${if turned.mismatches.len() == 1 { "it" } else { "them" }} to optimizeDeps.needsInterop to speed up cold start")
+    }
+    state.State.invalidate_all()
+    state.State.say("{\"type\":\"full-reload\",\"path\":\"*\"}", true)
+}
+
+/// `logNewlyDiscoveredDeps`
+priv fn log_new(site: state.Site, mut g: Going) needs { std.sys.Stdio, std.sys.Clock } {
+    g.log_at = .None
+    let list = std.mem.take(mut g.to_log)
+    if list.is_empty() { return }
+    let t = site.term
+    t.info("${t.stamp(.Info)} ${t.dim("(client)")} ${t.green("${if list.len() == 1 { "dependency" } else { "dependencies" }} optimized: ${t.yellow(std.text.join(list, ", "))}")}")
+}

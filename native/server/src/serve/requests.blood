@@ -11,7 +11,7 @@ priv enum Got {
 }
 
 /// What a URL stands for: itself when nothing is there.
-priv fn id_of(site: state.Site, asked: str, page: str) -> str needs { state.State, tools.Native, std.sys.Fs } fails { state.Unsupported } {
+priv fn id_of(site: state.Site, asked: str, page: str) -> str needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
     state.State.id_of(asked) ?? (resolve.find(site, asked, page)? ?? asked.clone())
 }
 
@@ -31,8 +31,16 @@ priv fn module(site: state.Site, asked: str, from: Option<From>) -> Got needs { 
                 state.State.stale(id)
             }
             .Go { turn } => {
+                // A dependency that is bundled right now: another version is already known to be too old.
+                let file = url.clean(id).to_owned()
+                if deps.is_file(site.config, file) {
+                    let version = version_of(id)
+                    let old = !version.is_empty() && state.State.dep_at(file) is .Some(d) && d.version != version
+                    let again = if from is .Some(f) { state.Job.Http { conn: f.conn, request: f.request.clone() } } else { state.Job.Warm(asked.clone()) }
+                    if !old && state.State.park(file, move again) { state.State.done(id, turn, .None); return .Parked }
+                }
                 let made = try { make(site, asked, id, from.is_some())? } catch {
-                    Missing { message } => { state.State.done(id, turn, .None); state.State.forget(id); fail Missing { message } }
+                    Missing { message, status } => { state.State.done(id, turn, .None); state.State.forget(id); fail Missing { message, status } }
                     Denied { path } => { state.State.done(id, turn, .None); state.State.forget(id); fail Denied { path } }
                     state.Unsupported { why } => { state.State.done(id, turn, .None); fail state.Unsupported { why } }
                     state.Broken { message, id: file, frame, plugin, code, loc } => { state.State.done(id, turn, .None); fail state.Broken { message, id: file, frame, plugin, code, loc } }
@@ -53,7 +61,9 @@ priv fn warm(site: state.Site, asked: str) needs { state.State, tools.Native, st
         state.Unsupported { .. } => return
         // Only what a page asks for is checked.
         Denied { path } => t.error("$path may not be loaded")
-        Missing { message } => t.error("${t.stamp(.Error)} ${t.dim("(client)")} Pre-transform error: $message")
+        // The page is about to load again.
+        Missing { status: 504, .. } => return
+        Missing { message, .. } => t.error("${t.stamp(.Error)} ${t.dim("(client)")} Pre-transform error: $message")
         state.Broken { message, id, frame, plugin, code, loc } => {
             let e = state.Broken { message, id, frame, plugin, code, loc }
             t.error("${t.stamp(.Error)} ${t.dim("(client)")} ${error_text(t, "Pre-transform error: ${e.message}", e)}")
@@ -224,6 +234,16 @@ priv fn transformed(site: state.Site, conn: u64, r: http.Request, vary: Vec<http
     u = url.replace_first(u, "__x00__", "\0")
     let bare: str = url.clean(u).to_owned()
     if bare.ends_with(".map") {
+        if deps.file_of(site.config, bare) is .Some(path) {
+            // The path in it is of the folder of the bundles, whatever the URL is.
+            if !deps.is_file(site.config, url.normalize(path)) { return .Next }
+            if (try std.sys.Fs.read_text(path)).ok() is .Some(m) {
+                let sent = maps.relative(m, url.dir(path).to_owned()) catch { std.json.Bad { .. } => m }
+                return .Answered(send(site, r, vary, sent, "application/json", text.etag(std.bytes.of_str(sent)), "no-cache"))
+            }
+            let none = "{\"version\":3,\"file\":${text.quote(path[0..path.len() - 4])},\"sources\":[],\"sourcesContent\":[],\"names\":[],\"mappings\":\";;;;;;;;;\"}"
+            return .Answered(send(site, r, vary, none, "application/json", text.etag(std.bytes.of_str(none)), "no-cache"))
+        }
         let original = "${bare[0..bare.len() - 4]}${u[bare.len()..]}"
         let .Some(b) = state.State.built(original) else { return .Next }
         return match b.map {
@@ -238,6 +258,11 @@ priv fn transformed(site: state.Site, conn: u64, r: http.Request, vary: Vec<http
     u = url.unwrap_id(u)
     if url.is_css(u) && r.value("accept").contains("text/css") && !url.is_direct(u) { u = url.inject(u, "direct") }
     let got = try { module(site, u, .Some(From { conn, request: r.clone() }))? } catch {
+        Missing { status: 504, .. } => return .Answered(http.Answer { status: 504, reason: "Outdated Optimize Dep", headers: vary.clone() })
+        Missing { status: 404, message } => {
+            t.warn(t.yellow(message))
+            return .Answered(http.Answer { status: 404, headers: vary.clone() })
+        }
         Missing { .. } => return .Next
         Denied { path } => return .Answered(restricted(site, vary, path))
         state.Unsupported { why } => fail state.Unsupported { why }
@@ -329,7 +354,7 @@ priv fn page_of(site: state.Site, r: http.Request) -> str needs { std.sys.Fs } {
 }
 
 /// `indexHtmlMiddleware`
-priv fn page(site: state.Site, r: http.Request, vary: Vec<http.Header>, path: str) -> Option<http.Answer> needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio } fails { Denied, state.Unsupported } {
+priv fn page(site: state.Site, r: http.Request, vary: Vec<http.Header>, path: str) -> Option<http.Answer> needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Denied, state.Unsupported } {
     let name = url.decode_component(path) catch { url.Bad { .. } => return .None }
     if name.contains("\0") { return .None }
     let full = if name.starts_with("/@fs/") { url.normalize(name[4..].clone()) } else { url.normalize("${site.config.root}/$name") }

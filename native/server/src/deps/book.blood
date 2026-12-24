@@ -1,0 +1,240 @@
+/// The dependencies of a project, bundled before a page asks for them: Vite's `optimizer/`.
+namespace deps
+
+/// `OptimizedDepInfo`
+pub struct Dep {
+    /// What the project imports, or the name of a chunk
+    id: str
+    /// Where it is, or will be
+    file: str
+    /// What it is made of. `""` for a chunk.
+    src: str = ""
+    /// `fileHash`: what it imports, and by what options it was made
+    hash: str = ""
+    /// `browserHash`: the `?v=` that a page asks with
+    version: str = ""
+    interop: Option<bool> = .None
+    dynamic: Option<bool> = .None
+    /// The batch that brings it, or 0 when it is there.
+    batch: u64 = 0
+}
+
+/// `DepOptimizationMetadata`
+pub struct Book {
+    hash: str = ""
+    config: str = ""
+    lock: str = ""
+    version: str = ""
+    optimized: Vec<Dep> = []
+    chunks: Vec<Dep> = []
+    /// Imported somewhere, and not bundled yet
+    discovered: Vec<Dep> = []
+}
+
+pub fn of_id(list: Vec<Dep>, id: str) -> Option<u64> {
+    for i in 0..list.len() { if list[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn of_file(list: Vec<Dep>, file: str) -> Option<u64> {
+    for i in 0..list.len() { if list[i].file == file { return .Some(i) } }
+    .None
+}
+
+/// `optimizedDepInfoFromId`
+pub fn Book.get(b: Book, id: str) -> Option<Dep> {
+    if of_id(b.optimized, id) is .Some(i) { return .Some(b.optimized[i].clone()) }
+    if of_id(b.discovered, id) is .Some(i) { return .Some(b.discovered[i].clone()) }
+    if of_id(b.chunks, id) is .Some(i) { return .Some(b.chunks[i].clone()) }
+    .None
+}
+
+/// `optimizedDepInfoFromFile`
+pub fn Book.at(b: Book, file: str) -> Option<Dep> {
+    if of_file(b.optimized, file) is .Some(i) { return .Some(b.optimized[i].clone()) }
+    if of_file(b.chunks, file) is .Some(i) { return .Some(b.chunks[i].clone()) }
+    if of_file(b.discovered, file) is .Some(i) { return .Some(b.discovered[i].clone()) }
+    .None
+}
+
+/// The first answer counts, and so does the one of a bundle.
+pub fn Book.know_interop(mut b: Book, file: str, needs: bool) -> bool {
+    if of_file(b.optimized, file) is .Some(i) {
+        if b.optimized[i].interop.is_none() { b.optimized[i].interop = .Some(needs) }
+        return b.optimized[i].interop ?? needs
+    }
+    if of_file(b.discovered, file) is .Some(i) {
+        if b.discovered[i].interop.is_none() { b.discovered[i].interop = .Some(needs) }
+        return b.discovered[i].interop ?? needs
+    }
+    needs
+}
+
+/// `getDiscoveredBrowserHash`: another one for each dependency that is found.
+pub fn Book.version_with(b: Book, stamp: str) -> str { text.hash("${b.hash}${to_json(b.optimized)}${to_json(b.discovered)}$stamp") }
+
+/// What a new bundle changed
+pub struct Turned {
+    /// Dependencies that there was no bundle of
+    added: Vec<str>
+    mismatches: Vec<str>
+}
+
+pub fn Book.turned(b: Book, next: Book) -> Turned {
+    let added: Vec<str> = []
+    for d in next.optimized { if of_id(b.optimized, d.id).is_none() { added.push(d.id.clone()) } }
+    Turned { added, mismatches: b.mismatches(next) }
+}
+
+/// `prepareKnownDeps`
+pub fn Book.known(b: Book) -> Vec<Dep> {
+    let out: Vec<Dep> = []
+    for d in b.optimized { out.push(d.clone()) }
+    for d in b.discovered { if of_id(out, d.id) is .Some(i) { out[i] = d.clone() } else { out.push(d.clone()) } }
+    for i in 0..out.len() { out[i].batch = 0 }
+    out
+}
+
+/// `JSON.stringify(depsFromOptimizedDepInfo(deps))`
+pub fn to_json(list: Vec<Dep>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    for i in 0..list.len() {
+        if i > 0 { out.push_byte(',') }
+        text.push_quoted(mut out, list[i].id)
+        out.push_byte(':')
+        text.push_quoted(mut out, list[i].src)
+    }
+    out.push_byte('}')
+    text.of(move out)
+}
+
+/// `needsReload` of `runOptimizer`: do the pages have something that is not there any more?
+pub fn Book.is_broken_by(b: Book, next: Book) -> bool {
+    if b.hash != next.hash || !b.mismatches(next).is_empty() { return true }
+    for d in b.optimized {
+        let .Some(i) = of_id(next.optimized, d.id) else { return true }
+        if next.optimized[i].hash != d.hash { return true }
+    }
+    false
+}
+
+/// `findInteropMismatches`: what was given to a page as something else than it is.
+pub fn Book.mismatches(b: Book, next: Book) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in b.discovered {
+        if d.interop.is_none() { continue }
+        if of_id(next.optimized, d.id) is .Some(i) && next.optimized[i].interop != d.interop { out.push(d.id.clone()) }
+    }
+    out
+}
+
+/// `commitProcessing`: `next` takes the place of `b`, with what was found in the meantime. Without a
+/// reload everything that a page has keeps its version.
+pub fn Book.follow(b: Book, move next: Book, keep: bool) -> Book {
+    let out = move next
+    for d in b.discovered { if of_id(out.optimized, d.id).is_none() { out.discovered.push(d.clone()) } }
+    if keep {
+        out.version = b.version.clone()
+        for i in 0..out.chunks.len() { out.chunks[i].version = b.version.clone() }
+        for i in 0..out.optimized.len() {
+            let id = out.optimized[i].id.clone()
+            if of_id(b.optimized, id) is .Some(k) { out.optimized[i].version = b.optimized[k].version.clone() }
+            else if of_id(b.discovered, id) is .Some(k) { out.optimized[i].version = b.discovered[k].version.clone() }
+        }
+    }
+    out
+}
+
+/// `flattenId`: the name of its file
+pub fn flat(id: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(id.len() + 8)
+    let i: u64 = 0
+    while i < id.len() {
+        let b = id.byte(i)
+        if b == '_' {
+            while i < id.len() && id.byte(i) == '_' { out.push_byte('_'); i += 1 }
+            out.push_str("__")
+            continue
+        }
+        // ` > `
+        let j = i
+        while j < id.len() && id.byte(j) == ' ' { j += 1 }
+        if j < id.len() && id.byte(j) == '>' {
+            i = j + 1
+            while i < id.len() && id.byte(i) == ' ' { i += 1 }
+            out.push_str("_n_")
+            continue
+        }
+        if b == '/' { out.push_byte('_') }
+        else if b == '.' { out.push_str("__") }
+        else if b < 32 || b == 127 || (b < 128 && "\"#$%&*+,:;<=>?[]^`{|}".contains(id[i..i + 1])) { out.push_str("_0${text.hex(b.to_u64())}_") }
+        else { out.push_byte(b) }
+        i += 1
+    }
+    let s = text.of(move out)
+    if s.len() <= 170 { s } else { "${s[0..s.floor_char_boundary(161)]}_${text.hash(s)}" }
+}
+
+priv fn relative(dir: str, path: str) -> str { url.relative(dir, path) }
+
+/// `_metadata.json`
+pub fn Book.write(b: Book, dir: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n  \"hash\": ${text.quote(b.hash)},\n  \"configHash\": ${text.quote(b.config)},\n  \"lockfileHash\": ${text.quote(b.lock)},\n  \"browserHash\": ${text.quote(b.version)},\n  \"optimized\": {")
+    for i in 0..b.optimized.len() {
+        let d = b.optimized[i].clone()
+        out.push_str(if i > 0 { ",\n    " } else { "\n    " })
+        text.push_quoted(mut out, d.id)
+        out.push_str(": {\n      \"src\": ${text.quote(relative(dir, d.src))},\n      \"file\": ${text.quote(relative(dir, d.file))},\n      \"fileHash\": ${text.quote(d.hash)},\n      \"needsInterop\": ${d.interop ?? false}")
+        if d.dynamic is .Some(yes) { out.push_str(",\n      \"isDynamicEntry\": $yes") }
+        out.push_str("\n    }")
+    }
+    out.push_str(if b.optimized.is_empty() { "},\n  \"chunks\": {" } else { "\n  },\n  \"chunks\": {" })
+    for i in 0..b.chunks.len() {
+        let d = b.chunks[i].clone()
+        out.push_str(if i > 0 { ",\n    " } else { "\n    " })
+        text.push_quoted(mut out, d.id)
+        out.push_str(": {\n      \"file\": ${text.quote(relative(dir, d.file))}")
+        if d.dynamic is .Some(yes) { out.push_str(",\n      \"isDynamicEntry\": $yes") }
+        out.push_str("\n    }")
+    }
+    out.push_str(if b.chunks.is_empty() { "}\n}" } else { "\n  }\n}" })
+    text.of(move out)
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    let .Some(x) = v.get_view(key) else { return "" }
+    let .Some(s) = x.as_str() else { return "" }
+    s.clone()
+}
+
+priv fn flag_at(v: std.json.Value, key: str) -> Option<bool> { if v.get_view(key) is .Some(x) { x.as_bool() } else { .None } }
+
+/// `parseDepsOptimizerMetadata`
+pub fn read(json: str, dir: str) -> Option<Book> {
+    let v = (try std.json.Value.parse(json)).ok() ?? { return .None }
+    let b = Book { hash: text_at(v, "hash"), config: text_at(v, "configHash"), lock: text_at(v, "lockfileHash"), version: text_at(v, "browserHash") }
+    let .Some(optimized) = v.get_view("optimized") else { return .None }
+    let .Some(chunks) = v.get_view("chunks") else { return .None }
+    if b.hash.is_empty() || b.version.is_empty() { return .None }
+    let std.json.Value.Object { keys, values } = optimized else { return .None }
+    for i in 0..keys.len() {
+        let id = keys[i].clone()
+        let one = values[i].clone()
+        let hash = text_at(one, "fileHash")
+        let file = text_at(one, "file")
+        let src = text_at(one, "src")
+        if hash.is_empty() || file.is_empty() || src.is_empty() { return .None }
+        b.optimized.push(Dep { id, file: conf.resolve_path(dir, file), src: conf.resolve_path(dir, src), hash, version: b.version.clone(), interop: flag_at(one, "needsInterop"), dynamic: flag_at(one, "isDynamicEntry") })
+    }
+    let std.json.Value.Object { keys: names, values: files } = chunks else { return .None }
+    for i in 0..names.len() {
+        let id = names[i].clone()
+        let one = files[i].clone()
+        let file = text_at(one, "file")
+        if file.is_empty() { return .None }
+        b.chunks.push(Dep { id, file: conf.resolve_path(dir, file), version: b.version.clone(), interop: .Some(false), dynamic: flag_at(one, "isDynamicEntry") })
+    }
+    .Some(b)
+}

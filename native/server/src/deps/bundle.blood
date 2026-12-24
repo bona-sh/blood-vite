@@ -1,0 +1,279 @@
+/// Bundling the dependencies with rolldown, and what Vite's `rolldownDepPlugin` answers it.
+namespace deps
+
+/// Gives the address of the hook.
+pub shareable extern service Hooks {
+    @c_symbol("blood_vite_deps_hook")
+    fn deps_hook() -> std.ffi.CFn<fn(u64, u32, [u8], [u8], u32, u64) -> u32>
+}
+
+/// Two resolvers in one number: one for `import`, and this times one for `require`.
+priv const SECOND: u64 = 4294967296
+
+priv const CONVERTED: str = "vite:dep-pre-bundle:external-conversion"
+priv const EXTERNAL: str = "vite-dep-pre-bundle-external:"
+priv const NODE_BUILTIN: str = "browser-external:"
+priv const PEER: str = "optional-peer-dep:"
+
+priv fn str_of(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// `/^[#\w@][^:]/`
+priv fn is_package(id: str) -> bool {
+    if id.len() < 2 { return false }
+    let b = id.byte(0)
+    (text.is_word(b) || b == '#' || b == '@') && id.byte(1) != ':'
+}
+
+/// `externalTypes`: what stays outside of a bundle
+priv fn stays_outside(id: str) -> bool {
+    let name = url.clean(id).to_owned()
+    if url.is_asset(name) { return true }
+    for end in [".css", ".less", ".sass", ".scss", ".styl", ".stylus", ".pcss", ".postcss", ".wasm", ".vue", ".svelte", ".marko", ".astro", ".imba", ".jsx", ".tsx"] { if name.ends_with(end) { return true } }
+    false
+}
+
+/// `resolveAssets`: `require` becomes an `import` in between.
+priv fn leave(id: str, how: tools.Asked, to: tools.Answer) -> u32 needs { tools.Native } {
+    if how == .Require { to.set(.Main, "$CONVERTED$id"); return tools.ANSWERED }
+    to.set(.Main, id)
+    to.set(.External, "absolute")
+    tools.ANSWERED
+}
+
+@c_fn("blood_vite_deps_hook")
+pub fn deps_hook(user: u64, asked: u32, a: [u8], b: [u8], flags: u32, answer: u64) -> u32 needs { tools.Native } {
+    let to = tools.Answer.of(answer)
+    let id = str_of(a)
+    if asked == tools.ASK_RESOLVE {
+        let how = tools.asked_of(flags)
+        let resolver = tools.Resolver.of_number(if how == .Require { user / SECOND } else { user % SECOND })
+        let outside = stays_outside(id)
+        if outside && id.starts_with(EXTERNAL) {
+            let path: str = id[EXTERNAL.len()..].clone()
+            to.set(.Main, path)
+            to.set(.External, "absolute")
+            return tools.ANSWERED
+        }
+        let package = is_package(id)
+        // An entry is given as its path, so it does not get past this.
+        if !outside && !package { return tools.NO_ANSWER }
+        let got = resolver.resolve(id, str_of(b), tools.Ask { kind: how, scan: true }) catch { tools.Failed { problems, .. } => {
+            to.set(.Main, problems)
+            return tools.ANSWERED_ERROR
+        } }
+        let .Some(found) = got else { return tools.NO_ANSWER }
+        if outside {
+            if url.is_js(found.id) { to.set(.Main, found.id); return tools.ANSWERED }
+            return leave(found.id, how, to)
+        }
+        // `browser: false` is meant. A Node built-in still gets its warning.
+        if found.id == "__vite-browser-external" { to.set(.Main, found.id); return tools.ANSWERED }
+        if found.id.starts_with("__vite-browser-external") { to.set(.Main, "$NODE_BUILTIN$id"); return tools.ANSWERED }
+        if found.id.starts_with("__vite-optional-peer-dep") { to.set(.Main, "$PEER${found.id}"); return tools.ANSWERED }
+        if stays_outside(found.id) { return leave(found.id, how, to) }
+        if url.is_external(found.id) { to.set(.External, "absolute") }
+        to.set(.Main, found.id)
+        return tools.ANSWERED
+    }
+    if asked == tools.ASK_LOAD {
+        if id == "__vite-browser-external" { to.set(.Main, "module.exports = {}"); return tools.ANSWERED }
+        if id.starts_with(CONVERTED) {
+            let path: str = id[CONVERTED.len()..].clone()
+            let from = text.quote("$EXTERNAL$path")
+            to.set(.Main, if url.is_css(path) && !url.is_css_module(path) { "import $from;" } else { "export { default } from $from;export * from $from;" })
+            return tools.ANSWERED
+        }
+        if id.starts_with(NODE_BUILTIN) { to.set(.Main, builtin_code(id[NODE_BUILTIN.len()..].clone())); return tools.ANSWERED }
+        if id.starts_with(PEER) {
+            let rest: str = id[PEER.len()..].clone()
+            let parts = rest.split(":")
+            let peer = text.quote(if parts.len() > 1 { parts[1].clone() } else { "" })
+            let parent = text.quote(if parts.len() > 2 { parts[2].clone() } else { "" })
+            to.set(.Main, "module.exports = {};const peerDep = $peer;const parentDep = $parent;throw new Error(`Could not resolve \"$${peerDep}\" imported by \"$${parentDep}\". Is it installed?`)")
+            return tools.ANSWERED
+        }
+        return tools.NO_ANSWER
+    }
+    if asked == tools.ASK_TRANSFORM && has_new_url(str_of(b)) {
+        to.set(.Main, "`new URL(..., import.meta.url)`")
+        return tools.ANSWERED_ERROR
+    }
+    tools.NO_ANSWER
+}
+
+/// Is there `new URL("...", import.meta.url)`? Then Vite writes a path from the bundle to the file.
+priv fn has_new_url(code: str) -> bool {
+    let from: u64 = 0
+    while text.find(code, "import.meta.url", from) is .Some(at) {
+        from = at + 15
+        // `new URL(`, a string without its own quotes in it, `,`
+        let i = at
+        while i > 0 && (code.byte(i - 1) == ' ' || code.byte(i - 1) == '\n' || code.byte(i - 1) == '\t' || code.byte(i - 1) == '\r') { i -= 1 }
+        if i > 0 && code.byte(i - 1) == ',' { return true }
+    }
+    false
+}
+
+/// A module of Node says so when it is used.
+priv fn builtin_code(path: str) -> str {
+    """
+    module.exports = Object.create(new Proxy({}, {
+        get(_, key) {
+        if (
+            key !== '__esModule' &&
+            key !== '__proto__' &&
+            key !== 'constructor' &&
+            key !== 'splice'
+        ) {
+            const path = PATH
+            console.warn(`Module "$${path}" has been externalized for browser compatibility. Cannot access "$${path}.$${key}" in client code. See https://vite.dev/guide/troubleshooting.html#module-externalized-for-browser-compatibility for more details.`)
+        }
+        }
+    }))
+""".replace("PATH", text.quote(path))
+}
+
+pub struct Refused { why: str }
+
+/// `ExportsData`
+pub struct Exports {
+    is_module: bool
+    names: Vec<str>
+    /// It is only JavaScript when it is read as JSX.
+    jsx: bool
+}
+
+/// `extractExportsData`
+pub fn exports_of(t: tools.Transformer, file: str) -> Exports needs { tools.Native, std.sys.Fs } fails { Refused } {
+    let source = std.sys.Fs.read_text(file) catch { _ => fail Refused { why: "$file cannot be read" } }
+    let jsx = false
+    let how = tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js }
+    let m = t.module(file, source, how) catch { tools.Failed { .. } => {
+        jsx = true
+        t.module(file, source, tools.How { transform: true, read: true, sourcemap: false, refresh: false, lang: .Jsx }) catch { tools.Failed { .. } => fail Refused { why: "$file cannot be read as JavaScript" } }
+    } }
+    let names: Vec<str> = []
+    for i in 0..m.records.exports_len() {
+        let e = m.records.export_at(i)
+        if e.kind != .Star && !e.type_only { names.push(m.records.text(e.name).to_owned()) }
+    }
+    Exports { is_module: m.records.is_module, names, jsx }
+}
+
+priv fn is_only_default(names: Vec<str>) -> bool { names.len() == 1 && names[0] == "default" }
+
+/// `needsInterop`. `made` is what the bundle exports, when there is one.
+pub fn needs_interop(e: Exports, made: Option<Vec<str>>) -> bool {
+    if !e.is_module { return true }
+    if made is .Some(names) { is_only_default(names) && !is_only_default(e.names) } else { false }
+}
+
+/// The resolver Vite makes for the optimizer: `asSrc` is off, and `require` prefers what Node would take.
+priv fn options_of(c: conf.Config, require: bool) -> str {
+    "{\"resolveOptions\":{\"asSrc\":false,\"root\":${text.quote(c.root)},\"scan\":true,\"isRequire\":$require,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\",\"main\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+}
+
+/// Where the bundles go in the end: `getDepsCacheDir`
+pub fn dir_of(c: conf.Config) -> str { "${c.cache_dir}/deps" }
+
+/// `isOptimizedDepFile`
+pub fn is_file(c: conf.Config, id: str) -> bool { id.starts_with(c.cache_dir) && id[c.cache_dir.len()..].starts_with("/deps/") }
+
+/// The file that a URL of this server means, when it is one of a bundle: `isOptimizedDepUrl`
+pub fn file_of(c: conf.Config, u: str) -> Option<str> {
+    let dir = "${dir_of(c)}/"
+    let start = if dir.starts_with("${c.root}/") { dir[c.root.len()..].clone() } else { "/@fs$dir" }
+    if u.starts_with(start) { .Some("$dir${u[start.len()..]}") } else { .None }
+}
+
+/// `optimizedDepChunkRE`: `/\/chunk-[A-Z\d]{8}\.js/`
+pub fn is_chunk(id: str) -> bool {
+    let from: u64 = 0
+    while text.find(id, "/chunk-", from) is .Some(at) {
+        from = at + 1
+        let i = at + 7
+        while i < id.len() && i < at + 15 && (text.is_digit(id.byte(i)) || (id.byte(i) >= 'A' && id.byte(i) <= 'Z')) { i += 1 }
+        if i == at + 15 && id[i..].starts_with(".js") { return true }
+    }
+    false
+}
+
+pub struct Result {
+    book: Book
+    /// Where the files are, until they are committed
+    dir: str
+}
+
+/// `runOptimizeDeps`: bundles all of `known` into a folder of its own.
+pub fn bundle(c: conf.Config, t: tools.Transformer, known: Vec<Dep>, hashes: Book, salt: u64) -> Result needs { Hooks, tools.Native, std.sys.Fs } fails { Refused } {
+    let final_dir = dir_of(c)
+    let dir = "${final_dir}_temp_${text.hash("$salt")}"
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write("$dir/package.json", std.bytes.of_str("{\n  \"type\": \"module\"\n}\n"))?
+    } catch { e => fail Refused { why: "$e" } }
+    let book = Book { hash: hashes.hash.clone(), config: hashes.config.clone(), lock: hashes.lock.clone(), version: text.hash("${hashes.hash}${to_json(known)}") }
+    if known.is_empty() { return Result { book, dir } }
+    let exports: Vec<Exports> = []
+    let jsx = false
+    let input = std.bytes.Bytes.new()
+    for i in 0..known.len() {
+        let e = exports_of(t, known[i].src) catch { Refused { why } => { drop(dir); fail Refused { why } } }
+        if e.jsx { jsx = true }
+        exports.push(move e)
+        if i > 0 { input.push_byte(',') }
+        input.push_str("{\"name\":${text.quote(flat(known[i].id))},\"import\":${text.quote(known[i].src)}}")
+    }
+    let made = try {
+        let import = tools.Resolver.new(options_of(c, false))?
+        defer import.free()
+        let require = tools.Resolver.new(options_of(c, true))?
+        defer require.free()
+        let transform = "\"transform\":{\"target\":[\"chrome111\",\"edge111\",\"firefox114\",\"safari16.4\",\"ios16.4\"],\"define\":{\"process.env.NODE_ENV\":${text.quote(text.quote(c.node_env))}}${if c.react.is_empty() { "" } else { ",\"jsx\":{\"runtime\":\"automatic\"}" }}}"
+        let options = "{\"cwd\":${text.quote(c.root)},\"input\":[${text.of(move input)}],\"platform\":\"browser\",\"dir\":${text.quote(dir)},\"format\":\"esm\",\"sourcemap\":\"Hidden\",\"entryFilenames\":\"[name].js\",\"logLevel\":\"silent\",\"topLevelVar\":true,$transform,\"resolve\":{\"extensions\":[\".tsx\",\".ts\",\".jsx\",\".js\",\".css\",\".json\"],\"symlinks\":true},\"moduleTypes\":{\".css\":\"js\"${if jsx { ",\".js\":\"jsx\"" } else { "" }}}}"
+        let hook = Hooks.deps_hook()
+        tools.bundle(options, true, .Some(hook), import.number() + require.number() * SECOND)?
+    } catch { tools.Failed { problems, .. } => {
+        drop(dir)
+        let said: str = ""
+        let list: Vec<tools.Problem> = tools.problems(problems) catch { std.json.Bad { .. } => [] }
+        for p in list { if !said.is_empty() { said.push("\n") }; said.push(p.message) }
+        fail Refused { why: if said.is_empty() { problems } else { said } }
+    } }
+    let files: Vec<tools.BundleFile> = std.json.decode<Vec<tools.BundleFile>>(made.files) catch { std.json.Bad { .. } => { drop(dir); fail Refused { why: "rolldown's answer" } } }
+    for f in files {
+        if f.r#type != "chunk" { continue }
+        let file = "$final_dir/${f.fileName}"
+        if f.isEntry == .Some(true) {
+            for i in 0..known.len() {
+                if "${flat(known[i].id)}.js" != f.fileName { continue }
+                let imports = std.bytes.Bytes.new()
+                for one in f.imports ?? [] { if imports.len() > 0 { imports.push_byte(',') }; text.push_quoted(mut imports, one) }
+                book.optimized.push(Dep {
+                    id: known[i].id.clone(), file: known[i].file.clone(), src: known[i].src.clone(), version: book.version.clone()
+                    hash: text.hash("${book.hash}${known[i].file}[${text.of(move imports)}]"), interop: .Some(needs_interop(exports[i], f.exports.clone()))
+                })
+            }
+        } else {
+            let id = if f.fileName.ends_with(".js") { f.fileName[0..f.fileName.len() - 3].clone() } else { f.fileName.clone() }
+            if of_file(book.optimized, file).is_none() { book.chunks.push(Dep { id, file, version: book.version.clone(), interop: .Some(false), dynamic: f.isDynamicEntry }) }
+        }
+    }
+    Result { book, dir }
+}
+
+/// Removes a folder that is not used.
+pub fn drop(dir: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(dir) }
+
+/// `commit`: the files take the place of the ones before. The moment without them is as short as it can be.
+pub fn commit(r: Result, c: conf.Config, salt: u64) needs { std.sys.Fs } fails { Refused } {
+    let to = dir_of(c)
+    try {
+        std.sys.Fs.write("${r.dir}/_metadata.json", std.bytes.of_str(r.book.write(to)))?
+        let old = "${to}_temp_${text.hash("old $salt")}"
+        let had = std.sys.Fs.exists(to)?
+        if had { std.sys.Fs.rename(to, old)? }
+        std.sys.Fs.rename(r.dir, to)?
+        if had { drop(old) }
+    } catch { e => fail Refused { why: "$e" } }
+}

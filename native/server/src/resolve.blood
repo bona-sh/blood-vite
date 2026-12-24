@@ -24,11 +24,44 @@ pub fn alias(c: conf.Config, spec: str) -> Option<str> {
 /// `path.posix.join("/@fs/", path)` has one `/`.
 priv fn replace_start(path: str) -> str { if path.starts_with("/") { path[1..].clone() } else { path.clone() } }
 
-priv fn is_bare(spec: str) -> bool { !spec.starts_with("/") && !spec.starts_with(".") && !spec.starts_with("#") && !spec.contains("\0") }
+/// `bareImportRE`: `/^(?![a-zA-Z]:)[\w@](?!.*:\/\/)/`
+priv fn is_bare(spec: str) -> bool {
+    if spec.is_empty() || !(text.is_word(spec.byte(0)) || spec.byte(0) == '@') { return false }
+    if spec.len() > 1 && spec.byte(1) == ':' && !text.is_digit(spec.byte(0)) && spec.byte(0) != '_' { return false }
+    !spec.contains("://")
+}
+
+/// `getOptimizedDepId`
+priv fn id_of(d: deps.Dep) -> str { "${d.file}?v=${d.version}" }
 
 /// The id of what `spec` means in `importer`, or nothing when it is not there.
-pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { state.State, tools.Native, std.sys.Fs } fails { state.Unsupported } {
-    let wanted = alias(site.config, spec) ?? spec.clone()
+pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
+    let c = site.config
+    if !c.react.is_empty() {
+        if spec == react.RUNTIME { return .Some(spec.clone()) }
+        if spec == react.PREAMBLE || spec == "\0${react.PREAMBLE}" { return .Some("\0${react.PREAMBLE}") }
+    }
+    let aliased = alias(c, spec)
+    let own = spec == "@vite/client" || spec == "@vite/env"
+    // `vite:pre-alias`
+    if aliased.is_some() && is_bare(spec) && !own {
+        state.State.wait_scan()
+        if state.State.dep(spec) is .Some(d) { return .Some(id_of(d)) }
+    }
+    let wanted = aliased.clone() ?? spec.clone()
+    if deps.file_of(c, wanted) is .Some(file) { return .Some(file) }
+    if wanted.starts_with(".") && importer.starts_with("/") {
+        let file = conf.resolve_path(url.dir(url.clean(importer)).to_owned(), wanted)
+        if deps.is_file(c, file) {
+            if url.has_version(file) { return .Some(file) }
+            return .Some(if state.State.dep_at(file) is .Some(d) { id_of(d) } else { file })
+        }
+    }
+    let bare = is_bare(wanted)
+    if bare {
+        state.State.wait_scan()
+        if state.State.dep(wanted) is .Some(d) { return .Some(id_of(d)) }
+    }
     let found = site.resolver.resolve(wanted, importer, tools.Ask { kind, entry: false, scan: false }) catch {
         tools.Failed { .. } => fail state.Unsupported { why: "the import `$spec`" }
     }
@@ -38,13 +71,22 @@ pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Imp
         return .None
     }
     if r.external != .No { fail state.Unsupported { why: "the external import `$spec`" } }
-    let client = site.config.client()
     if r.id.starts_with("\0") || r.id.starts_with("__browser-external") || r.id.starts_with("__vite-") { fail state.Unsupported { why: "the import `$spec`" } }
-    if url.in_node_modules(r.id) && !url.is_in(client, url.clean(r.id).to_owned()) {
-        fail state.Unsupported { why: if is_bare(wanted) { "the package `$spec`, which has to be pre-bundled" } else { "`$spec` in node_modules" } }
+    let id = r.id.clone()
+    let is_js = deps.is_optimizable(id)
+    let from_package = url.in_node_modules(id)
+    let client = c.client()
+    if from_package && bare && is_js && !url.in_node_modules(importer) && !deps.is_special(id) {
+        return .Some(id_of(state.State.need(wanted, id, std.sys.Clock.now())))
     }
-    if is_bare(wanted) && !wanted.starts_with("file:") { fail state.Unsupported { why: "the package `$spec`" } }
-    .Some(r.id.clone())
+    if from_package && aliased.is_some() && is_bare(spec) && !own && !importer.is_empty() && deps.is_optimizable(url.clean(id).to_owned()) {
+        return .Some(id_of(state.State.need(spec, url.clean(id).to_owned(), std.sys.Clock.now())))
+    }
+    // `ensureVersionQuery`
+    if (from_package || url.in_node_modules(wanted)) && is_js && !url.has_version(id) && id != "$client/client.mjs" && id != "$client/env.mjs" {
+        id = url.inject(id, "v=${state.State.deps_version()}")
+    }
+    .Some(id)
 }
 
 /// `checkPublicFile`: is it a file of `public/`? The watcher keeps the names, a file may be newer than that.
@@ -70,6 +112,7 @@ pub fn is_public(site: state.Site, asked: str) -> bool needs { state.State, std.
 /// `resolvedIdToModuleUrl`
 pub fn module_url(c: conf.Config, id: str) -> str needs { std.sys.Fs } {
     if id.starts_with("${c.root}/") { return id[c.root.len()..].clone() }
+    if deps.is_file(c, id) { return "/@fs$id" }
     if id.starts_with("/") && (try std.sys.Fs.exists(url.clean(id).to_owned())).ok() == .Some(true) { return "/@fs$id" }
     id.clone()
 }

@@ -1,0 +1,31 @@
+# Notices
+
+Most of what is in `src` follows code of [Vite](https://github.com/vitejs/vite) v8.4.5, whose notice is in [`packages/blood-vite/NOTICE.md`](../../packages/blood-vite/NOTICE.md).
+
+`wrap` in `src/react.blood` follows `rolldown_plugin_vite_react_refresh_wrapper` of [rolldown](https://github.com/rolldown/rolldown) v1.5.1, whose notice is in [`native/rust/NOTICE.md`](../rust/NOTICE.md).
+
+## @vitejs/plugin-react
+
+The rest of `src/react.blood` follows [`@vitejs/plugin-react`](https://github.com/vitejs/vite-plugin-react) v6.4.0. Its `refresh-runtime.js` is not in here: it is read from the project.
+
+MIT License
+
+Copyright (c) 2019-present, Yuxi (Evan) You and Vite contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

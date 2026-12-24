@@ -1,0 +1,240 @@
+/// Looking for the packages that a project imports, before a page asks for anything: Vite's
+/// `optimizer/scan.ts`. It follows the imports from all pages.
+namespace deps
+
+/// Why there is nothing that was found
+pub struct NotScanned { message: str }
+
+pub struct Found { id: str, src: str }
+
+/// `**/*.html`, without what is never a page
+priv fn pages(dir: str, under: str, out_dir: str, depth: u64, mut into: Vec<str>) needs { std.sys.Fs } {
+    let list: Vec<std.sys.DirEntry> = (try std.sys.Fs.list(if under.is_empty() { dir.clone() } else { "$dir/$under" })).ok() ?? { return }
+    let below: Vec<str> = []
+    for e in list {
+        if e.name.starts_with(".") || e.name == "node_modules" || e.name == "__tests__" || e.name == "coverage" { continue }
+        let name = if under.is_empty() { e.name.clone() } else { "$under/${e.name}" }
+        let s = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir/$name"))).ok() ?? { continue }
+        if s.kind == .File { if name.ends_with(".html") { into.push("$dir/$name") } }
+        // A link to a folder above it has no end.
+        else if s.kind == .Dir && depth < 32 && name != out_dir && !name.ends_with("/$out_dir") { below.push(name) }
+    }
+    for name in below { pages(dir, name, out_dir, depth + 1, mut into) }
+}
+
+/// The value of an attribute, somewhere in a tag: `/\bname\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s'">]+))/i`
+priv fn attr(tag: str, name: str) -> Option<str> {
+    let low = text.lower(tag)
+    let from: u64 = 0
+    while text.find(low, name, from) is .Some(at) {
+        from = at + 1
+        if at > 0 && text.is_word(tag.byte(at - 1)) { continue }
+        let i = at + name.len()
+        while i < tag.len() && text.space_at(tag, i) > 0 { i += text.space_at(tag, i) }
+        if i >= tag.len() || tag.byte(i) != '=' { continue }
+        i += 1
+        while i < tag.len() && text.space_at(tag, i) > 0 { i += text.space_at(tag, i) }
+        if i >= tag.len() { return .None }
+        let q = tag.byte(i)
+        let quoted = q == '"' || q == '\''
+        let start = if quoted { i + 1 } else { i }
+        let end = start
+        while end < tag.len() && (if quoted { tag.byte(end) != q } else { text.space_at(tag, end) == 0 && tag.byte(end) != '\'' && tag.byte(end) != '"' && tag.byte(end) != '>' }) { end += 1 }
+        if end > start && end < tag.len() { return .Some(tag[start..end].clone()) }
+    }
+    .None
+}
+
+/// Something to read the imports of
+priv struct Item { name: str, source: str, lang: tools.Lang, importer: str }
+
+/// A script in a page that a module script is, and what it imports by `src`
+priv fn scripts(file: str, given: str, mut items: Vec<Item>, mut specs: Vec<str>) {
+    // Without its comments
+    let s: str = ""
+    let at: u64 = 0
+    while text.find(given, "<!--", at) is .Some(open) {
+        let .Some(close) = text.find(given, "-->", open + 4) else { break }
+        s.push(given[at..open])
+        at = close + 3
+    }
+    s.push(given[at..])
+    let low = text.lower(s)
+    let index: u64 = 0
+    at = 0
+    while text.find(low, "<script", at) is .Some(open) {
+        let end = open + 7
+        at = end
+        if end >= s.len() || (s.byte(end) != '>' && text.space_at(s, end) == 0) { continue }
+        let q: u8 = 0
+        while end < s.len() {
+            let b = s.byte(end)
+            if q != 0 { if b == q { q = 0 } }
+            else if b == '"' || b == '\'' { q = b }
+            else if b == '>' { break }
+            end += 1
+        }
+        let .Some(close) = text.find(low, "</script>", end) else { return }
+        at = close + 9
+        let tag = s[open..end + 1].clone()
+        if attr(tag, "type") != .Some("module") { continue }
+        if attr(tag, "src") is .Some(src) { specs.push(src); continue }
+        let content: str = s[end + 1..close].clone()
+        if text.trim(content).is_empty() { continue }
+        let lang = match attr(tag, "lang") ?? "" {
+            "ts" => tools.Lang.Ts
+            "tsx" => tools.Lang.Tsx
+            "jsx" => tools.Lang.Jsx
+            _ => tools.Lang.Js
+        }
+        items.push(Item { name: "$file?id=$index", source: move content, lang, importer: file.clone() })
+        index += 1
+    }
+}
+
+/// `/\.(?:j|t)sx?$|\.mjs$/`
+priv fn is_scannable(id: str) -> bool {
+    for end in [".js", ".jsx", ".ts", ".tsx", ".mjs", ".html"] { if id.ends_with(end) { return true } }
+    false
+}
+
+/// `isOptimizable`: `/\.[cm]?[jt]s$/`
+pub fn is_optimizable(id: str) -> bool {
+    for end in [".js", ".ts", ".cjs", ".mjs", ".cts", ".mts"] { if id.ends_with(end) { return true } }
+    false
+}
+
+/// `SPECIAL_QUERY_RE`
+pub fn is_special(id: str) -> bool { url.has_word(id, "worker") || url.has_word(id, "sharedworker") || url.has_word(id, "raw") || url.has_word(id, "url") }
+
+priv struct Scan {
+    site: state.Site
+    deps: Vec<Found>
+    missing: Vec<Found>
+    /// Files that were read, and specs that were resolved from their folder
+    seen: Set<str>
+    asked: Map<str, Option<str>>
+    next: Vec<str>
+}
+
+priv fn Scan.resolve(mut s: Scan, spec: str, importer: str, kind: tools.Asked) -> Option<str> needs { tools.Native } fails { NotScanned } {
+    let key = "${url.dir(importer)}\0$spec\0${if kind == .DynamicImport { "d" } else { "" }}"
+    if s.asked.lookup(key) is .Some(known) { return known }
+    let got = s.site.resolver.resolve(resolve.alias(s.site.config, spec) ?? spec.clone(), importer, tools.Ask { kind, scan: true }) catch {
+        tools.Failed { problems, .. } => fail NotScanned { message: said(problems) }
+    }
+    let id: Option<str> = if got is .Some(r) { .Some(r.id.clone()) } else { .None }
+    s.asked.insert(key, id.clone())
+    id
+}
+
+/// The messages of `tools.problems`
+pub fn said(problems: str) -> str {
+    let out: str = ""
+    let list: Vec<tools.Problem> = tools.problems(problems) catch { std.json.Bad { .. } => [] }
+    for p in list { if !out.is_empty() { out.push("\n") }; out.push(p.message) }
+    if out.is_empty() { problems.clone() } else { out }
+}
+
+priv fn Scan.follow(mut s: Scan, id: str) { if s.seen.insert(id.clone()) { s.next.push(id.clone()) } }
+
+/// `vite:dep-scan:resolve`
+priv fn Scan.visit(mut s: Scan, spec: str, importer: str, kind: tools.Asked) needs { tools.Native } fails { NotScanned } {
+    if url.is_external(spec) || url.is_data(spec) || spec.is_empty() { return }
+    if spec.ends_with(".html") {
+        if s.resolve(spec, importer, kind)? is .Some(id) && id.starts_with("/") && id != spec && !id.contains("\0") { s.follow(id) }
+        return
+    }
+    if is_package(spec) && spec.byte(0) != '#' {
+        for own in ["@vite/client", "@vite/env"] { if spec == own || spec.starts_with("$own/") { return } }
+        for d in s.deps { if d.id == spec { return } }
+        if s.resolve(spec, importer, kind)? is .Some(id) {
+            if !id.starts_with("/") || id == spec || id.contains("\0") { return }
+            if url.in_node_modules(id) || included(s.site.config).contains(spec) {
+                if is_optimizable(id) { s.deps.push(Found { id: spec.clone(), src: id }) }
+            } else if is_scannable(id) { s.follow(id) }
+            return
+        }
+        s.missing.push(Found { id: spec.clone(), src: importer.clone() })
+    }
+    if url.is_css(spec) || spec.ends_with(".json") || spec.ends_with(".json5") || spec.ends_with(".wasm") || (url.is_asset(spec) && !spec.contains("?")) || is_special(spec) { return }
+    if s.resolve(spec, importer, kind)? is .Some(id) {
+        if !id.starts_with("/") || id == spec || id.contains("\0") || !is_scannable(id) { return }
+        s.follow(url.clean(id).to_owned())
+    }
+}
+
+/// `discoverProjectDependencies`
+pub fn scan(site: state.Site) -> Vec<Found> needs { tools.Native, std.sys.Fs, std.sys.Stdio } fails { NotScanned } {
+    let c = site.config
+    let entries: Vec<str> = []
+    pages(c.root, "", url.relative(c.root, c.out_dir), 0, mut entries)
+    let s = Scan { site: site.clone(), deps: [], missing: [], seen: Set.new(), asked: Map.new(), next: [] }
+    if entries.is_empty() && included(c).is_empty() {
+        site.term.warn(site.term.yellow("(!) Could not auto-determine entry point from rolldownOptions or html files and there are no explicit optimizeDeps.include patterns. Skipping dependency pre-bundling."))
+    }
+    for e in entries { s.follow(e) }
+    while !s.next.is_empty() {
+        let files = std.mem.take(mut s.next)
+        let items: Vec<Item> = []
+        for f in files {
+            let source = (try std.sys.Fs.read_text(f)).ok() ?? { continue }
+            if f.ends_with(".html") {
+                let specs: Vec<str> = []
+                scripts(f, source, mut items, mut specs)
+                for spec in specs { s.visit(spec, f, .Import)? }
+                continue
+            }
+            let lang = if f.ends_with(".tsx") { tools.Lang.Tsx } else if f.ends_with(".ts") { tools.Lang.Ts } else if f.ends_with(".jsx") { tools.Lang.Jsx } else { tools.Lang.Js }
+            items.push(Item { name: f.clone(), source, lang, importer: f.clone() })
+        }
+        let batch = tools.Batch.new()
+        for i in items { batch.add(i.importer, i.source, tools.How { transform: i.lang != .Js, read: true, sourcemap: false, refresh: false, lang: i.lang }) }
+        if batch.len() == 0 { continue }
+        let got = site.transformer.modules(batch)
+        for k in 0..items.len() {
+            let importer = items[k].importer.clone()
+            match got[k] {
+                .Err(e) => fail NotScanned { message: "Failed to scan for dependencies from entries:\n  ${std.text.join(entries, "\n")}\n\n  $importer: ${said(e.problems)}" }
+                .Ok(m) => for n in 0..m.records.imports_len() {
+                    let i = m.records.import_at(n)
+                    if i.kind == .Meta || i.type_only || i.glob || !i.specifier.is_there() { continue }
+                    let spec = m.records.text(i.specifier).to_owned()
+                    s.visit(spec, importer, if i.kind == .Dynamic { .DynamicImport } else { .Import })?
+                }
+            }
+        }
+    }
+    if !s.missing.is_empty() {
+        let list: str = ""
+        for m in s.missing { list.push("\n  ${site.term.cyan(m.id)} ${site.term.dim("(imported by ${m.src})")}") }
+        fail NotScanned { message: "The following dependencies are imported but could not be resolved:\n$list\n\nAre they installed?" }
+    }
+    s.deps.sort_by { a, b => compare(a.id, b.id) }
+    std.mem.take(mut s.deps)
+}
+
+/// Where a character comes in ICU's order, without its case.
+priv fn weight(b: u8) -> u64 {
+    if text.is_digit(b) { return 100 + (b - '0').to_u64() }
+    if b >= 'a' && b <= 'z' { return 200 + (b - 'a').to_u64() }
+    if b >= 'A' && b <= 'Z' { return 200 + (b - 'A').to_u64() }
+    if b >= 128 { return 300 + b.to_u64() }
+    let order = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
+    for i in 0..order.len() { if order.byte(i) == b { return 1 + i } }
+    0
+}
+
+/// `a.localeCompare(b)`, for the names of packages
+pub fn compare(a: str, b: str) -> Ordering {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        let x = weight(a.byte(i))
+        let y = weight(b.byte(i))
+        if x != y { return if x < y { .Less } else { .Greater } }
+    }
+    if a.len() != b.len() { return if a.len() < b.len() { .Less } else { .Greater } }
+    // Small letters come first.
+    for i in 0..n { if a.byte(i) != b.byte(i) { return if a.byte(i) > b.byte(i) { .Less } else { .Greater } } }
+    .Equal
+}

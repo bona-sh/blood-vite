@@ -1,0 +1,107 @@
+/// By what a bundle is known to be old: Vite's `getDepHash`.
+namespace deps
+
+/// A lock file, the package manager that writes it, and where that keeps its patches.
+priv struct LockFile { path: str, manager: str, patches: str = "" }
+
+priv fn lock_files() -> Vec<LockFile> {
+    [
+        LockFile { path: "node_modules/.pnpm/lock.yaml", manager: "pnpm" }
+        LockFile { path: "node_modules/.package-lock.json", manager: "npm", patches: "patches" }
+        LockFile { path: "node_modules/.yarn-state.yml", manager: "yarn" }
+        LockFile { path: "bun.lock", manager: "bun", patches: "patches" }
+        LockFile { path: ".rush/temp/shrinkwrap-deps.json", manager: "pnpm" }
+        LockFile { path: "aube-lock.yaml", manager: "aube" }
+        LockFile { path: "nub.lock", manager: "nub" }
+        LockFile { path: ".pnp.cjs", manager: "yarn", patches: ".yarn/patches" }
+        LockFile { path: ".pnp.js", manager: "yarn", patches: ".yarn/patches" }
+        LockFile { path: "node_modules/.yarn-integrity", manager: "yarn", patches: "patches" }
+        LockFile { path: "bun.lockb", manager: "bun", patches: "patches" }
+    ]
+}
+
+/// The nearest file with one of these names, and which one it is.
+priv fn lookup(from: str, names: Vec<str>) -> Option<(str, u64)> needs { std.sys.Fs } {
+    let dir = from.clone()
+    loop {
+        for i in 0..names.len() {
+            let path = "${if dir == "/" { "" } else { dir }}/${names[i]}"
+            if conf.is_file(path) { return .Some((path, i)) }
+        }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+        if dir.is_empty() { dir = "/" }
+    }
+}
+
+/// `getLockfileHash`. `agent` is `npm_config_user_agent`.
+priv fn lock_hash(root: str, agent: str) -> str needs { std.sys.Fs } {
+    let files = lock_files()
+    // Those of the package manager that runs this first, and the others from behind.
+    let names: Vec<str> = []
+    for f in files { if !agent.is_empty() && agent.starts_with(f.manager) { names.push(f.path.clone()) } }
+    for n in 0..files.len() {
+        let f = files[files.len() - 1 - n].path.clone()
+        if !names.contains(f) { names.push(f) }
+    }
+    let content: str = ""
+    if lookup(root, names) is .Some((path, i)) {
+        content = std.text.from_utf8_lossy((try std.sys.Fs.read(path)).ok() ?? [])
+        for f in files {
+            if f.path != names[i] || f.patches.is_empty() { continue }
+            // The folder of the lock file, without `node_modules/`
+            let base = path[0..path.len() - f.path.len()].clone()
+            let list: Vec<std.sys.DirEntry> = (try std.sys.Fs.list("$base${f.patches}")).ok() ?? []
+            let patches: Vec<str> = []
+            for e in list { if e.name.ends_with(".patch") { patches.push(e.name.clone()) } }
+            patches.sort()
+            for p in patches {
+                let s = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$base${f.patches}/$p"))).ok() ?? { continue }
+                content.push(p)
+                content.push(millis(s.modified.ns))
+            }
+        }
+    } else if lookup(root, ["yarn.lock"]) is .Some((path, _)) {
+        content = std.text.from_utf8_lossy((try std.sys.Fs.read(path)).ok() ?? [])
+    }
+    text.hash(content)
+}
+
+/// `stats.mtimeMs.toString()`. A double does not hold all digits of the nanoseconds.
+priv fn millis(ns: i64) -> str {
+    let whole = ns / 1000000
+    let rest = (ns % 1000000).to_u64()
+    if rest == 0 { return "$whole" }
+    std.json.encode<f64>(whole.to_f64() + rest.to_f64() / 1000000.0)
+}
+
+/// `getConfigHash`: the options that have to do with it, as Vite's `JSON.stringify` writes them.
+priv fn config_hash(c: conf.Config) -> str {
+    let react = !c.react.is_empty()
+    let client = c.client()
+    let aliases = std.bytes.Bytes.new()
+    for a in c.aliases { aliases.push_str("{\"find\":${text.quote(a.find)},\"replacement\":${text.quote(a.to)}},") }
+    aliases.push_str("{\"find\":\"/^\\\\/?@vite\\\\/env/\",\"replacement\":${text.quote("/@fs$client/env.mjs")}},{\"find\":\"/^\\\\/?@vite\\\\/client/\",\"replacement\":${text.quote("/@fs$client/client.mjs")}}")
+    let plugins: Vec<str> = ["vite:optimized-deps", "vite:watch-package-data", "vite:pre-alias", "alias"]
+    if react { for p in ["vite:react-babel", "vite:react-refresh-fbm", "vite:react-refresh"] { plugins.push(p.clone()) } }
+    for p in ["vite:modulepreload-polyfill", "vite:resolve-dev", "vite:resolve-builtin:get-environment", "builtin:vite-resolve", "vite:html-inline-proxy", "vite:css", "builtin:oxc-runtime", "vite:oxc", "builtin:vite-json", "vite:wasm-helper", "vite:worker", "vite:asset"] { plugins.push(p.clone()) }
+    if c.forward_console { plugins.push("vite:forward-console") }
+    if react { for p in ["builtin:vite-react-refresh-wrapper", "vite:react-virtual-preamble"] { plugins.push(p.clone()) } }
+    for p in ["vite:define", "vite:css-post", "vite:worker-import-meta-url", "vite:asset-import-meta-url", "vite:dynamic-import-vars", "vite:import-glob"] { plugins.push(p.clone()) }
+    if react { plugins.push("vite:react:config-post") }
+    for p in ["vite:client-inject", "vite:css-analysis", "vite:import-analysis"] { plugins.push(p.clone()) }
+    let assets = "assetsInclude(file) {\n\t\t\treturn DEFAULT_ASSETS_RE.test(file) || assetsFilter(file);\n\t\t}"
+    text.hash("{\"define\":${text.quote(c.node_env)},\"root\":${text.quote(c.root)},\"resolve\":{\"externalConditions\":[\"node\",\"module-sync\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"dedupe\":[],\"noExternal\":[],\"external\":[],\"preserveSymlinks\":false,\"tsconfigPaths\":false,\"alias\":[${text.of(move aliases)}],\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"builtins\":[]},\"assetsInclude\":${text.quote(assets)},\"plugins\":${std.json.encode<Vec<str>>(plugins)},\"optimizeDeps\":{\"include\":${std.json.encode<Vec<str>>(included(c))},\"exclude\":[],\"rolldownOptions\":{${if react { "\"transform\":{\"jsx\":{\"runtime\":\"automatic\"}}," } else { "" }}\"resolve\":{\"symlinks\":true},\"output\":{\"topLevelVar\":true}}},\"optimizeDepsPluginNames\":[]}")
+}
+
+/// `optimizeDeps.include`
+pub fn included(c: conf.Config) -> Vec<str> { if c.react.is_empty() { [] } else { ["react", "react-dom", "react/jsx-dev-runtime", "react/jsx-runtime"] } }
+
+/// A book with nothing in it but its hashes: `initDepsOptimizerMetadata`
+pub fn empty_book(c: conf.Config, agent: str, stamp: str) -> Book needs { std.sys.Fs } {
+    let lock = lock_hash(c.root, agent)
+    let config = config_hash(c)
+    let hash = text.hash("$lock$config")
+    let version = text.hash("$hash{}$stamp")
+    Book { hash, config, lock, version }
+}

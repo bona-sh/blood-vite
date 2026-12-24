@@ -165,7 +165,7 @@ priv fn request_url(u: str, document: str) -> Option<str> {
 }
 
 /// `path` is the URL of the page in the project, `original` what the browser asked for.
-pub fn transform(site: state.Site, path: str, original: str, file: str, given: str) -> Page needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio } fails { state.Unsupported } {
+pub fn transform(site: state.Site, path: str, original: str, file: str, given: str) -> Page needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Unsupported } {
     let s = put_env(site, given, file)
     let edits: Vec<Edit> = []
     let warm: Vec<str> = []
@@ -262,7 +262,10 @@ pub fn transform(site: state.Site, path: str, original: str, file: str, given: s
     let done: u64 = 0
     for e in edits { out.push_str(s[done..e.from]); out.push_str(e.with); done = e.to }
     out.push_str(s[done..])
-    Page { html: put_client(text.of(move out)), warm, inline }
+    let page = put_script(text.of(move out), "<script type=\"module\" src=\"/@vite/client\"></script>")
+    // Every plugin puts its own in front.
+    if !site.config.react.is_empty() { page = put_script(page, "<script type=\"module\">${react.preamble()}</script>") }
+    Page { html: page, warm, inline }
 }
 
 /// Is there an `import(`?
@@ -287,7 +290,7 @@ priv fn link_kind(attrs: Vec<Attr>) -> str {
 }
 
 /// `processNodeUrl`
-priv fn state.Site.visit(site: state.Site, a: Attr, path: str, original: str, fallback: bool, kind: str, mut edits: Vec<Edit>, mut warm: Vec<str>) needs { state.State, tools.Native, std.sys.Fs } fails { state.Unsupported } {
+priv fn state.Site.visit(site: state.Site, a: Attr, path: str, original: str, fallback: bool, kind: str, mut edits: Vec<Edit>, mut warm: Vec<str>) needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Unsupported } {
     if a.value.is_empty() { return }
     let u = a.value.clone()
     let has_entity = u.contains("&")
@@ -319,9 +322,9 @@ priv fn state.Site.visit(site: state.Site, a: Attr, path: str, original: str, fa
     }
 }
 
-/// The client, as the first thing in `<head>`: `injectToHead`
-priv fn put_client(s: str) -> str {
-    let tag = "<script type=\"module\" src=\"/@vite/client\"></script>\n"
+/// A script as the first thing in `<head>`: `injectToHead`
+priv fn put_script(s: str, script: str) -> str {
+    let tag = "$script\n"
     if find_tag(s, "head") is .Some((open, end)) {
         // The white space in front of it, and one step more
         let from = open

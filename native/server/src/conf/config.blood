@@ -55,6 +55,10 @@ pub struct Config {
     seen: str
     /// Where a build puts its files, which are not watched
     out_dir: str
+    /// The folder of `@vitejs/plugin-react` with its runtime, when the project has the plugin.
+    react: str
+    /// Bundle the dependencies again
+    force: bool
 }
 
 pub fn Config.client(c: Config) -> str { "${c.package}/dist/client" }
@@ -380,6 +384,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
         all_hosts: false, allowed_hosts: [], headers: Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
         package: "", token: "", forward_console: has_agent(), log_level: cli.log_level ?? term.Level.Info, clear_screen: cli.clear_screen ?? true
         lock: !cli.bypass_lock, cli_mode: cli.mode.clone(), sources: [], seen: "", out_dir: "dist"
+        react: "", force: cli.force
     }
     let root = if cli.root.is_empty() { cwd.clone() } else { started.clone() }
     let base: str = "/"
@@ -415,7 +420,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
                     _ => fail found.no("`logLevel`")
                 }
             }
-            "plugins" => found.plugins(v)?
+            "plugins" => found.plugins(v, mut c)?
             "resolve" => found.resolve(v, mut c)?
             "server" => found.server(v, cli, mut c)?
             "build" => {
@@ -488,11 +493,46 @@ priv fn token() -> str needs { std.sys.Random } fails { std.os.Errno } {
     text.of(move out)
 }
 
-priv fn File.plugins(f: File, v: Val) fails { Decline } {
+/// The builds of `@vitejs/plugin-react` that `serve/react.blood` does the same as: its `index.js` and its
+/// `refresh-runtime.js`, by their SHA-256. A version says nothing about what is in the files.
+priv fn known_react() -> Vec<str> {
+    [
+        // 6.4.0
+        "2d629f11457c8c27e577c8daf4b547e06262cd17c796ba82a7735399fe8869a9 5b04651ce20f5e19b4ea3453ce0df76101dc02959a27ce7ac1f651eabb03f345"
+    ]
+}
+
+/// `@vitejs/plugin-react` as the config file gets it, when it is one that is known.
+priv fn react_dir(config: str) -> Option<str> needs { std.sys.Fs } {
+    let dir: str = url.dir(config).to_owned()
+    loop {
+        let here = "$dir/node_modules/@vitejs/plugin-react"
+        if is_dir(here) {
+            let real = (try std.sys.Fs.resolve(here)).ok() ?? { return .None }
+            let index = (try std.sys.Fs.read_text("$real/dist/index.js")).ok() ?? { return .None }
+            let runtime = (try std.sys.Fs.read_text("$real/dist/refresh-runtime.js")).ok() ?? { return .None }
+            let both = "${text.hash(index, 64)} ${text.hash(runtime, 64)}"
+            for one in known_react() { if one == both { return .Some("$real/dist") } }
+            return .None
+        }
+        if dir == "/" || dir.is_empty() { return .None }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+priv fn File.plugins(f: File, v: Val, mut c: Config) needs { std.sys.Fs } fails { Decline } {
     match v {
-        .List(list) => for one in list { f.plugins(one)? }
+        .List(list) => for one in list { f.plugins(one, mut c)? }
         .Undefined | .Null | .Bool(_) => ()
-        .Plugin { package, .. } => fail f.no("the plugin `$package`")
+        .Plugin { package, options } => {
+            if package != "@vitejs/plugin-react" { fail f.no("the plugin `$package`") }
+            if !c.react.is_empty() { fail f.no("the plugin `$package` twice") }
+            for o in options {
+                if o is .Object { keys, .. } && keys.is_empty() || o == Val.Undefined { continue }
+                fail f.no("the plugin `$package` with options")
+            }
+            c.react = react_dir(f.path) ?? { fail f.no("the plugin `$package` in a version that is not known") }
+        }
         _ => fail f.no("a plugin")
     }
 }

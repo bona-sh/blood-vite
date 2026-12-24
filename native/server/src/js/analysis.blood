@@ -17,6 +17,8 @@ priv struct Edit {
     /// The module it is a URL of
     module: str = ""
     direct: bool = false
+    /// That URL, when `with` has more than it and its quotes
+    url: str = ""
 }
 
 priv struct Work {
@@ -89,7 +91,7 @@ priv fn is_outside(spec: str, site: state.Site) -> bool {
     ((url.is_external(spec) && !spec.starts_with("file://")) || url.is_data(spec)) && resolve.alias(site.config, spec).is_none()
 }
 
-priv fn target(site: state.Site, id: str, source: str, spec: str, at: u64) -> Target needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+priv fn target(site: state.Site, id: str, source: str, spec: str, at: u64) -> Target needs { state.State, tools.Native, std.sys.Fs, std.sys.Clock } fails { state.Broken, state.Unsupported } {
     if spec == "/@vite/client" || is_outside(spec, site) { return Target { browser: spec.clone(), module: "", own: "", id: "" } }
     if spec.starts_with("/") && !url.is_asset(url.clean(spec)) && !url.has_word(spec, "url") && resolve.is_public(site, spec) {
         fail fail_at(source, id, "Cannot import non-asset file $spec which is inside /public. JS/CSS files inside /public are copied as-is on build and can only be referenced via <script src> or <link href> in html. If you want to get the URL of that file, use ${url.inject(spec, "url")} instead.", at)
@@ -103,9 +105,129 @@ priv fn target(site: state.Site, id: str, source: str, spec: str, at: u64) -> Ta
     let entered = state.State.enter(module, found, is_skipped(module))
     if entered.hmr > 0 { module = url.inject(module, "t=${entered.hmr}") }
     if needs_import_query(module) { module = url.inject(module, "import") }
+    // A module that imports itself does it by the version that it has.
+    else if (module.starts_with(".") || url.clean(found) == url.clean(id)) && !url.has_version(module) && version_in(id) is .Some(v) { module = url.inject(module, v) }
     state.State.allow(found)
     state.State.allow(url.clean(found).to_owned())
     Target { browser: resolve.browser_url(site.config, module), module, own: entered.url, id: found }
+}
+
+/// `v=...` of an id
+priv fn version_in(id: str) -> Option<str> {
+    if !url.has_version(id) { return .None }
+    let query: str = id[url.clean_len(id)..].clone()
+    for part in query.replace("?", "&").split("&") { if part.starts_with("v=") { return .Some(part.clone()) } }
+    .None
+}
+
+/// `optimizedDepNeedsInterop`: what a dependency exports can be read before it is bundled.
+priv fn needs_interop(site: state.Site, file: str) -> bool needs { state.State, tools.Native, std.sys.Fs } fails { state.Unsupported } {
+    let .Some(d) = state.State.dep_at(file) else { return false }
+    if d.interop is .Some(known) { return known }
+    if d.src.is_empty() { return false }
+    let e = deps.exports_of(site.transformer, d.src) catch { deps.Refused { why } => fail state.Unsupported { why } }
+    state.State.know_interop(file, deps.needs_interop(e, .None))
+}
+
+/// `"type"` of the nearest package.json
+priv fn package_type(file: str) -> str needs { std.sys.Fs } {
+    let dir: str = url.dir(file).to_owned()
+    loop {
+        if (try std.sys.Fs.read_text("$dir/package.json")).ok() is .Some(source) {
+            let v = (try std.json.Value.parse(source)).ok() ?? { return "" }
+            let .Some(kind) = v.get_view("type") else { return "" }
+            let .Some(name) = kind.as_str() else { return "" }
+            return name.clone()
+        }
+        if dir.is_empty() { return "" }
+        dir = url.dir(dir).to_owned()
+    }
+}
+
+/// `isFilePathESM` for a statement, and `isFilePathFormatExplicit` for `import()`: does Node decide what
+/// `default` is?
+priv fn is_node_mode(id: str, dynamic: bool) -> bool needs { std.sys.Fs } {
+    if id.ends_with(".mjs") || id.ends_with(".mts") { return true }
+    if id.ends_with(".cjs") || id.ends_with(".cts") { return dynamic }
+    if id.starts_with("\0") { return true }
+    if !id.starts_with("/") { return false }
+    let kind = package_type(id)
+    kind == "module" || (dynamic && kind == "commonjs")
+}
+
+/// `makeLegalIdentifier`, for names that start with a letter or `_`
+priv fn legal(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    let i: u64 = 0
+    while i < name.len() {
+        let b = name.byte(i)
+        if b == '-' && i + 1 < name.len() && text.is_word(name.byte(i + 1)) {
+            let n = name.byte(i + 1)
+            out.push_byte(if n >= 'a' && n <= 'z' { n - 32 } else { n })
+            i += 2
+            continue
+        }
+        // One `_` for each unit of UTF-16
+        if b < 128 { out.push_byte(if text.is_word(b) || b == '$' { b } else { '_' }) }
+        else if b >= 240 { out.push_str("__") }
+        else if b >= 192 { out.push_byte('_') }
+        i += 1
+    }
+    text.of(move out)
+}
+
+priv fn breaks(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() { if s.byte(i) == '\n' { out.push("\n") } }
+    out
+}
+
+/// `interopHelper`, as its build says it without line breaks
+priv const HELPER: str = "(m, n) => n || !m?.__esModule ? {\t...typeof m === \"object\" && !Array.isArray(m) || typeof m === \"function\" ? m : {},\tdefault: m} : m"
+
+/// `interopNamedImports`: an import of something that is CommonJS. Gives back what goes to the start of
+/// the module, and `with` takes the place of the statement.
+priv struct Interop { with: str, front: str }
+
+/// Can the name of an export only be written with quotes?
+priv fn is_quoted(s: str) -> bool {
+    if s.is_empty() || text.is_digit(s.byte(0)) { return true }
+    for i in 0..s.len() { if s.byte(i) < 128 && !text.is_word(s.byte(i)) && s.byte(i) != '$' { return true } }
+    false
+}
+
+priv fn interop(site: state.Site, id: str, source: str, records: tools.Records, i: tools.Import, index: u64, to: str) -> Interop needs { std.sys.Fs, std.sys.Stdio } {
+    let statement: str = source[i.statement_start.to_u64()..i.statement_end.to_u64()].clone()
+    let lines = breaks(statement)
+    let quoted = text.quote(to)
+    if i.kind == .Dynamic {
+        return Interop { with: "import($quoted).then(m => ($HELPER)(m.default, ${if is_node_mode(id, true) { "1" } else { "0" }}))$lines", front: "" }
+    }
+    let raw: str = source[i.start.to_u64()..i.end.to_u64()].clone()
+    if i.names_len == 0 { return Interop { with: "import $quoted$lines", front: "" } }
+    let name = legal("__vite__cjsImport${index}_$raw")
+    let node = is_node_mode(id, false)
+    let out: Vec<str> = []
+    let exports: Vec<str> = []
+    let default: str = ""
+    for k in 0..i.names_len {
+        let n = records.name(i, k)
+        let there: str = if n.kind == .Default { "default" } else if n.kind == .Namespace { "*" } else { records.text(n.there).to_owned() }
+        let named: str = records.text(n.here).to_owned()
+        let odd = is_quoted(named)
+        let here = if !i.reexport { named.clone() }
+            else if named == "default" { "__vite__cjsExportDefault_$index" }
+            else if odd { "__vite__cjsExportL_${text.hash(named)}" }
+            else { "__vite__cjsExportI_$named" }
+        if i.reexport && named == "default" { default = here.clone() }
+        else if i.reexport { exports.push("$here as ${if odd { text.quote(named) } else { named }}") }
+        out.push(if there == "*" { "const $here = ($HELPER)($name, ${if node { "1" } else { "0" }})" }
+            else if there == "default" { if node { "const $here = $name" } else { "const $here = !$name.__esModule ? $name : $name.default" } }
+            else { "const $here = $name[${text.quote(there)}]" })
+    }
+    if !default.is_empty() { out.push("export default $default") }
+    if !exports.is_empty() { out.push("export { ${std.text.join(exports, ", ")} }") }
+    Interop { with: "import $name from $quoted$lines", front: "${std.text.join(out, "; ")};" }
 }
 
 /// Where an import of a module is written, with its quotes when it has some.
@@ -131,7 +253,8 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
     let has_env = false
     let helper = false
     let accepts_itself = false
-    let deps: Vec<Dep> = []
+    let accepts: Vec<Dep> = []
+    let hoisted: str = ""
     for k in 0..n {
         let i = records.import_at(k)
         let from = i.start.to_u64()
@@ -145,7 +268,7 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
                 if source[at..].starts_with(".acceptExports") { fail state.Unsupported { why: "`import.meta.hot.acceptExports`" } }
                 if source[at..].starts_with(".accept") {
                     let open = text.find(source, "(", at + 7) ?? source.len() - 1
-                    if accepted_deps(source, id, open + 1, mut deps)? { accepts_itself = true }
+                    if accepted_deps(source, id, open + 1, mut accepts)? { accepts_itself = true }
                 }
             } else if rest.starts_with(".env") { has_env = true }
             else if rest.starts_with(".glob") { fail state.Unsupported { why: "`import.meta.glob`" } }
@@ -161,6 +284,23 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
             let (a, b) = quoted_at(i)
             if t.module.is_empty() {
                 if t.browser != spec { edits.push(Edit { from: a, to: b, with: text.quote(t.browser) }) }
+                continue
+            }
+            let file = url.clean(t.id).to_owned()
+            if t.browser != spec && deps.is_file(site.config, file) && !deps.is_chunk(t.id) && !(spec.starts_with(".") && deps.is_file(site.config, id)) && needs_interop(site, file)? {
+                imported.push(t.module.clone())
+                if !dynamic { warm.push(t.module.clone()); direct.push(t.module.clone()) }
+                let is_namespace = i.reexport && i.names_len == 1 && records.name(i, 0).kind == .Namespace
+                if i.kind == .Star || is_namespace {
+                    let whole: str = source[i.statement_start.to_u64()..i.statement_end.to_u64()].clone()
+                    if !is_namespace { site.term.warn(site.term.yellow("\nUnable to interop `$whole` in $id, this may lose module exports. Please export \"$spec\" as ESM or use named exports instead, e.g. `export { A, B } from \"$spec\"`")) }
+                } else {
+                    let made = interop(site, id, source, records, i, k, t.browser)
+                    hoisted.push(made.front)
+                    edits.push(Edit { from: i.statement_start.to_u64(), to: i.statement_end.to_u64(), with: made.with, module: graph.plain(t.module), direct: !dynamic, url: t.browser.clone() })
+                    continue
+                }
+                edits.push(Edit { from: a, to: b, with: text.quote(t.browser), module: graph.plain(t.module), direct: !dynamic })
                 continue
             }
             let with = if t.browser == spec { source[a..b].clone() } else { text.quote(t.browser) }
@@ -188,8 +328,11 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
         let own = state.State.url_of(id) ?? id.clone()
         front = "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(${text.quote(own)});$front"
     }
+    // A `#!` stays the first line.
+    let bang: u64 = if source.starts_with("#!") { (text.find(source, "\n") ?? source.len() - 1) + 1 } else { 0 }
+    if bang > 0 && !hoisted.is_empty() { edits.push(Edit { from: bang, to: bang, with: hoisted }); hoisted = "" }
     if helper { front = "import { injectQuery as __vite__injectQuery } from \"/@vite/client\";$front" }
-    for d in deps {
+    for d in accepts {
         let own = try { target(site, id, source, d.url, d.from)?.own } catch {
             state.Broken { .. } => fail fail_at(source, id, "Failed to resolve ${text.quote(d.url)} from $id.", d.from)
             state.Unsupported { why } => fail state.Unsupported { why }
@@ -199,7 +342,7 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
     }
     say_pruned(state.State.link(id, imported, direct, accepted, accepts_itself, now()))
     let links: Vec<graph.Link> = []
-    let code = apply(source, front, move edits, mut links)
+    let code = apply(source, "$front$hoisted", move edits, mut links)
     Analysed { code, warm, links }
 }
 
@@ -224,7 +367,9 @@ priv fn apply(source: str, front: str, move edits: Vec<Edit>, mut links: Vec<gra
         out.push_str(source[at..e.from])
         let start = out.len()
         out.push_str(e.with)
-        if !e.module.is_empty() { links.push(graph.Link { from: start + 1, to: out.len() - 1, module: e.module.clone(), direct: e.direct }) }
+        if !e.url.is_empty() {
+            if text.find(e.with, text.quote(e.url)) is .Some(q) { links.push(graph.Link { from: start + q + 1, to: start + q + 1 + e.url.len(), module: e.module.clone(), direct: e.direct }) }
+        } else if !e.module.is_empty() { links.push(graph.Link { from: start + 1, to: out.len() - 1, module: e.module.clone(), direct: e.direct }) }
         at = e.to
     }
     out.push_str(source[at..])

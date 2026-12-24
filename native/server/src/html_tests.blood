@@ -1,11 +1,12 @@
 namespace html
 
 test "where the client goes" {
-    let tag = "<script type=\"module\" src=\"/@vite/client\"></script>\n"
-    assert put_client("<html>\n  <head>\n  </head></html>") == "<html>\n  <head>\n    $tag\n  </head></html>"
-    assert put_client("<HTML><p></HTML>") == "<HTML>\n$tag<p></HTML>"
-    assert put_client("<!DOCTYPE html><p>") == "<!DOCTYPE html>\n$tag<p>"
-    assert put_client("<p>") == "$tag<p>"
+    let script = "<script type=\"module\" src=\"/@vite/client\"></script>"
+    let tag = "$script\n"
+    assert put_script("<html>\n  <head>\n  </head></html>", script) == "<html>\n  <head>\n    $tag\n  </head></html>"
+    assert put_script("<HTML><p></HTML>", script) == "<HTML>\n$tag<p></HTML>"
+    assert put_script("<!DOCTYPE html><p>", script) == "<!DOCTYPE html>\n$tag<p>"
+    assert put_script("<p>", script) == "$tag<p>"
 }
 
 test "a tag and its attributes" {

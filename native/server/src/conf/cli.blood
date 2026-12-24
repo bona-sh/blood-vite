@@ -25,6 +25,7 @@ pub struct Cli {
     strict_port: Option<bool> = .None
     cors: Option<bool> = .None
     bypass_lock: bool = false
+    force: bool = false
 }
 
 /// Why Node has to do it. `quiet` for what has nothing to do with the server.
@@ -85,6 +86,7 @@ pub fn read_cli(args: Vec<str>) -> Cli fails { Decline } {
                 "strictPort" => c.strict_port = .Some(on)
                 "cors" => c.cors = .Some(on)
                 "bypassLock" => c.bypass_lock = on
+                "force" => c.force = on
                 "clearScreen" => c.clear_screen = .Some(on)
                 _ => ()
             }

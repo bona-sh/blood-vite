@@ -117,7 +117,7 @@ pub fn relative(map: str, dir: str) -> str fails { std.json.Bad } {
         while list.next_elem()? is .Some(e) {
             if n > 0 { out.push_byte(',') }
             let source = if e.kind()? == .Null { "" } else { e.as_str()? }
-            if url.in_node_modules(source) { ignored.push(n) }
+            if !source.is_empty() && url.in_node_modules(conf.resolve_path(dir, source)) { ignored.push(n) }
             text.push_quoted(mut out, if source.starts_with("/") { url.relative(dir, source) } else { source.clone() })
             n += 1
         }
@@ -128,7 +128,7 @@ pub fn relative(map: str, dir: str) -> str fails { std.json.Bad } {
         let list: str = "["
         for i in 0..ignored.len() { list.push("${if i > 0 { "," } else { "" }}${ignored[i]}") }
         list.push("]")
-        for name in ["ignoreList", "x_google_ignoreList"] { names.push(name.clone()); values.push(list.clone()) }
+        for name in ["x_google_ignoreList", "ignoreList"] { if names.contains(name) { continue }; names.push(name.clone()); values.push(list.clone()) }
     }
     // The fields in the order that they have in Vite: rolldown's, or the one of magic-string for a script in a page.
     let first: Vec<str> = if names.contains("file") { [] } else { ["mappings", "names", "sources", "version", "sourcesContent"] }

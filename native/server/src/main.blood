@@ -2,7 +2,7 @@
 namespace server
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, tools.Native, Exec } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tools.Native, Exec, deps.Hooks } {
         let begun = std.sys.Clock.now()
         std.sys.Process.ignore_sigpipe()
         let args = std.os.args()
@@ -49,7 +49,7 @@ priv fn list_public(dir: str, under: str, depth: u64, mut out: Set<str>) needs {
     }
 }
 
-priv fn serve_project(cli: conf.Cli, c: conf.Config, cwd: str, begun: u64) -> Ended needs { tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
+priv fn serve_project(cli: conf.Cli, c: conf.Config, cwd: str, begun: u64) -> Ended needs { deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
     let t = term.Term.new(c.log_level, c.clear_screen)
     let lock: Option<conf.Lock> = .None
     if c.lock { lock = .Some(conf.take_lock(c) catch { conf.Busy { message } => return not_started(t, message) }) }
@@ -65,12 +65,12 @@ priv fn serve_project(cli: conf.Cli, c: conf.Config, cwd: str, begun: u64) -> En
 priv fn site_of(cli: conf.Cli, c: conf.Config, cwd: str, t: term.Term, port: u16, host: str) -> state.Site needs { tools.Native } fails { tools.Failed } {
     state.Site {
         config: c.clone(), cwd: cwd.clone(), cli: cli.clone(), term: t, port, host: host.clone()
-        transformer: tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{\"development\":true}}")?
+        transformer: tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{${if c.react.is_empty() { "" } else { "\"runtime\":\"automatic\",\"refresh\":true," }}\"development\":true}}")?
         resolver: tools.Resolver.new(resolve.options(c))?
     }
 }
 
-priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_term: term.Term, mut lock: Option<conf.Lock>, signals: std.sync.Mutex<std.sys.SignalWatcher>) -> Ended needs { tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
+priv fn started(cli: conf.Cli, first: conf.Config, cwd: str, begun: u64, first_term: term.Term, mut lock: Option<conf.Lock>, signals: std.sync.Mutex<std.sys.SignalWatcher>) -> Ended needs { deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Signals } {
     let c = first.clone()
     let t = first_term
     let l = listen(c, t) catch { NoPort { message } => return not_started(t, message) }
@@ -135,15 +135,18 @@ priv fn talk(queue: std.sync.Mutex<std.sys.Poller>, listeners: [i32], signals: s
 }
 
 /// The threads that work, the one that talks and this one, which watches the files, until it is over.
-priv fn run(site: state.Site, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { state.State, http.Desk, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+priv fn run(site: state.Site, move poller: std.sys.Poller, listeners: [i32], signals: std.sync.Mutex<std.sys.SignalWatcher>) -> http.End needs { state.State, http.Desk, deps.Hooks, tools.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let n = std.num.clamp(std.tasks.Tasks.width(), 2, 8)
     let queue = std.sync.Mutex.new(move poller)
+    let cold = deps.open(site)
     let ended = scope {
         let pool = fork { std.tasks.parallel_for(n) { _ => serve.work(site) } }
         let loop_ends = fork { talk(queue, listeners, signals) }
+        let bundler = fork { deps.keep(site, cold) }
         // The watcher of the system belongs to one thread, and so does the environment.
         serve.follow(site)
         std.tasks.Task.join_ok(move pool)
+        std.tasks.Task.join_ok(move bundler)
         std.tasks.Task.join_ok(move loop_ends)
     }
     let _ = std.sync.Mutex.into_inner(move queue)

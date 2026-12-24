@@ -1,0 +1,66 @@
+/// What `@vitejs/plugin-react` does in the dev server, for the builds of it that `conf.known_react` knows.
+///
+/// `wrap` follows `rolldown_plugin_vite_react_refresh_wrapper` of rolldown v1.5.1, the rest follows
+/// `@vitejs/plugin-react` v6.4.0. Their notices are in `native/server/NOTICE.md`.
+namespace react
+
+/// `/@react-refresh`: the module that knows all components
+pub const RUNTIME: str = "/@react-refresh"
+
+/// The preamble as a module, for pages that are made elsewhere
+pub const PREAMBLE: str = "@vitejs/plugin-react/preamble"
+
+/// `getPreambleCode`. `base` is `/` here: nothing else is built.
+pub fn preamble() -> str {
+    "import { injectIntoGlobalHook } from \"$RUNTIME\";\ninjectIntoGlobalHook(window);\nwindow.$$RefreshReg$$ = () => {};\nwindow.$$RefreshSig$$ = () => (type) => type;"
+}
+
+/// The code of the runtime, from the plugin that is installed.
+pub fn runtime(c: conf.Config) -> Option<str> needs { std.sys.Fs } {
+    let source = (try std.sys.Fs.read_text("${c.react}/refresh-runtime.js")).ok() ?? { return .None }
+    .Some(source.replace("__README_URL__", "https://github.com/vitejs/vite-plugin-react/tree/main/packages/plugin-react"))
+}
+
+/// Its files: `/\.[tj]sx?$/`, with any query, and not in `node_modules/`
+pub fn is_for(c: conf.Config, id: str) -> bool {
+    if c.react.is_empty() || id.contains("/node_modules/") { return false }
+    for name in [id.clone(), id[0..text.find(id, "?") ?? id.len()].clone()] {
+        for end in [".js", ".jsx", ".ts", ".tsx"] { if name.ends_with(end) { return true } }
+    }
+    false
+}
+
+/// Does Fast Refresh have something to do with it?
+pub fn has_jsx(id: str, source: str) -> bool {
+    id[0..text.find(id, "?") ?? id.len()].ends_with("x") || source.contains("react/jsx-runtime") || source.contains("react/jsx-dev-runtime")
+}
+
+/// `/extends\s+(?:React\.)?(?:Pure)?Component/`
+priv fn has_class(code: str) -> bool {
+    let from: u64 = 0
+    while text.find(code, "extends", from) is .Some(at) {
+        from = at + 7
+        let i = from
+        while i < code.len() && text.space_at(code, i) > 0 { i += text.space_at(code, i) }
+        if i == from { continue }
+        if code[i..].starts_with("React.") { i += 6 }
+        if code[i..].starts_with("Pure") { i += 4 }
+        if code[i..].starts_with("Component") { return true }
+    }
+    false
+}
+
+/// `add_refresh_wrapper`: tells the runtime what the module exports, and accepts its changes when all of
+/// it are components.
+pub fn wrap(code: str, id: str) -> Option<str> {
+    let has_refresh = code.contains("$$RefreshReg$$(")
+    if !has_refresh && !has_class(code) { return .None }
+    let own = text.quote(id)
+    let out = std.bytes.Bytes.with_capacity(code.len() + 1400)
+    out.push_str(code)
+    out.push_str("import * as RefreshRuntime from \"$RUNTIME\";\nconst inWebWorker = typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope;\nimport * as __vite_react_currentExports from $own;\nif (import.meta.hot && !inWebWorker) {\n  if (!window.$$RefreshReg$$) {\n    throw new Error(\n      \"@vitejs/plugin-react can't detect preamble. Something is wrong.\"\n    );\n  }\n\n  const currentExports = __vite_react_currentExports;\n  queueMicrotask(() => {\n    RefreshRuntime.registerExportsForReactRefresh($own, currentExports);\n    import.meta.hot.accept((nextExports) => {\n      if (!nextExports) return;\n      const invalidateMessage = RefreshRuntime.validateRefreshBoundaryAndEnqueueUpdate($own, currentExports, nextExports);\n      if (invalidateMessage) import.meta.hot.invalidate(invalidateMessage);\n    });\n  });\n}\n")
+    if has_refresh {
+        out.push_str("function $$RefreshReg$$(type, id) { return RefreshRuntime.register(type, $own + ' ' + id); }\nfunction $$RefreshSig$$() { return RefreshRuntime.createSignatureFunctionForTransform(); }\n")
+    }
+    .Some(text.of(move out))
+}

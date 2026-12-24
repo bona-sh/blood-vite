@@ -114,6 +114,33 @@ pub shareable service State {
     /// When the module of a URL last changed, or 0.
     fn changed_at(url: str) -> Option<u64>
 
+    /// The dependencies, as they were found on the disk or as nothing is known of them yet. `stamp` is when
+    /// the server began.
+    fn open_book(move b: deps.Book, dir: str, stamp: str)
+    fn book() -> deps.Book
+    fn dep(id: str) -> Option<deps.Dep>
+    fn dep_at(file: str) -> Option<deps.Dep>
+    fn deps_version() -> str
+    /// `registerMissingImport`: something of `node_modules/` that a module imports by this name.
+    fn need(id: str, src: str, now: u64) -> deps.Dep
+    /// What is known now: a bundle can have said it in the meantime.
+    fn know_interop(file: str, needs: bool) -> bool
+    /// Keeps a job until the dependency is bundled. `false` when it is there already.
+    fn park(file: str, move job: Job) -> bool
+    /// All dependencies, for a new bundle. What is found from here on belongs to the one after it.
+    fn next_batch() -> Vec<deps.Dep>
+    /// A new bundle takes the place of the one before. Everything that waited for it goes on.
+    fn put_book(move next: deps.Book, keep: bool) -> deps.Turned
+    /// When something new was found since the last batch began.
+    fn found_at() -> Option<u64>
+    /// Nobody waits for the scan any more.
+    fn scanned()
+    fn wait_scan()
+    /// How often something began or ended, and whether something is on its way that is no dependency.
+    fn stir() -> Stir
+    /// Waits, but not longer than until something new is found. 0 for as long as it takes.
+    fn nap(ns: u64)
+
     fn answer(conn: u64, move a: http.Answer)
     /// To every page. With `keep` it waits for the first page when there is none.
     fn say(message: str, keep: bool)
@@ -131,6 +158,9 @@ pub shareable service State {
     fn next_config() -> Option<conf.Config>
     fn is_over() -> bool
 }
+
+@derive(Copy, Eq)
+pub struct Stir { busy: bool, count: u64 }
 
 pub struct Refused { module: u64, file: str }
 
@@ -157,7 +187,20 @@ priv struct Data {
     lines: u64
     config: Option<conf.Config>
     over: bool
+    book: deps.Book
+    deps_dir: str
+    stamp: str
+    /// The batch that is found now
+    batch: u64
+    parked: Vec<Job>
+    found_at: Option<u64>
+    scanned: bool
+    /// Modules that are built now, and what happened so far
+    building: u64
+    stirs: u64
 }
+
+priv fn Data.is_dep(d: Data, id: str) -> bool { !d.deps_dir.is_empty() && id.starts_with(d.deps_dir) }
 
 priv fn end_ticks(move ticks: std.sync.Channel<u8>) { let _ = std.sync.Channel.into_vec(move ticks) }
 
@@ -173,6 +216,7 @@ priv fn nothing_yet() -> Data {
     Data {
         graph: graph.Graph.new(), waiting: Map.new(), urgent: [], warm: [], urgent_at: 0, warm_at: 0, allowed: Set.new(), said: Set.new(), inlines: Map.new()
         replies: [], sockets: 0, kept: .None, publics: Set.new(), outside: Set.new(), to_watch: [], line: "", lines: 0, config: .None, over: false
+        book: deps.Book {}, deps_dir: "", stamp: "", batch: 1, parked: [], found_at: .None, scanned: false, building: 0, stirs: 0
     }
 }
 
@@ -181,6 +225,11 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     let data: std.sync.Shared<std.sync.Mutex<Data>> = std.sync.Shared.new_mutex<Data>(nothing_yet())
     let ticks: std.sync.Channel<u8> = std.sync.Channel.new<u8>(0)
     defer end_ticks(move ticks)
+    // Closed when the scan is over
+    let scan_ends: std.sync.Channel<u8> = std.sync.Channel.new<u8>(0)
+    defer end_ticks(move scan_ends)
+    let pokes: std.sync.Channel<u8> = std.sync.Channel.new<u8>(0)
+    defer end_ticks(move pokes)
 
     fn next() -> Option<Job> {
         loop {
@@ -194,7 +243,9 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
         }
     }
     fn close() {
-        std.sync.Shared.with_mutex(data) { mut d => d.over = true }
+        let waits = std.sync.Shared.with_mutex(data) { mut d => { d.over = true; !std.mem.replace(mut d.scanned, true) } }
+        if waits { std.sync.Channel.close(scan_ends) }
+        std.sync.Channel.close(pokes)
         std.sync.Channel.close(ticks)
     }
     fn is_over() -> bool { std.sync.Shared.with_mutex(data) { mut d => d.over } }
@@ -223,6 +274,7 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
                 else {
                     d.graph.modules[i].building = true
                     d.graph.modules[i].left = .All
+                    if !d.is_dep(id) { d.building += 1; d.stirs += 1 }
                     Begin.Go { turn: d.graph.modules[i].turn }
                 }
             }
@@ -231,6 +283,7 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     fn done(id: str, turn: u64, move built: Option<graph.Built>) {
         let n = std.sync.Shared.with_mutex(data) { mut d => {
             if d.graph.of_id(id) is .Some(i) {
+                if d.graph.modules[i].building && !d.is_dep(id) { d.building -= 1; d.stirs += 1 }
                 d.graph.modules[i].building = false
                 if built.is_some() && d.graph.modules[i].turn == turn { d.graph.modules[i].built = move built }
             }
@@ -298,6 +351,54 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     }
     fn inline(id: str) -> Option<Inline> { std.sync.Shared.with_mutex(data) { mut d => d.inlines.lookup(id) } }
     fn changed_at(url: str) -> Option<u64> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_url(url) is .Some(i) { Option.Some(d.graph.modules[i].hmr) } else { Option.None } } }
+
+    fn open_book(move b: deps.Book, dir: str, stamp: str) { std.sync.Shared.with_mutex(data) { mut d => { d.book = b.clone(); d.deps_dir = "$dir/"; d.stamp = stamp.clone() } } }
+    fn book() -> deps.Book { std.sync.Shared.with_mutex(data) { mut d => d.book.clone() } }
+    fn dep(id: str) -> Option<deps.Dep> { std.sync.Shared.with_mutex(data) { mut d => d.book.get(id) } }
+    fn dep_at(file: str) -> Option<deps.Dep> { std.sync.Shared.with_mutex(data) { mut d => d.book.at(file) } }
+    fn deps_version() -> str { std.sync.Shared.with_mutex(data) { mut d => d.book.version.clone() } }
+    fn need(id: str, src: str, now: u64) -> deps.Dep {
+        let is_new = false
+        let dep = std.sync.Shared.with_mutex(data) { mut d => {
+            if d.book.get(id) is .Some(x) { x } else {
+                let x = deps.Dep { id: id.clone(), file: "${d.deps_dir}${deps.flat(id)}.js", src: src.clone(), version: d.book.version_with(d.stamp), batch: d.batch }
+                d.book.discovered.push(x.clone())
+                d.found_at = .Some(now)
+                is_new = true
+                x
+            }
+        } }
+        if is_new { let _ = pokes.try_send(1) }
+        dep
+    }
+    fn know_interop(file: str, needs: bool) -> bool { std.sync.Shared.with_mutex(data) { mut d => d.book.know_interop(file, needs) } }
+    fn park(file: str, move job: Job) -> bool {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            if d.book.at(file) is .Some(x) && x.batch > 0 { d.parked.push(move job); true } else { false }
+        } }
+    }
+    fn next_batch() -> Vec<deps.Dep> { std.sync.Shared.with_mutex(data) { mut d => { d.batch += 1; d.found_at = .None; d.book.known() } } }
+    fn put_book(move next: deps.Book, keep: bool) -> deps.Turned {
+        let n: u64 = 0
+        let turned = std.sync.Shared.with_mutex(data) { mut d => {
+            let t = d.book.turned(next)
+            d.book = d.book.follow(next.clone(), keep)
+            let list = std.mem.take(mut d.parked)
+            n = list.len()
+            d.urgent.append_move(move list)
+            t
+        } }
+        for _ in 0..n { let _ = ticks.try_send(1) }
+        turned
+    }
+    fn found_at() -> Option<u64> { std.sync.Shared.with_mutex(data) { mut d => d.found_at } }
+    fn scanned() {
+        let first = std.sync.Shared.with_mutex(data) { mut d => !std.mem.replace(mut d.scanned, true) }
+        if first { std.sync.Channel.close(scan_ends) }
+    }
+    fn wait_scan() { let _ = try scan_ends.recv() }
+    fn stir() -> Stir { std.sync.Shared.with_mutex(data) { mut d => Stir { busy: d.building > 0 || d.warm.len() > d.warm_at, count: d.stirs } } }
+    fn nap(ns: u64) { if ns == 0 { let _ = try pokes.recv() } else { let _ = std.sync.Channel.recv_timeout(pokes, ns) } }
 
     fn answer(conn: u64, move a: http.Answer) {
         std.sync.Shared.with_mutex(data) { mut d => {
