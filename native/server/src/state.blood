@@ -5,6 +5,8 @@ namespace state
 /// What is made once and never changes.
 pub struct Site {
     config: conf.Config
+    /// The folder it was started in
+    cwd: str
     transformer: tools.Transformer
     resolver: tools.Resolver
     term: term.Term
@@ -14,6 +16,29 @@ pub struct Site {
     /// The names of the files in `public/`, with a `/` in front
     publics: Set<str>
 }
+
+/// Not built here. Nothing is answered: Node takes over the whole server.
+@derive(Show)
+pub struct Unsupported { why: str }
+
+pub struct Loc {
+    file: str
+    line: u64
+    column: u64
+}
+
+/// An error in the project, as the page and the terminal are told.
+pub struct Broken {
+    message: str
+    id: str
+    frame: str
+    plugin: str
+    /// The code that the plugin had
+    code: str
+    loc: Option<Loc>
+}
+
+pub fn Site.port_name(s: Site) -> str { "${s.host}:${s.port}" }
 
 /// Something for a worker.
 pub enum Job {
@@ -64,8 +89,11 @@ pub shareable service State {
     fn allow(file: str)
     fn is_allowed(file: str) -> bool
 
-    fn put_inline(url: str, code: str)
-    fn inline(url: str) -> Option<str>
+    /// A script in a page. What was built of the one before it is over.
+    fn put_inline(url: str, code: str, map: str)
+    fn inline(url: str) -> Option<Inline>
+    /// When the module of a URL last changed, or 0.
+    fn changed_at(url: str) -> Option<u64>
 
     fn answer(conn: u64, move a: http.Answer)
     /// To every page. An error waits for the first page when there is none.
@@ -77,6 +105,8 @@ pub shareable service State {
     fn stop(why: str)
 }
 
+pub struct Inline { code: str, map: str }
+
 priv struct Data {
     graph: graph.Graph
     waiting: Map<str, Vec<Job>>
@@ -86,7 +116,7 @@ priv struct Data {
     urgent_at: u64
     warm_at: u64
     allowed: Set<str>
-    inlines: Map<str, str>
+    inlines: Map<str, Inline>
     replies: Vec<http.Reply>
     sockets: u64
     error: Option<str>
@@ -188,11 +218,20 @@ pub layer Live(move waker: std.sys.Waker): State, http.Desk {
     fn allow(file: str) { std.sync.Shared.with_mutex(data) { mut d => { let _ = d.allowed.insert(file.clone()) } } }
     fn is_allowed(file: str) -> bool { std.sync.Shared.with_mutex(data) { mut d => d.allowed.contains(file) } }
 
-    fn put_inline(url: str, code: str) { std.sync.Shared.with_mutex(data) { mut d => d.inlines.insert(url.clone(), code.clone()) } }
-    fn inline(url: str) -> Option<str> { std.sync.Shared.with_mutex(data) { mut d => d.inlines.lookup(url) } }
+    fn put_inline(url: str, code: str, map: str) {
+        std.sync.Shared.with_mutex(data) { mut d => {
+            d.inlines.insert(url.clone(), Inline { code: code.clone(), map: map.clone() })
+            if d.graph.of_url(url) is .Some(i) { d.graph.modules[i].built = .None; d.graph.modules[i].turn += 1 }
+        } }
+    }
+    fn inline(url: str) -> Option<Inline> { std.sync.Shared.with_mutex(data) { mut d => d.inlines.lookup(url) } }
+    fn changed_at(url: str) -> Option<u64> { std.sync.Shared.with_mutex(data) { mut d => if d.graph.of_url(url) is .Some(i) { Option.Some(d.graph.modules[i].hmr) } else { Option.None } } }
 
     fn answer(conn: u64, move a: http.Answer) {
-        std.sync.Shared.with_mutex(data) { mut d => d.replies.push(http.Reply { conn, what: .Answer(move a) }) }
+        std.sync.Shared.with_mutex(data) { mut d => {
+            if a.then == .Socket { d.sockets += 1 }
+            d.replies.push(http.Reply { conn, what: .Answer(move a) })
+        } }
         waker.wake()
     }
     fn say(message: str, is_error: bool) {

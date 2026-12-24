@@ -1,0 +1,258 @@
+/// Import analysis: what Vite does to every module so that a browser can load it, and so that a
+/// change finds its way. A translation of `plugins/importAnalysis.ts`.
+namespace js
+
+pub struct Analysed {
+    code: str
+    /// The modules it imports, to be built before the page asks for them
+    warm: Vec<str>
+}
+
+/// A part of the code that becomes something else.
+priv struct Edit {
+    from: u64
+    to: u64
+    with: str
+}
+
+priv struct Work {
+    site: state.Site
+    id: str
+    source: str
+    edits: Vec<Edit>
+}
+
+/// `this.error(message, pos)` of a plugin
+pub fn broken(plugin: str, message: str, id: str, source: str, at: Option<u64>) -> state.Broken {
+    let loc: Option<state.Loc> = .None
+    let frame: str = ""
+    if at is .Some(p) {
+        let pos = text.pos_at(source, p)
+        loc = .Some(state.Loc { file: id.clone(), line: pos.line, column: pos.column })
+        frame = text.frame(source, p)
+    }
+    state.Broken { message: message.clone(), id: id.clone(), frame, plugin: plugin.clone(), code: source.clone(), loc }
+}
+
+priv fn fail_at(source: str, id: str, message: str, at: u64) -> state.Broken { broken("vite:import-analysis", message, id, source, .Some(at)) }
+
+/// Has the import a comment that says Vite is to leave it?
+priv fn is_ignored(s: str) -> bool {
+    let from: u64 = 0
+    loop {
+        let .Some(open) = text.find(s, "/*", from) else { return false }
+        let .Some(close) = text.find(s, "*/", open + 2) else { return false }
+        if text.trim(s[open + 2..close]) == "@vite-ignore" { return true }
+        from = open + 2
+    }
+}
+
+/// Is `s` between `'`, `"` or backticks?
+priv fn is_string(s: str) -> bool {
+    if s.len() < 2 || s.contains("\n") { return false }
+    let q = s.byte(0)
+    (q == '\'' || q == '"' || q == '`') && s.byte(s.len() - 1) == q
+}
+
+/// An import that is for something the browser cannot tell: `isExplicitImportRequired`.
+pub fn needs_import_query(u: str) -> bool { !url.is_js(u) && !url.is_css(u) }
+
+/// `skipRE` and direct CSS
+pub fn is_skipped(id: str) -> bool {
+    let from: u64 = 0
+    for end in [".map", ".json"] {
+        from = 0
+        while text.find(id, end, from) is .Some(at) {
+            from = at + end.len()
+            if from == id.len() || id.byte(from) == '?' { return true }
+        }
+    }
+    url.is_css(id) && url.is_direct(id)
+}
+
+/// Resolves one import, and says by which URL the browser gets it.
+priv struct Target {
+    /// What the import is replaced with
+    browser: str
+    /// The URL of the module, or `""` for something that is not of this server
+    module: str
+    /// The module itself, as its own `import.meta.hot` knows it
+    own: str
+    id: str
+}
+
+priv fn is_outside(spec: str, site: state.Site) -> bool {
+    ((url.is_external(spec) && !spec.starts_with("file://")) || url.is_data(spec)) && resolve.alias(site.config, spec).is_none()
+}
+
+priv fn target(site: state.Site, id: str, source: str, spec: str, at: u64) -> Target needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+    if spec == "/@vite/client" || is_outside(spec, site) { return Target { browser: spec.clone(), module: "", own: "", id: "" } }
+    if spec.starts_with("/") && !url.is_asset(url.clean(spec)) && !url.has_word(spec, "url") && resolve.is_public(site, spec) {
+        fail fail_at(source, id, "Cannot import non-asset file $spec which is inside /public. JS/CSS files inside /public are copied as-is on build and can only be referenced via <script src> or <link href> in html. If you want to get the URL of that file, use ${url.inject(spec, "url")} instead.", at)
+    }
+    let .Some(found) = resolve.find(site, spec, id)? else {
+        state.State.unresolved(id)
+        fail fail_at(source, id, "Failed to resolve import \"$spec\" from \"${url.relative(site.cwd, id)}\". Does the file exist?", at)
+    }
+    if url.is_external(found) { return Target { browser: found, module: "", own: "", id: "" } }
+    let module = resolve.module_url(site.config, found)
+    let entered = state.State.enter(module, found, is_skipped(module))
+    if entered.hmr > 0 { module = url.inject(module, "t=${entered.hmr}") }
+    if needs_import_query(module) { module = url.inject(module, "import") }
+    state.State.allow(found)
+    state.State.allow(url.clean(found).to_owned())
+    Target { browser: resolve.browser_url(site.config, module), module, own: entered.url, id: found }
+}
+
+/// Where an import of a module is written, with its quotes when it has some.
+priv fn quoted_at(i: tools.Import) -> (u64, u64) {
+    let from = i.start.to_u64()
+    let to = i.end.to_u64()
+    if i.kind == .Dynamic { (from, to) } else { (from - 1, to + 1) }
+}
+
+/// `source` is the code that `records` was read from.
+pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -> Analysed needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+    let imported: Vec<str> = []
+    let accepted: Vec<str> = []
+    let warm: Vec<str> = []
+    let n = records.imports_len()
+    if n == 0 {
+        say_pruned(state.State.link(id, imported, accepted, false))
+        return Analysed { code: source.clone(), warm }
+    }
+    let edits: Vec<Edit> = []
+    let has_hot = false
+    let has_env = false
+    let helper = false
+    let accepts_itself = false
+    let deps: Vec<Dep> = []
+    for k in 0..n {
+        let i = records.import_at(k)
+        let from = i.start.to_u64()
+        let to = i.end.to_u64()
+        if i.kind == .Meta {
+            let rest: view str = source[to..]
+            if rest.starts_with(".hot") {
+                has_hot = true
+                let at = to + 4
+                if at < source.len() && source.byte(at) == '?' { at += 1 }
+                if source[at..].starts_with(".acceptExports") { fail state.Unsupported { why: "`import.meta.hot.acceptExports`" } }
+                if source[at..].starts_with(".accept") {
+                    let open = text.find(source, "(", at + 7) ?? source.len() - 1
+                    if accepted_deps(source, id, open + 1, mut deps)? { accepts_itself = true }
+                }
+            } else if rest.starts_with(".env") { has_env = true }
+            else if rest.starts_with(".glob") { fail state.Unsupported { why: "`import.meta.glob`" } }
+            continue
+        }
+        if i.kind == .Star { continue }
+        if i.type_only { continue }
+        if i.glob { fail state.Unsupported { why: "a dynamic import with variables" } }
+        let dynamic = i.kind == .Dynamic
+        if !dynamic && i.attributes_start != tools.NONE { edits.push(Edit { from: to + 1, to: i.statement_end.to_u64(), with: "" }) }
+        if i.specifier.is_there() {
+            let spec = records.text(i.specifier).to_owned()
+            let t = target(site, id, source, spec, from)?
+            if t.browser != spec {
+                let (a, b) = quoted_at(i)
+                edits.push(Edit { from: a, to: b, with: text.quote(t.browser) })
+            }
+            if t.module.is_empty() { continue }
+            imported.push(t.module.clone())
+            if !dynamic { warm.push(url.without(t.module, "import")) }
+            continue
+        }
+        if url.is_in(site.config.client(), id) { continue }
+        let raw: str = source[from..to].clone()
+        if !is_ignored(source[i.statement_start.to_u64()..to]) && !url.in_node_modules(id) { warn_unknown(site, id, source, from, to) }
+        if !is_string(raw) || needs_import_query(raw[1..raw.len() - 1]) {
+            helper = true
+            edits.push(Edit { from, to, with: "__vite__injectQuery($raw, 'import')" })
+        }
+    }
+    let front: str = ""
+    if has_env { front = site.config.env_code() }
+    if has_hot {
+        let own = state.State.url_of(id) ?? id.clone()
+        front = "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(${text.quote(own)});$front"
+    }
+    if helper { front = "import { injectQuery as __vite__injectQuery } from \"/@vite/client\";$front" }
+    for d in deps {
+        let own = try { target(site, id, source, d.url, d.from)?.own } catch { state.Broken { .. } => "", state.Unsupported { why } => fail state.Unsupported { why } }
+        if own.is_empty() { fail fail_at(source, id, "Failed to resolve ${text.quote(d.url)} from $id.", d.from) }
+        edits.push(Edit { from: d.from, to: d.to, with: text.quote(own) })
+        accepted.push(own)
+    }
+    say_pruned(state.State.link(id, imported, accepted, accepts_itself))
+    Analysed { code: apply(source, front, move edits), warm }
+}
+
+priv fn say_pruned(gone: Vec<str>) needs { state.State } {
+    if gone.is_empty() { return }
+    let list: str = ""
+    for u in gone { if !list.is_empty() { list.push(",") }; list.push(text.quote(u)) }
+    state.State.say("{\"type\":\"prune\",\"paths\":[$list]}", false)
+}
+
+priv fn apply(source: str, front: str, move edits: Vec<Edit>) -> str {
+    if edits.is_empty() && front.is_empty() { return source.clone() }
+    edits.sort_by { a, b => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
+    let out = std.bytes.Bytes.with_capacity(source.len() + front.len() + edits.len() * 32)
+    out.push_str(front)
+    let at: u64 = 0
+    for e in edits {
+        if e.from < at { continue }
+        out.push_str(source[at..e.from])
+        out.push_str(e.with)
+        at = e.to
+    }
+    out.push_str(source[at..])
+    text.of(move out)
+}
+
+priv fn warn_unknown(site: state.Site, id: str, source: str, from: u64, to: u64) needs { std.sys.Stdio, std.sys.Clock } {
+    let t = site.term
+    let file = url.clean(id).to_owned()
+    let said = "\n${t.cyan(file)}\n${t.reset(text.frame(source, from, .Some(to)))}${t.yellow("\nThe above dynamic import cannot be analyzed by Vite.\nSee ${t.blue("https://vite.dev/guide/features#dynamic-import")} for supported dynamic import formats. If this is intended to be left as-is, you can use the /* @vite-ignore */ comment inside the import() call to suppress this warning.\n")}"
+    t.warn("${t.stamp(.Warn)} ${t.dim("(client)")} ${t.yellow("warning: $said")}\n  Plugin: ${t.magenta("vite:import-analysis")}\n  File: ${t.cyan(id)}")
+}
+
+/// A module in `import.meta.hot.accept(...)`, with its quotes.
+priv struct Dep {
+    url: str
+    from: u64
+    to: u64
+}
+
+/// `lexAcceptedHmrDeps`: `true` when the module accepts itself.
+priv fn accepted_deps(source: str, id: str, start: u64, mut into: Vec<Dep>) -> bool fails { state.Broken } {
+    let in_list = false
+    let i = start
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == '\'' || b == '"' || b == '`' {
+            let end = i + 1
+            while end < source.len() && source.byte(end) != b {
+                if b == '`' && source.byte(end) == '$' && end + 1 < source.len() && source.byte(end + 1) == '{' { fail bad_accept(source, id, end) }
+                end += 1
+            }
+            if end >= source.len() { return false }
+            into.push(Dep { url: source[i + 1..end].clone(), from: i, to: end + 1 })
+            if !in_list { return false }
+            i = end + 1
+            continue
+        }
+        let space = text.space_at(source, i)
+        if space > 0 { i += space; continue }
+        if !in_list {
+            if b != '[' { return true }
+            in_list = true
+        } else if b == ']' { return false }
+        else if b != ',' { fail bad_accept(source, id, i) }
+        i += 1
+    }
+    false
+}
+
+priv fn bad_accept(source: str, id: str, at: u64) -> state.Broken { fail_at(source, id, "import.meta.hot.accept() can only accept string literals or an Array of string literals.", at) }

@@ -1,0 +1,330 @@
+/// One module, from its file to what the browser gets: Vite's `loadAndTransform`, with the plugins
+/// that have something to do with it.
+namespace serve
+
+/// There is nothing to load. Another middleware may have an answer.
+pub struct Missing { message: str }
+
+/// `server.fs` does not allow it.
+pub struct Denied { path: str }
+
+pub struct Made {
+    built: graph.Built
+    warm: Vec<str>
+}
+
+pub fn stamp_of(path: str) -> Option<graph.Stamp> needs { std.sys.Fs } {
+    let real = std.path.OsPath.from_str(path)
+    let s = (try std.sys.Fs.stat_follow_os(real)).ok() ?? { return .None }
+    if s.kind != .File { return .None }
+    .Some(graph.Stamp { path: path.clone(), len: s.len, changed: s.modified.ns, inode: s.inode })
+}
+
+/// Are the files of a module what they were?
+pub fn is_fresh(files: Vec<graph.Stamp>) -> bool needs { std.sys.Fs } {
+    for f in files { if stamp_of(f.path) != .Some(f.clone()) { return false } }
+    true
+}
+
+/// `isFileLoadingAllowed`
+pub fn may_load(site: state.Site, path: str) -> bool needs { state.State } {
+    let c = site.config
+    if !c.fs_strict { return true }
+    if path.contains(":") { return false }
+    if is_denied(if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }) { return false }
+    if state.State.is_allowed(path) { return true }
+    for dir in c.fs_allow { if url.is_in(dir, path) { return true } }
+    false
+}
+
+/// `server.fs.deny`: `.env`, `.env.*`, `*.{crt,pem,key,p12,pfx,cer,der}`, `.npmrc`, `.yarnrc.yml` and
+/// `**/.git/**`, whatever the case of the letters is.
+priv fn is_denied(path: str) -> bool {
+    let p = text.lower(path)
+    if p.contains("/.git/") { return true }
+    let name = url.base_name(p).to_owned()
+    if name == ".env" || name.starts_with(".env.") || name == ".npmrc" || name == ".yarnrc.yml" { return true }
+    for end in [".crt", ".pem", ".key", ".p12", ".pfx", ".cer", ".der"] { if name.ends_with(end) { return true } }
+    false
+}
+
+/// `checkLoadingAccess`: `true` when it may, a failure when it exists and may not.
+pub fn check_access(site: state.Site, path: str) -> bool needs { state.State, std.sys.Fs } fails { Denied } {
+    if may_load(site, path) { return true }
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).is_ok() { fail Denied { path: path.clone() } }
+    false
+}
+
+priv fn is_svg_like(id: str) -> bool {
+    let from: u64 = 0
+    while text.find(id, ".svg", from) is .Some(at) {
+        from = at + 4
+        if from == id.len() || !text.is_word(id.byte(from)) { return true }
+    }
+    false
+}
+
+/// `isServerAccessDeniedForTransform`
+priv fn check_id(site: state.Site, id: str) needs { state.State, std.sys.Fs } fails { Denied, Missing } {
+    if !(url.has_word(id, "raw") || url.has_word(id, "url") || url.has_word(id, "inline") || is_svg_like(id) || id.ends_with(".wasm") || url.has(id, "vite-wasm-instance")) { return }
+    if !check_access(site, url.clean(id).to_owned())? || !check_access(site, id)? { fail Missing { message: "" } }
+}
+
+/// `checkPublicFile`, or the file itself
+priv fn file_of(site: state.Site, id: str) -> str {
+    let file = url.clean(id).to_owned()
+    if resolve.is_public(site, file) { "${site.config.public_dir}$file" } else { file }
+}
+
+priv struct Loaded { bytes: Vec<u8>, stamp: graph.Stamp }
+
+priv fn load(path: str) -> Option<Loaded> needs { std.sys.Fs } {
+    let stamp = stamp_of(path) ?? { return .None }
+    let bytes = (try std.sys.Fs.read(path)).ok() ?? { return .None }
+    .Some(Loaded { bytes, stamp })
+}
+
+priv fn text_of(bytes: Vec<u8>) -> str {
+    let s = std.text.from_utf8_lossy(bytes.view_of())
+    s
+}
+
+priv fn without_bom(s: str) -> str { if s.starts_with("\u{feff}") { s[3..].clone() } else { s.clone() } }
+
+priv fn not_there(site: state.Site, asked: str, id: str) -> Missing needs { state.State } {
+    let public = resolve.is_public(site, asked)
+    let by = if state.State.importer_of(id) is .Some(i) { " in $i" } else { "" }
+    let why = if public { "This file is in /${url.relative(site.config.root, site.config.public_dir)} and will be copied as-is during build without going through the plugin transforms, and therefore should not be imported from source code. It can only be referenced via HTML tags." } else { "Does the file exist?" }
+    Missing { message: "Failed to load url $asked (resolved id: $id)$by. $why" }
+}
+
+/// `vite:asset`: the URL of a file, as a module.
+priv fn asset(site: state.Site, id: str, move l: Loaded, mut files: Vec<graph.Stamp>) -> str {
+    let bare = if url.has_word(id, "url") { url.without(id, "url") } else { id.clone() }
+    let public = resolve.is_public(site, bare)
+    let file = url.clean(bare).to_owned()
+    let bytes = l.bytes
+    files.push(l.stamp)
+    if url.has_word(bare, "inline") { return data_url(file, bytes) }
+    if file.ends_with(".svg") && !url.has_word(bare, "no-inline") && !bare.contains("#") && bytes.len() < site.config.inline_limit && !std.text.from_utf8_lossy(bytes.view_of()).starts_with("version https://git-lfs.github.com") {
+        return data_url(file, bytes)
+    }
+    let root = site.config.root
+    let module = if public { bare } else if bare.starts_with("$root/") { bare[root.len()..].clone() } else { "/@fs$bare" }
+    resolve.browser_url(site.config, module)
+}
+
+/// `assetToDataURL`
+priv fn data_url(file: str, bytes: Vec<u8>) -> str {
+    if file.ends_with(".svg") { return svg_url(bytes) }
+    let kind = mime.of(file) ?? "application/octet-stream"
+    "data:$kind;base64,${std.enc.base64_str(bytes.view_of(), .Standard)}"
+}
+
+/// `"[^"']*'[^"]*"|'[^'"]*"[^']*'`
+priv fn has_nested_quotes(s: str) -> bool {
+    for i in 0..s.len() {
+        let q = s.byte(i)
+        if q != '"' && q != '\'' { continue }
+        let other = if q == '"' { '\'' } else { '"' }
+        let j = i + 1
+        while j < s.len() && s.byte(j) != '"' && s.byte(j) != '\'' { j += 1 }
+        if j >= s.len() || s.byte(j) != other { continue }
+        while j < s.len() && s.byte(j) != q { j += 1 }
+        if j < s.len() { return true }
+    }
+    false
+}
+
+priv fn svg_url(bytes: Vec<u8>) -> str {
+    let s = std.text.from_utf8_lossy(bytes.view_of())
+    if s.contains("<text") || s.contains("<foreignObject") || has_nested_quotes(s) {
+        return "data:image/svg+xml;base64,${std.enc.base64_str(bytes.view_of(), .Standard)}"
+    }
+    let t: str = text.trim(s).to_owned()
+    let out = std.bytes.Bytes.with_capacity(t.len() * 2)
+    out.push_str("data:image/svg+xml,")
+    let i: u64 = 0
+    while i < t.len() {
+        let space = text.space_at(t, i)
+        if space > 0 {
+            let from = i
+            while i < t.len() && text.space_at(t, i) > 0 { i += text.space_at(t, i) }
+            if !(from > 0 && t.byte(from - 1) == '>' && i < t.len() && t.byte(i) == '<') { out.push_str("%20") }
+            continue
+        }
+        match t.byte(i) {
+            '"' => out.push_byte('\'')
+            '%' => out.push_str("%25")
+            '#' => out.push_str("%23")
+            '<' => out.push_str("%3c")
+            '>' => out.push_str("%3e")
+            b => out.push_byte(b)
+        }
+        i += 1
+    }
+    text.of(move out)
+}
+
+/// The message of `transformWithOxc`
+priv fn oxc_error(id: str, source: str, problems: str) -> state.Broken {
+    let list: Vec<tools.Problem> = tools.problems(problems) catch { std.json.Bad { .. } => [] }
+    let errors: Vec<str> = []
+    for p in list { if p.severity != "Warning" { errors.push(p.message.clone()) } }
+    let message: str = "Transform failed with ${errors.len()} error${if errors.len() < 2 { "" } else { "s" }}:\n"
+    for i in 0..errors.len() {
+        message.push("\n")
+        if i >= 5 { message.push("..."); break }
+        message.push(errors[i])
+    }
+    state.Broken { message, id: id.clone(), frame: "", plugin: "vite:oxc", code: source.clone(), loc: .None }
+}
+
+/// Which of oxc's languages a file is in, or nothing for JavaScript, which stays as it is.
+priv fn language(id: str) -> Option<tools.Lang> {
+    for name in [id.clone(), url.clean(id).to_owned()] {
+        if name.ends_with(".ts") || name.ends_with(".mts") { return .Some(.Ts) }
+        if name.ends_with(".tsx") { return .Some(.Tsx) }
+        if name.ends_with(".jsx") { return .Some(.Jsx) }
+    }
+    .None
+}
+
+/// `asked` is the URL, `id` what it was resolved to. `for_page` when a page asks, and not Vite itself.
+pub fn make(site: state.Site, asked: str, id: str, for_page: bool) -> Made needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+    if for_page && !id.starts_with("\0") { check_id(site, id)? }
+    let file = url.clean(id).to_owned()
+    let files: Vec<graph.Stamp> = []
+    for word in ["worker", "sharedworker", "worker_file"] { if url.has_word(id, word) { fail state.Unsupported { why: "`?$word`" } } }
+    if file.ends_with(".wasm") { fail state.Unsupported { why: "a .wasm file" } }
+
+    let source: str = ""
+    let mapped = graph.Mapped.Missing
+    let is_code = true
+    if url.is_html_proxy(id) {
+        let script = state.State.inline(id) ?? { fail js.broken("vite:html-inline-proxy", "No matching HTML proxy module found from $id", id, "", .None) }
+        source = script.code
+        mapped = .Json(script.map)
+    } else if url.has_word(id, "raw") {
+        let l = load(file_of(site, id)) ?? { fail not_there(site, asked, id) }
+        source = "export default ${text.quote(text_of(l.bytes))}"
+        mapped = .Empty
+        is_code = false
+        files.push(l.stamp)
+    } else if url.has_word(id, "url") || url.is_asset(file) {
+        let l = load(file_of(site, id)) ?? { fail not_there(site, asked, id) }
+        source = "export default ${text.quote(asset(site, id, move l, mut files))}"
+        is_code = false
+    } else {
+        if !may_load(site, file) { fail not_there(site, asked, id) }
+        let l = load(file) ?? { fail not_there(site, asked, id) }
+        source = text_of(l.bytes)
+        files.push(l.stamp)
+    }
+
+    let special = !is_code && (url.has_word(id, "raw") || url.has_word(id, "url"))
+    if url.is_css(id) && !special { return style(site, id, source, files)? }
+    if is_code {
+        if file.ends_with(".json") || file.ends_with(".json5") { fail state.Unsupported { why: "a JSON file (${url.base_name(file)})" } }
+        if !url.is_html_proxy(id) && !url.is_js(file) { fail state.Unsupported { why: "the kind of the file ${url.base_name(file)}" } }
+        if file.ends_with(".cts") || file.ends_with(".cjs") { fail state.Unsupported { why: "a ${url.extension(file)} file" } }
+        if source.contains("sourceMappingURL=") && !url.is_in(site.config.client(), file) { fail state.Unsupported { why: "a source map in ${url.base_name(file)}" } }
+    }
+    let original = source.clone()
+    let lang = language(id)
+    let got: Option<tools.Module> = .None
+    if lang is .Some(l) {
+        let m = site.transformer.module(id, source, tools.How { transform: true, read: true, sourcemap: true, refresh: false, lang: l }) catch {
+            tools.Failed { why: .Refused, problems } => fail oxc_error(id, source, problems)
+            tools.Failed { .. } => fail state.Unsupported { why: "something in ${url.base_name(file)} that oxc cannot do" }
+        }
+        for f in m.tsconfig_files { if stamp_of(f) is .Some(s) { files.push(s) } }
+        source = m.code.clone()
+        // `?raw` and assets keep the map that they have.
+        mapped = .Json(m.map.clone())
+        if m.problems.len() > 0 { warn_oxc(site, id, m.problems) }
+        got = .Some(move m)
+    }
+    if id == "${site.config.client()}/client.mjs" || id == "${site.config.client()}/env.mjs" { source = client_values(site, source); got = .None }
+    else if is_code {
+        if source.contains("process.env.NODE_ENV") { fail state.Unsupported { why: "`process.env.NODE_ENV` in ${url.base_name(file)}" } }
+        if source.contains("import.meta.url") && source.contains("new URL") { fail state.Unsupported { why: "`new URL(..., import.meta.url)` in ${url.base_name(file)}" } }
+    }
+    let code = source.clone()
+    let warm: Vec<str> = []
+    if !js.is_skipped(id) {
+        if source.starts_with("\u{feff}") { source = without_bom(source); got = .None }
+        let read = move got ?? {
+            site.transformer.module("$id.js", source, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js }) catch {
+                // A browser says what is wrong with it better than this can, and Vite leaves it to the browser.
+                tools.Failed { .. } => fail state.Unsupported { why: "a syntax error in ${url.base_name(file)}" }
+            }
+        }
+        let done = js.analyse(site, id, source, read.records)?
+        code = done.code
+        warm = done.warm
+    }
+    if code == original && !url.is_html_proxy(id) { mapped = if mapped is .Empty { .Empty } else { .Missing } }
+    if mapped is .Json(m) { mapped = final_map(m, file) }
+    Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: mapped, is_css: false, files }, warm }
+}
+
+/// The map as it is sent, or `Empty` when it maps nothing.
+priv fn final_map(map: str, file: str) -> graph.Mapped {
+    if map.contains("\"mappings\":\"\"") { return .Empty }
+    let sent = maps.relative(map, url.dir(file).to_owned()) catch { std.json.Bad { .. } => return .Missing }
+    .Json(sent)
+}
+
+priv fn style(site: state.Site, id: str, source: str, files: Vec<graph.Stamp>) -> Made needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { state.Broken, state.Unsupported } {
+    let content = without_bom(css.compile(id, source)?)
+    if url.is_direct(id) {
+        let _ = state.State.link(id, [], [], true)
+        return Made { built: graph.Built { etag: text.etag(std.bytes.of_str(content)), code: content, map: .Empty, is_css: true, files: files.clone() }, warm: [] }
+    }
+    let code: str = ""
+    let mapped = graph.Mapped.Empty
+    let warm: Vec<str> = []
+    if url.has_word(id, "inline") {
+        code = "export default ${text.quote(content)}"
+        let _ = state.State.link(id, [], [], false)
+    } else {
+        let source = css.module_of(id, content)
+        let read = site.transformer.module("$id.js", source, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js }) catch {
+            tools.Failed { .. } => fail state.Unsupported { why: "the stylesheet ${url.base_name(url.clean(id))}" }
+        }
+        let done = js.analyse(site, id, source, read.records)?
+        code = done.code
+        warm = done.warm
+    }
+    Made { built: graph.Built { etag: text.etag(std.bytes.of_str(code)), code, map: mapped, is_css: false, files: files.clone() }, warm }
+}
+
+priv fn warn_oxc(site: state.Site, id: str, problems: str) needs { std.sys.Stdio, std.sys.Clock } {
+    let list: Vec<tools.Problem> = tools.problems(problems) catch { std.json.Bad { .. } => [] }
+    let t = site.term
+    for p in list {
+        if p.severity != "Warning" { continue }
+        t.warn("${t.stamp(.Warn)} ${t.dim("(client)")} ${t.yellow("warning: ${p.message}")}\n  Plugin: ${t.magenta("vite:oxc")}\n  File: ${t.cyan(id)}")
+    }
+}
+
+/// `vite:client-inject`
+priv fn client_values(site: state.Site, source: str) -> str {
+    let c = site.config
+    let own = text.quote("${site.port_name()}${c.base}")
+    let name = if c.config_file.is_empty() { "vite.config.js" } else { url.base_name(c.config_file).to_owned() }
+    let forward = if c.forward_console { "{\"enabled\":true,\"unhandledErrors\":true,\"logLevels\":[\"error\",\"warn\"]}" } else { "{\"enabled\":false,\"unhandledErrors\":false,\"logLevels\":[]}" }
+    let s = url.replace_first(source, "__MODE__", text.quote(c.mode)).replace("__BASE__", text.quote(c.base))
+    s = url.replace_first(s, "__SERVER_HOST__", own)
+    for word in ["__HMR_PROTOCOL__", "__HMR_HOSTNAME__", "__HMR_PORT__"] { s = url.replace_first(s, word, "null") }
+    s = url.replace_first(s, "__HMR_DIRECT_TARGET__", own)
+    s = url.replace_first(s, "__HMR_BASE__", text.quote(c.base))
+    s = url.replace_first(s, "__HMR_TIMEOUT__", "30000")
+    s = url.replace_first(s, "__HMR_ENABLE_OVERLAY__", if c.overlay { "true" } else { "false" })
+    s = url.replace_first(s, "__HMR_CONFIG_NAME__", text.quote(name))
+    s = url.replace_first(s, "__HMR_PARTIAL_ACCEPT__", "false")
+    s = url.replace_first(s, "__WS_TOKEN__", text.quote(c.token))
+    s = url.replace_first(s, "__SERVER_FORWARD_CONSOLE__", forward)
+    url.replace_first(s, "__DEFINES__", c.define_code())
+}

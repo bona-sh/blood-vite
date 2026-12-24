@@ -1,0 +1,347 @@
+/// The page: `transformIndexHtml` of Vite, without a parser. It reads tags and attributes, and
+/// refuses a page in which it cannot tell what they are.
+namespace html
+
+pub struct Page {
+    html: str
+    /// Modules that the page will ask for
+    warm: Vec<str>
+    /// URLs of inline scripts, which are new now
+    inline: Vec<str>
+}
+
+priv struct Attr {
+    /// In lower case
+    name: str
+    value: str
+    /// Where the value is, without its quotes
+    from: u64
+    to: u64
+    has_value: bool
+}
+
+priv struct Edit { from: u64, to: u64, with: str }
+
+/// Everything that a page is read with.
+priv struct Reader {
+    source: str
+    at: u64
+}
+
+priv fn odd(what: str) -> state.Unsupported { state.Unsupported { why: "$what in the page" } }
+
+priv fn same_word(s: str, at: u64, word: str) -> bool { at + word.len() <= s.len() && text.lower(s[at..at + word.len()]) == word }
+
+/// `%NAME%` of the environment: `htmlEnvHook`
+pub fn put_env(site: state.Site, source: str, file: str) -> str needs { std.sys.Stdio } {
+    if !source.contains("%") { return source.clone() }
+    let c = site.config
+    let out = std.bytes.Bytes.with_capacity(source.len())
+    let i: u64 = 0
+    while i < source.len() {
+        if source.byte(i) != '%' { out.push_byte(source.byte(i)); i += 1; continue }
+        let end = i + 1
+        // `\S+?`: at least one, and up to the next `%`
+        while end < source.len() && text.space_at(source, end) == 0 && !(source.byte(end) == '%' && end > i + 1) { end += 1 }
+        if end >= source.len() || source.byte(end) != '%' { out.push_byte('%'); i += 1; continue }
+        let name: str = source[i + 1..end].clone()
+        if env_value(c, name) is .Some(v) { out.push_str(v) }
+        else {
+            for p in c.env_prefixes {
+                if name.starts_with(p) { site.term.warn(site.term.yellow(site.term.bold("(!) %$name% is not defined in env variables found in /${url.relative(c.root, file)}. Is the variable mistyped?"))); break }
+            }
+            out.push_str(source[i..end + 1])
+        }
+        i = end + 1
+    }
+    text.of(move out)
+}
+
+priv fn env_value(c: conf.Config, name: str) -> Option<str> {
+    if c.define.find("import.meta.env.$name") is .Some(v) { return .Some(as_text(v.to_owned())) }
+    if c.env.find(name) is .Some(v) { return .Some(as_text(v.to_owned())) }
+    .None
+}
+
+/// What a value of JavaScript is in a page: a text without its quotes, others as they are.
+priv fn as_text(code: str) -> str {
+    if !code.starts_with("\"") { return code.clone() }
+    let v = (try std.json.Value.parse(code)).ok() ?? { return code.clone() }
+    v.as_str() ?? code.clone()
+}
+
+/// The end of a tag that starts at `at`, and its attributes.
+priv fn read_tag(s: str, start: u64, mut attrs: Vec<Attr>) -> u64 fails { state.Unsupported } {
+    let at = start
+    loop {
+        while at < s.len() && (text.space_at(s, at) > 0 || s.byte(at) == '/') { at += 1 }
+        if at >= s.len() { fail odd("a tag that does not end") }
+        if s.byte(at) == '>' { return at + 1 }
+        let from = at
+        while at < s.len() && text.space_at(s, at) == 0 && s.byte(at) != '/' && s.byte(at) != '>' && s.byte(at) != '=' {
+            let b = s.byte(at)
+            if b == '"' || b == '\'' || b == '<' { fail odd("an attribute with `${s[at..at + 1]}`") }
+            at += 1
+        }
+        let name = text.lower(s[from..at])
+        if name.is_empty() { fail odd("an attribute without a name") }
+        let attr = Attr { name, value: "", from: at, to: at, has_value: false }
+        let next = at
+        while next < s.len() && text.space_at(s, next) > 0 { next += 1 }
+        if next < s.len() && s.byte(next) == '=' {
+            at = next + 1
+            while at < s.len() && text.space_at(s, at) > 0 { at += 1 }
+            if at >= s.len() { fail odd("a tag that does not end") }
+            let q = s.byte(at)
+            attr.has_value = true
+            if q == '"' || q == '\'' {
+                attr.from = at + 1
+                at += 1
+                while at < s.len() && s.byte(at) != q { at += 1 }
+                if at >= s.len() { fail odd("a tag that does not end") }
+                attr.to = at
+                at += 1
+            } else {
+                attr.from = at
+                while at < s.len() && text.space_at(s, at) == 0 && s.byte(at) != '>' {
+                    let b = s.byte(at)
+                    if b == '"' || b == '\'' || b == '<' || b == '=' || b == '`' { fail odd("a value without quotes") }
+                    at += 1
+                }
+                attr.to = at
+            }
+            attr.value = s[attr.from..attr.to].clone()
+        }
+        // The first one counts.
+        let twice = false
+        for a in attrs { if a.name == attr.name { twice = true } }
+        if !twice { attrs.push(move attr) }
+    }
+}
+
+priv fn attr_of(attrs: Vec<Attr>, name: str) -> Option<u64> {
+    for i in 0..attrs.len() { if attrs[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The attributes of an element that are URLs, one after the other.
+priv fn url_attrs(tag: str) -> Vec<str> {
+    match tag {
+        "audio" | "embed" | "img" | "input" | "source" | "track" => ["src"]
+        "image" | "use" => ["href", "xlink:href"]
+        "link" => ["href"]
+        "object" => ["data"]
+        "video" => ["src", "poster"]
+        "meta" => ["content"]
+        _ => []
+    }
+}
+
+priv fn is_meta_url(attrs: Vec<Attr>) -> bool {
+    if attr_of(attrs, "name") is .Some(i) {
+        match text.lower(text.trim(attrs[i].value)) {
+            "msapplication-tileimage" | "msapplication-square70x70logo" | "msapplication-square150x150logo" | "msapplication-wide310x150logo" | "msapplication-square310x310logo" | "msapplication-config" | "twitter:image" => return true
+            _ => ()
+        }
+    }
+    if attr_of(attrs, "property") is .Some(i) {
+        match text.lower(text.trim(attrs[i].value)) {
+            "og:image" | "og:image:url" | "og:image:secure_url" | "og:audio" | "og:audio:secure_url" | "og:video" | "og:video:secure_url" => return true
+            _ => ()
+        }
+    }
+    false
+}
+
+/// `new URL(u, "http://example.com" + document)`, for what Vite does with it here: the path and the
+/// query on this server, or nothing.
+priv fn request_url(u: str, document: str) -> Option<str> {
+    let bare = u[0..text.find(u, "#") ?? u.len()].clone()
+    if bare.is_empty() || url.is_external(bare) || url.is_data(bare) || bare.contains(":") || bare.starts_with("//") { return .None }
+    let end = url.clean_len(bare)
+    if bare.starts_with("?") { return .Some("${url.clean(document)}$bare") }
+    let path = if bare.starts_with("/") { bare[0..end].clone() } else { "${url.dir(url.clean(document))}/${bare[0..end]}" }
+    .Some("${url.normalize(path)}${bare[end..]}")
+}
+
+/// `path` is the URL of the page in the project, `original` what the browser asked for.
+pub fn transform(site: state.Site, path: str, original: str, file: str, given: str) -> Page needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio } fails { state.Unsupported } {
+    let s = put_env(site, given, file)
+    let edits: Vec<Edit> = []
+    let warm: Vec<str> = []
+    let inline: Vec<str> = []
+    let index: u64 = 0
+    let at: u64 = 0
+    let fallback = original != "/" && path == "/index.html"
+    while at < s.len() {
+        let .Some(open) = text.find(s, "<", at) else { break }
+        at = open + 1
+        if at >= s.len() { break }
+        if s[at..].starts_with("!--") {
+            // `<!-->` and `<!--->` are whole comments, and `--!>` is an end too.
+            if s[at + 3..].starts_with(">") || s[at + 3..].starts_with("->") { fail odd("an odd comment") }
+            let .Some(end) = text.find(s, "-->", at + 3) else { fail odd("a comment that does not end") }
+            if s[at + 3..end].contains("--!>") { fail odd("an odd comment") }
+            at = end + 3
+            continue
+        }
+        let b = s.byte(at)
+        if b == '!' {
+            if !same_word(s, at, "!doctype") { fail odd("`<!`") }
+            at = (text.find(s, ">", at) ?? { fail odd("a tag that does not end") }) + 1
+            continue
+        }
+        if b == '?' { at = (text.find(s, ">", at) ?? { fail odd("a tag that does not end") }) + 1; continue }
+        let is_end = b == '/'
+        if is_end { at += 1 }
+        if at >= s.len() || !text.is_word(s.byte(at)) || text.is_digit(s.byte(at)) || s.byte(at) == '_' {
+            if is_end { fail odd("`</`") }
+            // A lonely `<` is a text.
+            continue
+        }
+        let name_at = at
+        while at < s.len() && text.space_at(s, at) == 0 && s.byte(at) != '/' && s.byte(at) != '>' { at += 1 }
+        let tag = text.lower(s[name_at..at])
+        let attrs: Vec<Attr> = []
+        at = read_tag(s, at, mut attrs)?
+        if is_end { continue }
+        if attr_of(attrs, "vite-ignore").is_some() { fail odd("`vite-ignore`") }
+        if attr_of(attrs, "style") is .Some(i) && (attrs[i].value.contains("url(") || attrs[i].value.contains("image-set(")) { fail odd("a `style` with a URL") }
+        if tag == "script" || tag == "style" || tag == "title" || tag == "textarea" || tag == "xmp" || tag == "iframe" || tag == "noembed" || tag == "noframes" || tag == "plaintext" {
+            // Their content is text up to their end.
+            let from = at
+            let end = loop {
+                let .Some(e) = text.find(s, "</", at) else { fail odd("`<$tag>` without an end") }
+                at = e + 2
+                if same_word(s, at, tag) {
+                    let after = at + tag.len()
+                    if after < s.len() && (s.byte(after) == '>' || s.byte(after) == '/' || text.space_at(s, after) > 0) { break e }
+                }
+            }
+            let content: str = s[from..end].clone()
+            let ignored: Vec<Attr> = []
+            at = read_tag(s, end + 2 + tag.len(), mut ignored)?
+            if tag == "style" && (content.contains("url(") || content.contains("image-set(") || content.contains("@import")) { fail odd("a `<style>` with a URL or an import") }
+            if tag != "script" { continue }
+            // `<!--` changes where a script ends.
+            if content.contains("<!--") { fail odd("`<!--` in a script") }
+            let kind = if attr_of(attrs, "type") is .Some(i) { attrs[i].value.clone() } else { "" }
+            if text.lower(kind) == "importmap" { fail odd("an import map") }
+            let is_module = kind == "module"
+            if attr_of(attrs, "src") is .Some(i) {
+                site.visit(attrs[i], path, original, fallback, if is_module { "module" } else { "classic" }, mut edits, mut warm)?
+                continue
+            }
+            if content.is_empty() { continue }
+            if !is_module {
+                if content.contains("import") && content.contains("(") && has_import(content) { fail odd("a script with `import()`") }
+                continue
+            }
+            let own = "$path?html-proxy&index=$index.js"
+            index += 1
+            state.State.put_inline(own, content, maps.of_part(s, from, end, file))
+            inline.push(own.clone())
+            warm.push(own.clone())
+            edits.push(Edit { from: open, to: at, with: "<script type=\"module\" src=\"${text.escape_html(resolve.browser_url(site.config, own))}\"></script>" })
+            continue
+        }
+        if tag == "template" || tag == "select" || tag == "math" { if tag != "template" { fail odd("`<$tag>`") } }
+        for key in ["srcset", "imagesrcset"] {
+            if attr_of(attrs, key).is_some() && ((key == "srcset" && (tag == "img" || tag == "source")) || (key == "imagesrcset" && tag == "link")) { fail odd("`$key`") }
+        }
+        if tag == "meta" && !is_meta_url(attrs) { continue }
+        for key in url_attrs(tag) {
+            if attr_of(attrs, key) is .Some(i) {
+                let kind = if tag == "link" { link_kind(attrs) } else { "" }
+                site.visit(attrs[i], path, original, fallback, kind, mut edits, mut warm)?
+            }
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(s.len() + 128)
+    let done: u64 = 0
+    for e in edits { out.push_str(s[done..e.from]); out.push_str(e.with); done = e.to }
+    out.push_str(s[done..])
+    Page { html: put_client(text.of(move out)), warm, inline }
+}
+
+/// Is there an `import(`?
+priv fn has_import(s: str) -> bool {
+    let from: u64 = 0
+    while text.find(s, "import", from) is .Some(at) {
+        from = at + 6
+        while from < s.len() && text.space_at(s, from) > 0 { from += 1 }
+        if from < s.len() && (s.byte(from) == '(' || s.byte(from) == '/' || s.byte(from) == '.') { return true }
+    }
+    false
+}
+
+/// What the browser fetches a `<link>` as.
+priv fn link_kind(attrs: Vec<Attr>) -> str {
+    let .Some(i) = attr_of(attrs, "rel") else { return "" }
+    let rel = " ${text.lower(attrs[i].value).replace("\n", " ").replace("\t", " ")} "
+    if rel.contains(" modulepreload ") { return "script" }
+    if rel.contains(" stylesheet ") { return "style" }
+    if rel.contains(" preload ") && attr_of(attrs, "as") is .Some(k) { return text.lower(text.trim(attrs[k].value)) }
+    ""
+}
+
+/// `processNodeUrl`
+priv fn state.Site.visit(site: state.Site, a: Attr, path: str, original: str, fallback: bool, kind: str, mut edits: Vec<Edit>, mut warm: Vec<str>) needs { state.State, tools.Native, std.sys.Fs } fails { state.Unsupported } {
+    if a.value.is_empty() { return }
+    let u = a.value.clone()
+    let has_entity = u.contains("&")
+    let relative = u.starts_with(".") || (text.is_word(u.byte(0)) && !u.contains(":"))
+    if (u.starts_with("/") && !u.starts_with("//")) || (relative && fallback) {
+        // `path.posix.join(base, url)`
+        u = url.join(site.config.base, u)
+    }
+    if request_url(u, original) is .Some(asked) {
+        if has_entity { fail odd("a URL with `&`") }
+        let decoded = (try url.decode(asked)).ok() ?? asked.clone()
+        let module = url.unwrap_id(decoded)
+        if kind == "module" || kind == "classic" {
+            if state.State.changed_at(module) is .Some(t) && t > 0 { u = url.inject(u, "t=$t") }
+            if kind == "module" && (url.is_js(decoded) || url.is_css(decoded)) && !resolve.is_public(site, decoded) { warm.push(module.clone()) }
+        }
+        if kind != "classic" && !resolve.is_public(site, decoded) {
+            // A file that the page names may be loaded, wherever it is.
+            let wanted = if kind == "style" && url.is_css(module) && !url.is_direct(module) { url.inject(module, "direct") } else { module }
+            if kind == "module" || kind == "script" || url.is_js(decoded) || url.is_import(decoded) || url.is_css(decoded) {
+                let found = try { resolve.find(site, wanted, "${site.config.root}/index.html")? } catch { state.Unsupported { .. } => .None }
+                if found is .Some(id) { state.State.allow(id); state.State.allow(url.clean(id).to_owned()) }
+            }
+        }
+    }
+    if u != a.value {
+        if !a.has_value { fail odd("a URL without a value") }
+        edits.push(Edit { from: a.from, to: a.to, with: u })
+    }
+}
+
+/// The client, as the first thing in `<head>`: `injectToHead`
+priv fn put_client(s: str) -> str {
+    let tag = "<script type=\"module\" src=\"/@vite/client\"></script>\n"
+    if find_tag(s, "head") is .Some((open, end)) {
+        // The white space in front of it, and one step more
+        let from = open
+        while from > 0 && (s.byte(from - 1) == ' ' || s.byte(from - 1) == '\t') { from -= 1 }
+        let step = if s[from..open].starts_with("\t") { "\t" } else { "  " }
+        return "${s[0..end]}\n${s[from..open]}$step$tag${s[end..]}"
+    }
+    if find_tag(s, "html") is .Some((_, end)) { return "${s[0..end]}\n$tag${s[end..]}" }
+    for i in 0..s.len() { if s.byte(i) == '<' && same_word(s, i, "<!doctype html>") { return "${s[0..i + 15]}\n$tag${s[i + 15..]}" } }
+    "$tag$s"
+}
+
+/// `<name[^>]*>`, in any case: where it starts and ends.
+priv fn find_tag(s: str, name: str) -> Option<(u64, u64)> {
+    let from: u64 = 0
+    while text.find(s, "<", from) is .Some(at) {
+        from = at + 1
+        if same_word(s, at + 1, name) {
+            let .Some(end) = text.find(s, ">", at) else { return .None }
+            return .Some((at, end + 1))
+        }
+    }
+    .None
+}

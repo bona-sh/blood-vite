@@ -35,6 +35,7 @@ pub fn Term.red(t: Term, s: str) -> str { wrap(t, "\u{1b}[31m", "\u{1b}[39m", "\
 pub fn Term.green(t: Term, s: str) -> str { wrap(t, "\u{1b}[32m", "\u{1b}[39m", "\u{1b}[32m", s) }
 pub fn Term.yellow(t: Term, s: str) -> str { wrap(t, "\u{1b}[33m", "\u{1b}[39m", "\u{1b}[33m", s) }
 pub fn Term.blue(t: Term, s: str) -> str { wrap(t, "\u{1b}[34m", "\u{1b}[39m", "\u{1b}[34m", s) }
+pub fn Term.magenta(t: Term, s: str) -> str { wrap(t, "\u{1b}[35m", "\u{1b}[39m", "\u{1b}[35m", s) }
 pub fn Term.cyan(t: Term, s: str) -> str { wrap(t, "\u{1b}[36m", "\u{1b}[39m", "\u{1b}[36m", s) }
 pub fn Term.on_green(t: Term, s: str) -> str { wrap(t, "\u{1b}[42m", "\u{1b}[49m", "\u{1b}[42m", s) }
 

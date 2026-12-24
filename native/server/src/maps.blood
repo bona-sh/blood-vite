@@ -24,20 +24,46 @@ pub fn of_itself(code: str, source: str) -> str {
     out.push_str("],\"sourcesContent\":[")
     text.push_quoted(mut out, code)
     out.push_str("],\"names\":[],\"mappings\":\"")
+    push_words(mut out, code, 0, code.len())
+    out.push_str("\"}")
+    text.of(move out)
+}
+
+/// The map of a script that is a part of `file`, as `new MagicString(whole).snip(from, to)` makes it.
+pub fn of_part(whole: str, from: u64, to: u64, file: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(whole.len() + (to - from) * 3 + 128)
+    out.push_str("{\"version\":3,\"file\":")
+    text.push_quoted(mut out, file)
+    out.push_str(",\"sources\":[")
+    text.push_quoted(mut out, url.base_name(file).to_owned())
+    out.push_str("],\"sourcesContent\":[")
+    text.push_quoted(mut out, whole)
+    out.push_str("],\"names\":[],\"mappings\":\"")
+    push_words(mut out, whole, from, to)
+    out.push_str("\"}")
+    text.of(move out)
+}
+
+/// The mappings of `code[from..to]`, a new one for each word and each other character.
+priv fn push_words(mut out: std.bytes.Bytes, code: str, from: u64, to: u64) {
+    let start = text.pos_at(code, from)
     // The numbers of a mapping are differences to the one before it.
-    let line: i64 = 0
-    let column: i64 = 0
+    let line: i64 = (start.line - 1).to_i64()
+    let column: i64 = start.column.to_i64()
+    // Where the line of the result starts in the line of the source
+    let shift = column
     let said_line: i64 = 0
     let said_column: i64 = 0
     let in_line: i64 = 0
     let in_word = false
     let first = true
-    for i in 0..code.len() {
+    for i in from..to {
         let b = code.byte(i)
         if b == '\n' {
             out.push_byte(';')
             line += 1
             column = 0
+            shift = 0
             in_line = 0
             in_word = false
             first = true
@@ -50,11 +76,11 @@ pub fn of_itself(code: str, source: str) -> str {
         for _ in 0..units {
             if !word || !in_word {
                 if !first { out.push_byte(',') }
-                push_vlq(mut out, column - in_line)
+                push_vlq(mut out, column - shift - in_line)
                 out.push_byte('A')
                 push_vlq(mut out, line - said_line)
                 push_vlq(mut out, column - said_column)
-                in_line = column
+                in_line = column - shift
                 said_line = line
                 said_column = column
                 first = false
@@ -63,8 +89,6 @@ pub fn of_itself(code: str, source: str) -> str {
             column += 1
         }
     }
-    out.push_str("\"}")
-    text.of(move out)
 }
 
 /// The end of a module: its map as a comment.

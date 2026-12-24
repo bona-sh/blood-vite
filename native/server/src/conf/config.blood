@@ -22,6 +22,7 @@ pub struct Config {
     workspace: str
     /// `env`: what `import.meta.env` has, without what `define` adds, each as JavaScript.
     env: Vars
+    env_prefixes: Vec<str>
     /// `define`, each as JavaScript.
     define: Vars
     host: Host
@@ -344,7 +345,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
     let .Object { keys, values } = found.val else { fail found.no("something that is no object") }
     let c = Config {
         root: "", base: "/", mode: mode.clone(), node_env: move node_env, config_file: path.clone(), public_dir: "", cache_dir: "", workspace: ""
-        env: Vars {}, define: Vars {}, host: cli.host.clone(), port: cli.port ?? 5173, strict_port: cli.strict_port ?? false, cors: cli.cors ?? true
+        env: Vars {}, env_prefixes: [], define: Vars {}, host: cli.host.clone(), port: cli.port ?? 5173, strict_port: cli.strict_port ?? false, cors: cli.cors ?? true
         all_hosts: false, allowed_hosts: [], headers: Vars {}, overlay: true, aliases: [], fs_strict: true, fs_allow: [], inline_limit: 4096
         package: "", token: "", forward_console: has_agent(), log_level: cli.log_level ?? term.Level.Info, clear_screen: cli.clear_screen ?? true
         lock: !cli.bypass_lock, cli_mode: cli.mode.clone()
@@ -406,6 +407,7 @@ pub fn load(cli: Cli, cwd: str) -> Config needs { tools.Native, std.sys.Fs, std.
         else if is_dir("${c.root}/node_modules") { "${c.root}/node_modules/.vite" }
         else { "${c.root}/.vite" }
     let user = load_env(resolve_path(c.root, env_dir), c.mode, prefixes)?
+    c.env_prefixes = prefixes.clone()
     for i in 0..user.names.len() { c.env.set(user.names[i], text.quote(user.values[i])) }
     c.env.set("BASE_URL", text.quote(c.base))
     c.env.set("MODE", text.quote(c.mode))

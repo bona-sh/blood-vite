@@ -10,12 +10,19 @@ pub struct Stamp {
     inode: u64
 }
 
+/// The source map of a module.
+pub enum Mapped {
+    /// Nobody made one: whoever sends the code makes one that maps it to itself.
+    Missing
+    /// There is none to be.
+    Empty
+    Json(str)
+}
+
 /// A module as the browser gets it.
 pub struct Built {
-    /// With its map, when it has one
-    body: str
-    /// The map alone, or `""`
-    map: str
+    code: str
+    map: Mapped
     /// Of the code without the map
     etag: str
     is_css: bool

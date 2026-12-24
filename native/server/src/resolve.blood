@@ -1,0 +1,65 @@
+/// Finding the module that is meant, by the plugin of rolldown that Vite uses too.
+namespace resolve
+
+/// Options for `tools.Resolver`: those of Vite's client environment.
+pub fn options(c: conf.Config) -> str {
+    let root = text.quote(c.root)
+    "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":[\"browser\",\"module\",\"jsnext:main\",\"jsnext\"],\"conditions\":[\"module\",\"browser\",\"development|production\"],\"extensions\":[\".mjs\",\".js\",\".mts\",\".ts\",\".jsx\",\".tsx\",\".json\"],\"tryIndex\":true,\"isProduction\":false},\"environmentConsumer\":\"client\",\"environmentName\":\"client\"}"
+}
+
+/// What an alias makes of `spec`, or nothing when none is for it.
+pub fn alias(c: conf.Config, spec: str) -> Option<str> {
+    for a in c.aliases {
+        if spec == a.find || (spec.starts_with(a.find) && spec.byte(a.find.len()) == '/') { return .Some("${a.to}${spec[a.find.len()..]}") }
+    }
+    for name in ["client", "env"] {
+        for slash in ["/", ""] {
+            let start = "$slash@vite/$name"
+            if spec.starts_with(start) { return .Some("/@fs/${replace_start(c.client())}/$name.mjs${spec[start.len()..]}") }
+        }
+    }
+    .None
+}
+
+/// `path.posix.join("/@fs/", path)` has one `/`.
+priv fn replace_start(path: str) -> str { if path.starts_with("/") { path[1..].clone() } else { path.clone() } }
+
+priv fn is_bare(spec: str) -> bool { !spec.starts_with("/") && !spec.starts_with(".") && !spec.starts_with("#") && !spec.contains("\0") }
+
+/// The id of what `spec` means in `importer`, or nothing when it is not there.
+pub fn find(site: state.Site, spec: str, importer: str, kind: tools.Asked = .Import) -> Option<str> needs { tools.Native } fails { state.Unsupported } {
+    let wanted = alias(site.config, spec) ?? spec.clone()
+    // `vite:html-inline-proxy` and `vite:asset` keep what is theirs.
+    if url.is_html_proxy(wanted) { return .Some(wanted) }
+    let found = site.resolver.resolve(wanted, importer, tools.Ask { kind, entry: false, scan: false }) catch {
+        tools.Failed { .. } => fail state.Unsupported { why: "the import `$spec`" }
+    }
+    let .Some(r) = move found else {
+        if (url.is_asset(url.clean(wanted)) || url.has_word(wanted, "url")) && is_public(site, wanted) { return .Some(wanted) }
+        return .None
+    }
+    if r.external != .No { fail state.Unsupported { why: "the external import `$spec`" } }
+    let client = site.config.client()
+    if r.id.starts_with("\0") || r.id.starts_with("__browser-external") || r.id.starts_with("__vite-") { fail state.Unsupported { why: "the import `$spec`" } }
+    if url.in_node_modules(r.id) && !url.is_in(client, url.clean(r.id).to_owned()) {
+        fail state.Unsupported { why: if is_bare(wanted) { "the package `$spec`, which has to be pre-bundled" } else { "`$spec` in node_modules" } }
+    }
+    if is_bare(wanted) && !wanted.starts_with("file:") { fail state.Unsupported { why: "the package `$spec`" } }
+    .Some(r.id.clone())
+}
+
+/// `checkPublicFile`: is it a file of `public/`?
+pub fn is_public(site: state.Site, asked: str) -> bool { asked.starts_with("/") && site.publics.contains(url.clean(asked).to_owned()) }
+
+/// `resolvedIdToModuleUrl`
+pub fn module_url(c: conf.Config, id: str) -> str needs { std.sys.Fs } {
+    if id.starts_with("${c.root}/") { return id[c.root.len()..].clone() }
+    if id.starts_with("/") && (try std.sys.Fs.exists(url.clean(id).to_owned())).ok() == .Some(true) { return "/@fs$id" }
+    id.clone()
+}
+
+/// `moduleUrlToBrowserUrl`: one that a browser can ask for.
+pub fn browser_url(c: conf.Config, module: str) -> str {
+    let u = if module.starts_with(".") || module.starts_with("/") { module.clone() } else { url.wrap_id(module) }
+    if u.starts_with("/") { "${c.base[0..c.base.len() - 1]}$u" } else { u }
+}
