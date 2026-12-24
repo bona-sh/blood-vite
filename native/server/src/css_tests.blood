@@ -1,14 +1,286 @@
 namespace css
 
-test "a plain stylesheet stays as it is, the others are refused" {
-    assert compile("/a.css", "a { b: c }")? == "a { b: c }"
-    for (id, source) in [("/a.scss", ""), ("/a.less", ""), ("/a.module.css", ""), ("/a.css", "@import 'b';"), ("/a.css", "a { background: url(b.png) }")] {
-        assert (try compile(id, source)).is_err()
+priv fn write_file(root: str, name: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$root/$name"
+    std.sys.Fs.make_dir_all(url.dir(path).to_owned())?
+    std.sys.Fs.write(path, std.bytes.of_str(content))?
+}
+
+priv fn test_site(root: str, aliases: Vec<conf.Alias> = []) -> state.Site needs { tools.Native, std.sys.Host } fails { std.sys.IoError, conf.Decline, tools.Failed } {
+    write_file(root, "package.json", "{\"type\":\"module\"}")?
+    write_file(root, "node_modules/vite/package.json", "{\"version\":\"${conf.VERSION}\"}")?
+    write_file(root, "node_modules/vite/dist/client/client.mjs", "import \"@vite/env\";\nconst token = __WS_TOKEN__;\n")?
+    write_file(root, "node_modules/vite/dist/client/env.mjs", "const defines = __DEFINES__;\n")?
+    let c = conf.load(conf.read_cli([])?, root)?
+    c.aliases = aliases.clone()
+    state.Site {
+        config: c.clone(), cwd: c.root.clone(), definer: state.definer(c)?
+        transformer: tools.Transformer.new("{\"cwd\":${text.quote(c.root)},\"jsx\":{\"development\":true}}")?
+        resolver: tools.Resolver.new(resolve.options(c))?, term: term.Term {}, port: 5173, host: "localhost", cli: conf.Cli {}
     }
 }
 
-test "the module of a stylesheet has it as a text" {
+test "check_supported accepts plain CSS, @import, url(), image-set(), and .module.css; refuses preprocessors" {
+    check_supported("/a.css", "a { color: red }")?
+    check_supported("/a.css", "@import './b.css';")?
+    check_supported("/a.css", "a { background: url(b.png); background-image: image-set('a.png' 1x); }")?
+    check_supported("/a.module.css", ".title { color: red }")?
+    for (id, source) in [("/a.scss", ""), ("/a.less", ""), ("/a.styl", ""), ("/a.css", "a { background: data-uri('x.png') }")] {
+        assert (try check_supported(id, source)).is_err()
+    }
+}
+
+test "plain CSS without @import/url()/image-set() stays byte-for-byte untouched even if broken (contract 2.6)" {
+    provide { std.sys.Host, tools.Native } {
+        let dir = std.r#test.TempDir.with_prefix("bv-css-plain")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        let site = test_site(root)?
+        let poller = std.sys.Poll.open()?
+        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+        provide { state.Live(move waker) } {
+            let files: Vec<graph.Stamp> = []
+            let broken_plain = ".broken { color: red"
+            let res = compile(site, "$root/plain.css", broken_plain, mut files)?
+            assert res.code == broken_plain
+            assert res.exports.is_empty()
+            assert res.deps.is_empty()
+        }
+    }
+}
+
+test "@import resolution (relative, nested, alias, package, layer/supports/media, dedup, cycle, comments)" {
+    provide { std.sys.Host, tools.Native } {
+        let dir = std.r#test.TempDir.with_prefix("bv-css-import")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        write_file(root, "src/q.css", ".q { color: blue }\n")?
+        write_file(root, "src/nested/r.css", "@import '../s.css';\n.r { background: url('./pic.png') }\n")?
+        write_file(root, "src/nested/pic.png", "png")?
+        write_file(root, "src/s.css", ".s { color: green }\n")?
+        write_file(root, "src/aliased/a.css", ".aliased { display: flex }\n")?
+        write_file(root, "src/cyc-a.css", "@import './cyc-b.css';\n.ca { color: red }\n")?
+        write_file(root, "src/cyc-b.css", "@import './cyc-a.css';\n.cb { color: blue }\n")?
+        write_file(root, "node_modules/pkg-css/package.json", "{\"name\":\"pkg-css\",\"version\":\"1.0.0\",\"exports\":{\"./style.css\":\"./style.css\"}}")?
+        write_file(root, "node_modules/pkg-css/style.css", ".pkg { margin: 0 }\n")?
+        let site = test_site(root, [conf.Alias { find: "@styles", to: "$root/src/aliased" }])?
+        let poller = std.sys.Poll.open()?
+        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+        provide { state.Live(move waker) } {
+            let source = """
+                @charset "utf-8";
+                /* @import './does-not-exist.css'; */
+                @import 'https://example.com/ext.css';
+                @import './q.css';
+                @import './q.css';
+                @import url('./nested/r.css') screen;
+                @import '@styles/a.css' layer(base);
+                @import 'pkg-css/style.css' supports(display: grid);
+                @layer base, app;
+                .main { content: "@import './also-ignored.css';"; color: red }
+"""
+            let files: Vec<graph.Stamp> = []
+            let res = compile(site, "$root/src/main.css", source, mut files)?
+            assert res.code.starts_with("@charset \"utf-8\";\n@import 'https://example.com/ext.css';\n@layer base, app;\n")
+            assert res.code.contains(".q { color: blue }") && res.code.contains(".s") && res.code.contains(".r")
+            assert res.code.contains("/src/nested/pic.png")
+            assert res.code.contains("@media screen")
+            assert res.code.contains("@layer base") && res.code.contains(".aliased")
+            assert res.code.contains("@supports (display: grid)") && res.code.contains(".pkg")
+            // Duplicate `@import './q.css'` appears only once.
+            let first_q = text.find(res.code, ".q") ?? 0
+            assert text.find(res.code, ".q", first_q + 2).is_none()
+            // All imported files + referenced asset are tracked for stamps and HMR.
+            assert res.deps.contains("$root/src/q.css")
+            assert res.deps.contains("$root/src/nested/r.css")
+            assert res.deps.contains("$root/src/s.css")
+            assert res.deps.contains("$root/src/nested/pic.png")
+            assert res.deps.contains("$root/src/aliased/a.css")
+            assert res.deps.contains("$root/node_modules/pkg-css/style.css")
+            assert files.len() >= 6
+
+            // Cycle safety.
+            let cyc_files: Vec<graph.Stamp> = []
+            let cyc_src = std.sys.Fs.read_text("$root/src/cyc-a.css")?
+            let cyc = compile(site, "$root/src/cyc-a.css", cyc_src, mut cyc_files)?
+            assert cyc.code.contains(".ca") && cyc.code.contains(".cb")
+
+            // Missing `@import` fails with `state.Broken` (`vite:css`).
+            let missing = try { let f: Vec<graph.Stamp> = []; let _ = compile(site, "$root/src/main.css", "@import './nope.css';", mut f)?; "" } catch {
+                state.Broken { plugin, message, .. } => "$plugin: $message"
+                state.Unsupported { why } => "unsupported: $why"
+            }
+            assert missing.starts_with("vite:css:") && missing.contains("./nope.css")
+        }
+    }
+}
+
+test "url() and image-set() rewriting: <4KB SVG inlining, #frag, public, external, data" {
+    provide { std.sys.Host, tools.Native } {
+        let dir = std.r#test.TempDir.with_prefix("bv-css-url")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        write_file(root, "src/small.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>")?
+        write_file(root, "src/pic.png", "png")?
+        write_file(root, "public/pub.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")?
+        let site = test_site(root)?
+        let poller = std.sys.Poll.open()?
+        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+        provide { state.Live(move waker) } {
+            state.State.put_public("/pub.svg", true)
+            let source = """
+                .svg { background: url("./small.svg"); }
+                .svg-frag { background: url("./small.svg#icon"); }
+                .pub { background: url("/pub.svg"); }
+                .frag { background: url(#only); }
+                .ext { background: url(https://example.com/a.png); }
+                .data { background: url("data:image/png;base64,AA=="); }
+                .set { background-image: image-set("./pic.png" 1x, url(./pic.png) 2x); }
+"""
+            let files: Vec<graph.Stamp> = []
+            let res = compile(site, "$root/src/app.css", source, mut files)?
+            assert res.code.contains("data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'")
+            assert res.code.contains("/src/small.svg#icon")
+            assert res.code.contains("/pub.svg")
+            assert res.code.contains("#only")
+            assert res.code.contains("https://example.com/a.png")
+            assert res.code.contains("data:image/png;base64,AA==")
+            assert res.code.contains("image-set(url(\"/src/pic.png\") 1x, url(/src/pic.png) 2x)")
+        }
+    }
+}
+
+test "CSS modules: scoping, :global switches, composes, @value, keyframes, Trap #41, and reserved exports" {
+    provide { std.sys.Host, tools.Native } {
+        let dir = std.r#test.TempDir.with_prefix("bv-css-mod")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        write_file(root, "src/shared.module.css", ".shared { display: flex }\n")?
+        let site = test_site(root)?
+        let poller = std.sys.Poll.open()?
+        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+        provide { state.Live(move waker) } {
+            let source = """
+                @value primary: #ff0000;
+                @keyframes spin { to { rotate: 1turn } }
+                .base { color: primary; animation: spin 1s; grid-template-areas: "hdr"; container-name: side; view-transition-name: vt; }
+                .btn { composes: base; padding: 1px; }
+                .ext { composes: shared from './shared.module.css'; }
+                .glob { composes: container from global; }
+                :global(.g) .a { color: red; }
+                :global .h .i { color: red; }
+                .default { color: red; }
+                .class { color: blue; }
+                .a-b { color: green; }
+"""
+            let files: Vec<graph.Stamp> = []
+            let res = compile(site, "$root/src/App.module.css", source, mut files)?
+            // External composed CSS is prepended and tracked as a dependency.
+            assert res.deps.contains("$root/src/shared.module.css")
+            assert res.code.contains("display: flex")
+            // `:global` selectors stay unscoped.
+            assert res.code.contains(".g ") && res.code.contains(".h .i")
+            // Trap #41: grid, container, and view-transition-name are NOT scoped.
+            assert res.code.contains("grid-template-areas: \"hdr\"")
+            assert res.code.contains("container-name: side")
+            assert res.code.contains("view-transition-name: vt")
+            // `@keyframes spin` IS scoped in both `@keyframes` and `animation`.
+            let spin_scoped: str = ""
+            for e in res.exports { if e.key == "spin" { spin_scoped = e.value.clone() } }
+            assert !spin_scoped.is_empty() && spin_scoped != "spin"
+            assert res.code.contains("@keyframes $spin_scoped")
+            assert res.code.contains(spin_scoped)
+            // `@value` expanded & exported.
+            assert res.exports[0] == Export { key: "primary", value: "#ff0000" }
+            // `composes:` combined properly.
+            let btn_val: str = ""
+            let ext_val: str = ""
+            let glob_val: str = ""
+            for e in res.exports {
+                if e.key == "btn" { btn_val = e.value.clone() }
+                if e.key == "ext" { ext_val = e.value.clone() }
+                if e.key == "glob" { glob_val = e.value.clone() }
+            }
+            assert btn_val.contains(" ") && ext_val.contains(" ") && glob_val.ends_with(" container")
+            // JS module wrapper matches Vite `dataToEsm` and omits `import.meta.hot.accept()`.
+            let js = module_of("$root/src/App.module.css", res.code, res.exports, true)
+            assert js.contains("export const primary = \"#ff0000\";\n")
+            assert js.contains("const _arbitrary0 = ")
+            assert js.contains("\t_arbitrary0 as class\n")
+            assert js.contains("\t\"default\": ")
+            assert js.contains("\t\"a-b\": ")
+            assert !js.contains("import.meta.hot.accept()")
+            assert js.contains("import.meta.hot.prune(() => __vite__removeStyle(__vite__id))")
+        }
+    }
+}
+
+test "the module of a plain stylesheet has it as text and self-accepts" {
     let m = module_of("/a.css", "a::before { content: \"\\201C\" }\n")
     assert m.contains("const __vite__css = \"a::before { content: \\\"\\\\201C\\\" }\\n\"\n")
     assert m.contains("import.meta.hot.accept()\n")
+}
+
+test "HMR graph: editing an @imported CSS file triggers js-update on importer; editing a CSS module propagates to importer" {
+    provide { std.sys.Host, tools.Native } {
+        let dir = std.r#test.TempDir.with_prefix("bv-css-hmr")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        write_file(root, "src/imported.css", ".imp { color: purple; }\n")?
+        write_file(root, "src/main.css", "@import './imported.css';\n.main { color: red; }\n")?
+        write_file(root, "src/b.module.css", ".base { font-weight: bold; }\n")?
+        write_file(root, "src/a.module.css", ".title { composes: base from './b.module.css'; color: green; }\n")?
+        let site = test_site(root)?
+        let poller = std.sys.Poll.open()?
+        let waker = poller.waker(std.sys.Token { raw: http.WAKE })?
+        provide { state.Live(move waker) } {
+            // Link main.css -> imported.css (main.css is self-accepting plain CSS)
+            let main_id = "$root/src/main.css"
+            let imp_id = "$root/src/imported.css"
+            let _ = state.State.enter("/src/main.css", main_id, false)
+            let files: Vec<graph.Stamp> = []
+            let compiled = compile(site, main_id, std.sys.Fs.read_text(main_id)?, mut files)?
+            assert compiled.deps.contains(imp_id)
+            let dep_urls: Vec<str> = []
+            for d in compiled.deps {
+                let u = resolve.module_url(site.config, d)
+                let _ = state.State.enter(u, d, true)
+                dep_urls.push(u)
+            }
+            let _ = state.State.link(main_id, dep_urls, [], [], true, 1000)
+            let eff = state.State.change(.Update, imp_id, "src/imported.css", 2000)
+            match eff {
+                .Update { paths, .. } => assert paths.contains("/src/main.css")
+                _ => assert false
+            }
+
+            // Link Card.tsx (self-accepting React component) -> a.module.css (not self-accepting) -> b.module.css
+            let card_id = "$root/src/Card.tsx"
+            let a_id = "$root/src/a.module.css"
+            let b_id = "$root/src/b.module.css"
+            let _ = state.State.enter("/src/Card.tsx", card_id, false)
+            let _ = state.State.enter("/src/a.module.css", a_id, false)
+            let _ = state.State.link(card_id, ["/src/a.module.css"], ["/src/a.module.css"], [], true, 2100)
+            let mfiles: Vec<graph.Stamp> = []
+            let mcomp = compile(site, a_id, std.sys.Fs.read_text(a_id)?, mut mfiles)?
+            assert mcomp.deps.contains(b_id)
+            let mdeps: Vec<str> = []
+            for d in mcomp.deps {
+                let u = resolve.module_url(site.config, d)
+                let _ = state.State.enter(u, d, true)
+                mdeps.push(u)
+            }
+            let _ = state.State.link(a_id, mdeps, [], [], false, 2200)
+            // Editing a.module.css updates Card.tsx!
+            match state.State.change(.Update, a_id, "src/a.module.css", 3000) {
+                .Update { paths, .. } => assert paths.contains("/src/Card.tsx")
+                _ => assert false
+            }
+            // Editing composed b.module.css ALSO updates Card.tsx!
+            match state.State.change(.Update, b_id, "src/b.module.css", 4000) {
+                .Update { paths, .. } => assert paths.contains("/src/Card.tsx")
+                _ => assert false
+            }
+        }
+    }
 }

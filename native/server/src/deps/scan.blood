@@ -196,7 +196,7 @@ priv fn Scan.look_at(mut s: Scan, spec: str, importer: str, kind: tools.Asked) n
     if url.is_css(spec) {
         if s.resolve(spec, importer, kind)? is .Some(id) && id.starts_with("/") {
             let source = (try std.sys.Fs.read_text(url.clean(id).to_owned())).ok() ?? ""
-            let _ = css.compile(id, source) catch { state.Unsupported { why } => { s.strange = why; return } }
+            css.check_supported(id, source) catch { state.Unsupported { why } => { s.strange = why; return } }
         }
         return
     }

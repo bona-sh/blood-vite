@@ -1,19 +1,1325 @@
-/// Stylesheets: what PostCSS does for Vite, and the JavaScript around the result.
+/// Stylesheets: `@import` inlining, `url()` / `image-set()` rewriting, CSS Modules, and the
+/// JavaScript wrapper around the result.
 namespace css
 
-/// What a stylesheet becomes in a page. `source` has no byte order mark any more.
-pub fn compile(id: str, source: str) -> str fails { state.Unsupported } {
-    let language = url.css_language(id) ?? "css"
-    if language != "css" { fail state.Unsupported { why: "a .$language file" } }
-    if url.is_css_module(id) { fail state.Unsupported { why: "CSS modules (${url.base_name(url.clean(id))})" } }
-    // For these Vite reads the stylesheet.
-    for part in ["@import", "url(", "image-set(", "data-uri("] {
-        if source.contains(part) { fail state.Unsupported { why: "`$part` in ${url.base_name(url.clean(id))}" } }
-    }
-    source.clone()
+/// One exported binding of a CSS module (`key` -> class names or `@value` text).
+@derive(Eq, Show)
+pub struct Export {
+    key: str
+    value: str
 }
 
-/// The module that puts a stylesheet into the page. The hot context comes from the import analysis.
-pub fn module_of(id: str, content: str) -> str {
-    "import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\"\nconst __vite__id = ${text.quote(id)}\nconst __vite__css = ${text.quote(content)}\n__vite__updateStyle(__vite__id, __vite__css)\nimport.meta.hot.accept()\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
+/// The result of compiling a stylesheet.
+pub struct Compiled {
+    code: str
+    exports: Vec<Export>
+    /// Additional files read (`@import`, `composes`, `url()` assets), for module-graph HMR.
+    deps: Vec<str>
+}
+
+/// Lightweight check used by `deps.survey` (without `state.State`): does this stylesheet need Node?
+pub fn check_supported(id: str, source: str) fails { state.Unsupported } {
+    let language = url.css_language(id) ?? "css"
+    if language != "css" { fail state.Unsupported { why: "a .$language file" } }
+    if contains_ci(source, "data-uri(") { fail state.Unsupported { why: "`data-uri(` in ${url.base_name(url.clean(id))}" } }
+    if url.is_css_module(id) && has_value_from(source) { fail state.Unsupported { why: "`@value ... from` in ${url.base_name(url.clean(id))}" } }
+}
+
+/// What a stylesheet becomes in a page. Plain CSS that needs nothing stays byte-for-byte untouched
+/// (even if broken, per contract §2.6).
+pub fn compile(site: state.Site, id: str, source: str, mut files: Vec<graph.Stamp>) -> Compiled needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+    check_supported(id, source)?
+    let is_module = url.is_css_module(id)
+    let needs_import = contains_ci(source, "@import")
+    let needs_url = contains_ci(source, "url(") || contains_ci(source, "image-set(")
+    if !is_module && !needs_import && !needs_url {
+        return Compiled { code: source.clone(), exports: [], deps: [] }
+    }
+    let file = url.clean(id).to_owned()
+    let clean_source = strip_bom(source)
+    let ctx = Ctx {
+        site: site.clone()
+        charset: ""
+        external_imports: []
+        layer_decls: []
+        seen_imports: Set.new()
+        stack: [file.clone()]
+        files: files.clone()
+        seen_files: Set.new()
+        deps: []
+        seen_deps: Set.new()
+        resolved_urls: Set.new()
+        composed_css: []
+        composed_exports: Map.new()
+    }
+    for s in files { let _ = ctx.seen_files.insert(s.path.clone()) }
+    let compiled = if is_module {
+        compile_module(mut ctx, file, clean_source)?
+    } else {
+        let body = compile_plain(mut ctx, file, clean_source)?
+        Compiled { code: assemble(ctx.charset, ctx.external_imports, ctx.layer_decls, body), exports: [], deps: [] }
+    }
+    files = ctx.files
+    Compiled { code: compiled.code, exports: compiled.exports, deps: ctx.deps }
+}
+
+/// The module that puts a stylesheet into the page.
+pub fn module_of(id: str, content: str, exports: Vec<Export> = [], is_module: bool = false) -> str {
+    let body = if is_module { exports_to_esm(exports) } else { "import.meta.hot.accept()" }
+    "import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from \"/@vite/client\"\nconst __vite__id = ${text.quote(id)}\nconst __vite__css = ${text.quote(content)}\n__vite__updateStyle(__vite__id, __vite__css)\n$body\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
+}
+
+/// Vite's `dataToEsm(modules, { namedExports: true, preferConst: true })` for CSS module exports.
+pub fn exports_to_esm(exports: Vec<Export>) -> str {
+    let out = std.bytes.Bytes.new()
+    let arbitrary: Vec<(str, str)> = []
+    let props: Vec<str> = []
+    for e in exports {
+        if is_js_ident(e.key) {
+            if e.key == "default" {
+                props.push("\t\"default\": ${text.quote(e.value)}")
+            } else if is_js_reserved(e.key) {
+                let alias = "_arbitrary${arbitrary.len()}"
+                out.push_str("const $alias = ${text.quote(e.value)};\n")
+                arbitrary.push((alias, e.key.clone()))
+                props.push("\t${text.quote(e.key)}: ${text.quote(e.value)}")
+            } else {
+                out.push_str("export const ${e.key} = ${text.quote(e.value)};\n")
+                props.push("\t${e.key}: ${e.key}")
+            }
+        } else {
+            props.push("\t${text.quote(e.key)}: ${text.quote(e.value)}")
+        }
+    }
+    if !arbitrary.is_empty() {
+        out.push_str("export {\n")
+        for i in 0..arbitrary.len() {
+            let (alias, name) = arbitrary[i].clone()
+            out.push_str("\t$alias as $name")
+            if i + 1 < arbitrary.len() { out.push_byte(',') }
+            out.push_byte('\n')
+        }
+        out.push_str("};\n")
+    }
+    if props.is_empty() {
+        out.push_str("export default {};\n")
+    } else {
+        out.push_str("export default {\n")
+        for i in 0..props.len() {
+            out.push_str(props[i])
+            if i + 1 < props.len() { out.push_byte(',') }
+            out.push_byte('\n')
+        }
+        out.push_str("};\n")
+    }
+    text.of(move out)
+}
+
+priv struct Ctx {
+    site: state.Site
+    charset: str
+    external_imports: Vec<str>
+    layer_decls: Vec<str>
+    seen_imports: Set<str>
+    stack: Vec<str>
+    files: Vec<graph.Stamp>
+    seen_files: Set<str>
+    deps: Vec<str>
+    seen_deps: Set<str>
+    resolved_urls: Set<str>
+    composed_css: Vec<str>
+    composed_exports: Map<str, Vec<Export>>
+}
+
+priv fn Ctx.record_file(mut ctx: Ctx, file: str) needs { std.sys.Fs } {
+    if ctx.seen_deps.insert(file.clone()) { ctx.deps.push(file.clone()) }
+    if ctx.seen_files.insert(file.clone()) {
+        if serve.stamp_of(file) is .Some(s) { ctx.files.push(s) }
+    }
+}
+
+priv fn strip_bom(s: str) -> str { if s.starts_with("\u{feff}") { s[3..].clone() } else { s.clone() } }
+
+priv fn assemble(charset: str, external_imports: Vec<str>, layer_decls: Vec<str>, body: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(body.len() + 64)
+    if !charset.is_empty() { out.push_str(charset); out.push_byte('\n') }
+    for imp in external_imports { out.push_str(imp); out.push_byte('\n') }
+    for lay in layer_decls { out.push_str(lay); out.push_byte('\n') }
+    out.push_str(body)
+    text.of(move out)
+}
+
+/// Processes a non-module stylesheet: resolves and inlines `@import`s, validates syntax with
+/// lightningcss, and rewrites `url()` / `image-set()` in place so original CSS formatting and
+/// colors (like `blue` vs `#00f`) are preserved verbatim.
+priv fn compile_plain(mut ctx: Ctx, file: str, source: str) -> str needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+    let parts = split_imports(mut ctx, file, source)?
+    let out = std.bytes.Bytes.with_capacity(source.len() + 64)
+    let after_import = false
+    for part in parts {
+        match part {
+            .Imported(css_text) => {
+                out.push_str(css_text)
+                if !css_text.is_empty() && !css_text.ends_with("\n") { out.push_byte('\n') }
+                after_import = true
+            }
+            .Own(chunk) => {
+                let text_chunk = if after_import {
+                    if chunk.starts_with("\r\n") { chunk[2..].clone() }
+                    else if chunk.starts_with("\n") { chunk[1..].clone() }
+                    else { chunk.clone() }
+                } else { chunk.clone() }
+                after_import = false
+                if text.trim(text_chunk).is_empty() { continue }
+                // Validate CSS syntax with lightningcss (catches unclosed blocks, bad strings, etc.).
+                validate_css(ctx.site, file, text_chunk)?
+                let rewritten = if contains_ci(text_chunk, "url(") || contains_ci(text_chunk, "image-set(") {
+                    rewrite_urls_in_place(mut ctx, file, text_chunk)
+                } else {
+                    text_chunk
+                }
+                out.push_str(rewritten)
+            }
+        }
+    }
+    text.of(move out)
+}
+
+/// Validates CSS syntax via lightningcss without altering formatting.
+priv fn validate_css(site: state.Site, file: str, source: str) needs { tools.Native } fails { state.Broken, state.Unsupported } {
+    let root = text.quote(site.config.root)
+    let opts = "{\"projectRoot\":$root,\"minify\":false,\"analyzeDependencies\":{\"preserveImports\":true}}"
+    let _ = tools.lightningcss(file, source, opts) catch {
+        tools.Failed { why: .Refused, problems } => fail lightning_error(file, source, problems)
+        tools.Failed { .. } => fail state.Unsupported { why: "lightningcss failed on ${url.base_name(file)}" }
+    }
+}
+
+/// Comment-safe and string-safe in-place rewriting of `url(...)` and `image-set(...)` for plain CSS,
+/// preserving all original CSS formatting and color tokens.
+priv fn rewrite_urls_in_place(mut ctx: Ctx, file: str, source: str) -> str needs { state.State, tools.Native, std.sys.Fs } {
+    let out = std.bytes.Bytes.with_capacity(source.len() + 32)
+    let i: u64 = 0
+    let n = source.len()
+    while i < n {
+        let b = source.byte(i)
+        if b == '/' && i + 1 < n && source.byte(i + 1) == '*' {
+            let end = skip_comment(source, i)
+            out.push_str_range(source, i, end - i)
+            i = end
+            continue
+        }
+        if b == '"' || b == '\'' {
+            let end = skip_string(source, i)
+            out.push_str_range(source, i, end - i)
+            i = end
+            continue
+        }
+        if starts_ci(source, i, "url(") && (i == 0 || !is_ident_char(source.byte(i - 1))) {
+            if find_matching_paren(source, i + 3) is .Some(close) {
+                let matched = source[i..close + 1].clone()
+                let raw = text.trim(source[i + 4..close]).to_owned()
+                out.push_str(rewrite_one_url(mut ctx, file, raw, matched))
+                i = close + 1
+                continue
+            }
+        }
+        if (starts_ci(source, i, "image-set(") || starts_ci(source, i, "-webkit-image-set(")) && (i == 0 || !is_ident_char(source.byte(i - 1))) {
+            let open = text.find(source, "(", i) ?? i
+            if find_matching_paren(source, open) is .Some(close) {
+                out.push_str_range(source, i, open + 1 - i)
+                out.push_str(rewrite_image_set_args(mut ctx, file, source[open + 1..close].clone()))
+                out.push_byte(')')
+                i = close + 1
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    text.of(move out)
+}
+
+priv fn rewrite_one_url(mut ctx: Ctx, file: str, raw: str, matched: str) -> str needs { state.State, tools.Native, std.sys.Fs } {
+    if raw.is_empty() { return matched.clone() }
+    let wrap: str = ""
+    let unquoted = raw.clone()
+    let b0 = raw.byte(0)
+    if (b0 == '"' || b0 == '\'') && raw.len() >= 2 && raw.byte(raw.len() - 1) == b0 {
+        wrap = raw[0..1].clone()
+        unquoted = raw[1..raw.len() - 1].clone()
+    }
+    if skip_url(unquoted) { return matched.clone() }
+    let cleaned = unescape_css_url(unquoted)
+    let resolved = resolve_css_url(mut ctx, cleaned, file)
+    if resolved == cleaned { return matched.clone() }
+    format_url_call(resolved, wrap)
+}
+
+priv fn unescape_css_url(s: str) -> str {
+    if !s.contains("\\") { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '\\' && i + 1 < s.len() && !text.is_word(s.byte(i + 1)) {
+            out.push_byte(s.byte(i + 1))
+            i += 2
+            continue
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    text.of(move out)
+}
+
+priv fn format_url_call(new_url: str, given_wrap: str) -> str {
+    let wrap = given_wrap.clone()
+    if wrap.is_empty() && (new_url != url.encode(new_url) || new_url.contains(")") || new_url.contains("'") || new_url.contains("\"") || new_url.contains(" ")) {
+        wrap = "\""
+    }
+    if wrap == "'" && new_url.contains("'") { wrap = "\"" }
+    let final_url = if wrap == "\"" && new_url.contains("\"") { new_url.replace("\"", "\\\"") } else { new_url.clone() }
+    "url($wrap$final_url$wrap)"
+}
+
+/// Rewrites comma-separated entries inside `image-set(...)`.
+priv fn rewrite_image_set_args(mut ctx: Ctx, file: str, args: str) -> str needs { state.State, tools.Native, std.sys.Fs } {
+    let out = std.bytes.Bytes.with_capacity(args.len() + 32)
+    let start: u64 = 0
+    let i: u64 = 0
+    let paren: u64 = 0
+    let n = args.len()
+    while i <= n {
+        if i < n {
+            let b = args.byte(i)
+            if b == '/' && i + 1 < n && args.byte(i + 1) == '*' { i = skip_comment(args, i); continue }
+            if b == '"' || b == '\'' { i = skip_string(args, i); continue }
+            if b == '(' { paren += 1; i += 1; continue }
+            if b == ')' { if paren > 0 { paren -= 1 }; i += 1; continue }
+            if !(paren == 0 && b == ',') { i += 1; continue }
+        }
+        let seg = args[start..i].clone()
+        out.push_str(rewrite_image_set_entry(mut ctx, file, seg))
+        if i < n { out.push_byte(',') }
+        i += 1
+        start = i
+    }
+    text.of(move out)
+}
+
+priv fn rewrite_image_set_entry(mut ctx: Ctx, file: str, seg: str) -> str needs { state.State, tools.Native, std.sys.Fs } {
+    let ws = skip_ws_comments(seg, 0)
+    if ws >= seg.len() { return seg.clone() }
+    let lead = seg[0..ws].clone()
+    if starts_ci(seg, ws, "url(") {
+        if find_matching_paren(seg, ws + 3) is .Some(close) {
+            let matched = seg[ws..close + 1].clone()
+            let raw = text.trim(seg[ws + 4..close]).to_owned()
+            return "$lead${rewrite_one_url(mut ctx, file, raw, matched)}${seg[close + 1..]}"
+        }
+    }
+    if seg.byte(ws) == '"' || seg.byte(ws) == '\'' {
+        if read_quoted(seg, ws) is .Some((unquoted, next)) {
+            if !skip_url(unquoted) {
+                let cleaned = unescape_css_url(unquoted)
+                let resolved = resolve_css_url(mut ctx, cleaned, file)
+                if resolved != cleaned {
+                    let wrap = seg[ws..ws + 1].clone()
+                    return "$lead${format_url_call(resolved, wrap)}${seg[next..]}"
+                }
+            }
+        }
+    }
+    seg.clone()
+}
+
+/// Processes a CSS module (`.module.css`): inlines `@import`, expands `@value` and switch-style
+/// `:global`/`:local`, compiles with lightningcss CSS Modules, resolves `composes: ... from "..."`,
+/// rewrites `url()`/`image-set()`, and returns scoped CSS + ordered exports.
+priv fn compile_module(mut ctx: Ctx, file: str, source: str) -> Compiled needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+    let parts = split_imports(mut ctx, file, source)?
+    let combined = std.bytes.Bytes.with_capacity(source.len() + 64)
+    for part in parts {
+        match part {
+            .Imported(css_text) => {
+                combined.push_str(css_text)
+                if !css_text.is_empty() && !css_text.ends_with("\n") { combined.push_byte('\n') }
+            }
+            .Own(chunk) => combined.push_str(chunk)
+        }
+    }
+    let merged = text.of(move combined)
+    let values: Vec<Export> = []
+    let expanded = expand_values(merged, mut values)
+    let normalized = rewrite_global_switches(expanded)
+    let transformed = transform_chunk(mut ctx, file, normalized, true)?
+
+    // Parse exports and resolve `composes: ... from "..."`.
+    let code = transformed.code
+    let raw_exports = parse_module_exports(transformed.found)
+    let resolved_exports: Vec<Export> = []
+    let keyframe_exports: Vec<Export> = []
+    let keyframe_pairs: Vec<(str, str)> = []
+
+    // Preserve `@value` exports first (in declaration order).
+    for v in values { resolved_exports.push(v.clone()) }
+
+    // Sort class/id/keyframe exports by first appearance in generated CSS (source order).
+    let positioned: Vec<(u64, RawExport)> = []
+    for raw in raw_exports {
+        let pos = text.find(code, raw.scoped) ?? std.u64.MAX
+        positioned.push((pos, raw.clone()))
+    }
+    positioned.sort_by { a, b =>
+        if a.0 < b.0 { .Less }
+        else if a.0 > b.0 { .Greater }
+        else if a.1.key < b.1.key { .Less }
+        else if a.1.key > b.1.key { .Greater }
+        else { .Equal }
+    }
+
+    let before_count = ctx.composed_css.len()
+    for (_, raw) in positioned {
+        let value = raw.scoped.clone()
+        for c in raw.composes {
+            match c {
+                .Local(name) => { value.push(" "); value.push(name) }
+                .Global(name) => { value.push(" "); value.push(name) }
+                .Dependency { name, specifier } => {
+                    let dep_exports = resolve_composed_module(mut ctx, file, specifier, source)?
+                    let found_val: Option<str> = .None
+                    for de in dep_exports { if de.key == name { found_val = .Some(de.value.clone()); break } }
+                    if found_val is .Some(v) { value.push(" "); value.push(v) }
+                }
+            }
+        }
+        if is_keyframe_in(code, raw.scoped) {
+            keyframe_pairs.push((raw.key.clone(), raw.scoped.clone()))
+            keyframe_exports.push(Export { key: raw.key.clone(), value })
+        } else {
+            resolved_exports.push(Export { key: raw.key.clone(), value })
+        }
+    }
+    // Vite/postcss-modules exports `@keyframes` after class/id selectors.
+    for kf in keyframe_exports { resolved_exports.push(kf.clone()) }
+
+    if !keyframe_pairs.is_empty() {
+        code = rewrite_keyframe_refs(code, keyframe_pairs)
+    }
+
+    // Prepend any newly composed external CSS modules before this module's CSS.
+    let prefix = std.bytes.Bytes.new()
+    for i in before_count..ctx.composed_css.len() {
+        prefix.push_str(ctx.composed_css[i])
+        if !ctx.composed_css[i].is_empty() && !ctx.composed_css[i].ends_with("\n") { prefix.push_byte('\n') }
+    }
+    let body = "${text.of(move prefix)}$code"
+    let full = assemble(ctx.charset, ctx.external_imports, ctx.layer_decls, body)
+    Compiled { code: full, exports: resolved_exports, deps: [] }
+}
+
+priv fn resolve_composed_module(mut ctx: Ctx, importer: str, spec: str, importer_source: str) -> Vec<Export> needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+    let .Some(target) = resolve_css_import(ctx.site, spec, importer) else {
+        let at = text.find(importer_source, spec) ?? 0
+        fail css_broken(importer, importer_source, "Failed to find '$spec' from '$importer'", at)
+    }
+    if ctx.composed_exports.lookup(target) is .Some(cached) { return cached }
+    if ctx.stack.contains(target) { return [] }
+    let lang = url.css_language(target) ?? "css"
+    if lang != "css" { fail state.Unsupported { why: "a .$lang file" } }
+    let dep_source = std.sys.Fs.read_text(target) catch { _ => {
+        let at = text.find(importer_source, spec) ?? 0
+        fail css_broken(importer, importer_source, "Failed to load '$spec' from '$importer'", at)
+    } }
+    state.State.allow(target)
+    ctx.record_file(target)
+    ctx.stack.push(target.clone())
+    let sub = Ctx {
+        site: ctx.site.clone()
+        charset: ""
+        external_imports: []
+        layer_decls: []
+        seen_imports: ctx.seen_imports.clone()
+        stack: ctx.stack.clone()
+        files: ctx.files.clone()
+        seen_files: ctx.seen_files.clone()
+        deps: ctx.deps.clone()
+        seen_deps: ctx.seen_deps.clone()
+        resolved_urls: ctx.resolved_urls.clone()
+        composed_css: []
+        composed_exports: ctx.composed_exports.clone()
+    }
+    let compiled = compile_module(mut sub, target, strip_bom(dep_source))?
+    let _ = try ctx.stack.pop()
+    ctx.files = sub.files
+    ctx.seen_files = sub.seen_files
+    ctx.deps = sub.deps
+    ctx.seen_deps = sub.seen_deps
+    ctx.resolved_urls = sub.resolved_urls
+    ctx.composed_exports = sub.composed_exports
+    ctx.composed_css.push(compiled.code)
+    ctx.composed_exports.insert(target, compiled.exports.clone())
+    compiled.exports
+}
+
+priv struct ChunkResult {
+    code: str
+    found: str
+}
+
+/// Runs lightningcss on one CSS chunk and rewrites all `url()` / `image-set()` dependencies.
+priv fn transform_chunk(mut ctx: Ctx, file: str, source: str, is_module: bool) -> ChunkResult needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+    let root = text.quote(ctx.site.config.root)
+    let modules_opt = if is_module {
+        ",\"cssModules\":{\"pattern\":\"_[local]_[hash]\",\"animation\":true,\"grid\":false,\"container\":false,\"customIdents\":false,\"dashedIdents\":false}"
+    } else {
+        ""
+    }
+    let opts = "{\"projectRoot\":$root,\"minify\":false,\"analyzeDependencies\":{\"preserveImports\":true}$modules_opt}"
+    let res = tools.lightningcss(file, source, opts) catch {
+        tools.Failed { why: .Refused, problems } => fail lightning_error(file, source, problems)
+        tools.Failed { .. } => fail state.Unsupported { why: "lightningcss failed on ${url.base_name(file)}" }
+    }
+    let code = rewrite_deps(mut ctx, file, res.code, res.found)
+    ChunkResult { code, found: res.found }
+}
+
+/// Replaces lightningcss URL placeholders in `code` using `found.dependencies`.
+priv fn rewrite_deps(mut ctx: Ctx, file: str, code: str, found_json: str) -> str needs { state.State, tools.Native, std.sys.Fs } {
+    if found_json.is_empty() { return code.clone() }
+    let v = (try std.json.Value.parse(found_json)).ok() ?? { return code.clone() }
+    let .Some(deps_val) = v.get_view("dependencies") else { return code.clone() }
+    if deps_val.is_null() { return code.clone() }
+    let out = code.clone()
+    let done: Set<str> = Set.new()
+    for i in 0..deps_val.len() {
+        let .Some(dep) = deps_val.at_view(i) else { continue }
+        let kind = if dep.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+        let placeholder = if dep.get_view("placeholder") is .Some(p) { p.as_str() ?? "" } else { "" }
+        let raw_url = if dep.get_view("url") is .Some(u) { u.as_str() ?? "" } else { "" }
+        if placeholder.is_empty() || !done.insert(placeholder.clone()) { continue }
+        if kind == "url" {
+            let resolved = resolve_css_url(mut ctx, raw_url, file)
+            out = out.replace(placeholder, resolved.replace("\"", "\\\""))
+        } else if kind == "import" {
+            out = out.replace(placeholder, raw_url.replace("\"", "\\\""))
+        }
+    }
+    out
+}
+
+priv enum Part {
+    Imported(str)
+    Own(str)
+}
+
+/// Scans top-level `@charset`, `@layer <names>;`, and `@import ...;` statements, inlining local
+/// `@import`s recursively in order while preserving external `@import`s, comments, and strings.
+priv fn split_imports(mut ctx: Ctx, file: str, source: str) -> Vec<Part> needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+    let parts: Vec<Part> = []
+    let own = std.bytes.Bytes.new()
+    let depth: u64 = 0
+    let i: u64 = 0
+    let n = source.len()
+    while i < n {
+        let b = source.byte(i)
+        if b == '/' && i + 1 < n && source.byte(i + 1) == '*' {
+            let end = skip_comment(source, i)
+            own.push_str_range(source, i, end - i)
+            i = end
+            continue
+        }
+        if b == '"' || b == '\'' {
+            let end = skip_string(source, i)
+            own.push_str_range(source, i, end - i)
+            i = end
+            continue
+        }
+        if b == '{' { depth += 1; own.push_byte(b); i += 1; continue }
+        if b == '}' { if depth > 0 { depth -= 1 }; own.push_byte(b); i += 1; continue }
+        if depth == 0 && b == '@' {
+            if starts_ci(source, i, "@charset") && (i + 8 >= n || !is_ident_char(source.byte(i + 8))) {
+                let end = find_stmt_end(source, i + 8)
+                let stmt = source[i..end].clone()
+                if ctx.charset.is_empty() && stmt.ends_with(";") { ctx.charset = stmt }
+                i = end
+                continue
+            }
+            if starts_ci(source, i, "@layer") && (i + 6 >= n || !is_ident_char(source.byte(i + 6))) {
+                if is_layer_statement(source, i + 6) is .Some(end) {
+                    ctx.layer_decls.push(source[i..end].clone())
+                    i = end
+                    continue
+                }
+            }
+            if starts_ci(source, i, "@import") && (i + 7 >= n || !is_ident_char(source.byte(i + 7))) {
+                let end = find_stmt_end(source, i + 7)
+                let stmt = source[i..end].clone()
+                if parse_import_stmt(stmt) is .Some(parsed) {
+                    if url.is_external(parsed.spec) || url.is_data(parsed.spec) {
+                        ctx.external_imports.push(stmt)
+                    } else {
+                        if !own.is_empty() {
+                            parts.push(.Own(text.of(move own)))
+                            own = std.bytes.Bytes.new()
+                        }
+                        let inlined = inline_import(mut ctx, file, source, i, parsed)?
+                        if !inlined.is_empty() { parts.push(.Imported(inlined)) }
+                    }
+                    i = end
+                    continue
+                }
+            }
+        }
+        own.push_byte(b)
+        i += 1
+    }
+    if !own.is_empty() { parts.push(.Own(text.of(move own))) }
+    parts
+}
+
+priv struct ImportStmt {
+    spec: str
+    layer: Option<str>
+    supports: str
+    media: str
+}
+
+/// Parses `@import (url(...)|"..."|'...') [layer | layer(name)] [supports(...)] [media];`.
+priv fn parse_import_stmt(stmt: str) -> Option<ImportStmt> {
+    if !stmt.ends_with(";") { return .None }
+    let body: str = stmt[0..stmt.len() - 1].clone()
+    let i = skip_ws_comments(body, 7)
+    if i >= body.len() { return .None }
+    let spec: str = ""
+    if starts_ci(body, i, "url(") {
+        i = skip_ws_comments(body, i + 4)
+        if i >= body.len() { return .None }
+        if body.byte(i) == '"' || body.byte(i) == '\'' {
+            let (s, next) = read_quoted(body, i)?
+            spec = s
+            i = skip_ws_comments(body, next)
+            if i >= body.len() || body.byte(i) != ')' { return .None }
+            i += 1
+        } else {
+            let start = i
+            while i < body.len() && body.byte(i) != ')' { i += 1 }
+            if i >= body.len() { return .None }
+            spec = text.trim(body[start..i]).to_owned()
+            i += 1
+        }
+    } else if body.byte(i) == '"' || body.byte(i) == '\'' {
+        let (s, next) = read_quoted(body, i)?
+        spec = s
+        i = next
+    } else {
+        return .None
+    }
+    // Parse optional layer / supports / media conditions.
+    let layer: Option<str> = .None
+    let supports: str = ""
+    i = skip_ws_comments(body, i)
+    if starts_ci(body, i, "layer") {
+        let after = i + 5
+        if after < body.len() && body.byte(after) == '(' {
+            let end = find_matching_paren(body, after)?
+            layer = .Some(text.trim(body[after + 1..end]).to_owned())
+            i = skip_ws_comments(body, end + 1)
+        } else if after >= body.len() || !is_ident_char(body.byte(after)) {
+            layer = .Some("")
+            i = skip_ws_comments(body, after)
+        }
+    }
+    if starts_ci(body, i, "supports(") {
+        let open = i + 8
+        let end = find_matching_paren(body, open)?
+        let inner = text.trim(body[open + 1..end]).to_owned()
+        supports = format_supports(inner)
+        i = skip_ws_comments(body, end + 1)
+    }
+    let media = strip_comments(body[i..].clone())
+    .Some(ImportStmt { spec, layer, supports, media: text.trim(media).to_owned() })
+}
+
+priv fn format_supports(inner: str) -> str {
+    if inner.is_empty() { return "" }
+    let low = text.lower(inner)
+    if inner.starts_with("(") || low.starts_with("not ") || low.starts_with("not(") || low.starts_with("selector(") || low.starts_with("font-tech(") || low.starts_with("font-format(") {
+        inner.clone()
+    } else {
+        "($inner)"
+    }
+}
+
+priv fn inline_import(mut ctx: Ctx, importer: str, importer_source: str, at: u64, imp: ImportStmt) -> str needs { state.State, tools.Native, std.sys.Fs } fails { state.Broken, state.Unsupported } {
+    let .Some(target) = resolve_css_import(ctx.site, imp.spec, importer) else {
+        fail css_broken(importer, importer_source, "Failed to find '${imp.spec}' from '$importer'", at)
+    }
+    let lang = url.css_language(target) ?? "css"
+    if lang != "css" { fail state.Unsupported { why: "a .$lang file" } }
+    if ctx.stack.contains(target) { return "" }
+    let layer_key = match imp.layer {
+        .None => ""
+        .Some(name) => "L:$name"
+    }
+    let dedup = "$target\0$layer_key\0${imp.supports}\0${imp.media}"
+    if !ctx.seen_imports.insert(dedup) { return "" }
+    let content = std.sys.Fs.read_text(target) catch { _ => {
+        fail css_broken(importer, importer_source, "Failed to load '${imp.spec}' from '$importer'", at)
+    } }
+    state.State.allow(target)
+    ctx.record_file(target)
+    ctx.stack.push(target.clone())
+    let inlined = compile_plain(mut ctx, target, strip_bom(content))?
+    let _ = try ctx.stack.pop()
+    let wrapped = inlined
+    if !imp.media.is_empty() { wrapped = "@media ${imp.media} {\n$wrapped\n}" }
+    if !imp.supports.is_empty() { wrapped = "@supports ${imp.supports} {\n$wrapped\n}" }
+    if imp.layer is .Some(name) {
+        wrapped = if name.is_empty() { "@layer {\n$wrapped\n}" } else { "@layer $name {\n$wrapped\n}" }
+    }
+    wrapped
+}
+
+/// Resolves a CSS `@import` or `composes: ... from "..."` specifier (public, alias, relative,
+/// `preferRelative`, `node_modules`, and `style` field/condition).
+priv fn resolve_css_import(site: state.Site, spec: str, importer: str) -> Option<str> needs { state.State, tools.Native, std.sys.Fs } {
+    let clean_spec = url.clean(spec).to_owned()
+    if clean_spec.starts_with("/") && resolve.is_public(site, clean_spec) {
+        return .Some("${site.config.public_dir}$clean_spec")
+    }
+    let wanted = resolve.alias(site.config, spec) ?? spec.clone()
+    let clean_wanted = url.clean(wanted).to_owned()
+    if clean_wanted.starts_with("/") {
+        if conf.is_file(clean_wanted) { return .Some(clean_wanted) }
+        let under = "${site.config.root}$clean_wanted"
+        if conf.is_file(under) { return .Some(under) }
+    }
+    if !clean_wanted.starts_with(".") && !clean_wanted.starts_with("/") && !clean_wanted.starts_with("#") {
+        let rel = conf.resolve_path(url.dir(importer).to_owned(), clean_wanted)
+        if conf.is_file(rel) { return .Some(rel) }
+        if !rel.ends_with(".css") && conf.is_file("$rel.css") { return .Some("$rel.css") }
+    }
+    let got = (try site.resolver.resolve(wanted, importer, tools.Ask { kind: .CssImport, entry: false, scan: false })).ok() ?? .None
+    if got is .Some(r) && r.external == .No && !r.id.starts_with("\0") {
+        let clean_id = url.clean(r.id).to_owned()
+        if conf.is_file(clean_id) { return .Some(clean_id) }
+    }
+    if clean_wanted.starts_with(".") {
+        let rel = conf.resolve_path(url.dir(importer).to_owned(), clean_wanted)
+        if conf.is_file(rel) { return .Some(rel) }
+        if !rel.ends_with(".css") && conf.is_file("$rel.css") { return .Some("$rel.css") }
+    }
+    // Bare package specifier with `style` field or `style` export condition.
+    if !clean_wanted.starts_with(".") && !clean_wanted.starts_with("/") {
+        let root = text.quote(site.config.root)
+        let opts = "{\"resolveOptions\":{\"asSrc\":true,\"root\":$root,\"mainFields\":[\"style\"],\"conditions\":[\"style\",\"development|production\"],\"extensions\":[\".css\"],\"tryIndex\":false,\"preferRelative\":true,\"isProduction\":false},\"environmentConsumer\":\"client\",\"environmentName\":\"client\",\"noExternal\":true}"
+        if (try tools.Resolver.new(opts)).ok() is .Some(cr) {
+            defer cr.free()
+            if (try cr.resolve(wanted, importer, tools.Ask { kind: .CssImport, entry: false, scan: false })).ok() is .Some(opt) {
+                if opt is .Some(r) && r.external == .No && !r.id.starts_with("\0") {
+                    let clean_id = url.clean(r.id).to_owned()
+                    if conf.is_file(clean_id) { return .Some(clean_id) }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Resolves a `url(...)` or `image-set(...)` reference in `importer`.
+priv fn resolve_css_url(mut ctx: Ctx, raw_url: str, importer: str) -> str needs { state.State, tools.Native, std.sys.Fs } {
+    if skip_url(raw_url) || ctx.resolved_urls.contains(raw_url) { return raw_url.clone() }
+    let site = ctx.site
+    let decoded = (try url.decode(raw_url)).ok() ?? raw_url.clone()
+    if decoded.starts_with("/") && resolve.is_public(site, decoded) {
+        let out = resolve.browser_url(site.config, decoded)
+        let _ = ctx.resolved_urls.insert(out.clone())
+        return out
+    }
+    // `#fragment` stays as-is unless resolved via package.json `#imports`.
+    let base_part: str = decoded.clone()
+    let frag: str = ""
+    if !decoded.starts_with("#") {
+        if text.find(decoded, "#") is .Some(hash_at) {
+            base_part = decoded[0..hash_at].clone()
+            frag = decoded[hash_at + 1..].clone()
+        }
+    }
+    let wanted = resolve.alias(site.config, base_part) ?? base_part
+    let resolved: Option<str> = .None
+    if (try site.resolver.resolve(wanted, importer, tools.Ask { kind: .CssUrl, entry: false, scan: false })).ok() is .Some(opt) {
+        if opt is .Some(r) && r.external == .No && !r.id.starts_with("\0") {
+            let clean_id = url.clean(r.id).to_owned()
+            if conf.is_file(clean_id) { resolved = .Some(r.id) }
+        }
+    }
+    if resolved.is_none() && !wanted.starts_with(".") && !wanted.starts_with("/") && !wanted.starts_with("#") {
+        let clean_w = url.clean(wanted).to_owned()
+        let rel = conf.resolve_path(url.dir(importer).to_owned(), clean_w)
+        if conf.is_file(rel) { resolved = .Some("$rel${wanted[url.clean_len(wanted)..]}") }
+    }
+    if resolved.is_none() && wanted.starts_with("/") {
+        let clean_w = url.clean(wanted).to_owned()
+        if conf.is_file(clean_w) {
+            resolved = .Some(wanted.clone())
+        } else {
+            let under = "${site.config.root}$clean_w"
+            if conf.is_file(under) { resolved = .Some("$under${wanted[url.clean_len(wanted)..]}") }
+        }
+    }
+    let .Some(found_id) = resolved else { return raw_url.clone() }
+    let clean_file = url.clean(found_id).to_owned()
+    state.State.allow(found_id)
+    state.State.allow(clean_file)
+    ctx.record_file(clean_file)
+    let full = if !frag.is_empty() { "$found_id#$frag" } else { found_id.clone() }
+    let out = asset_url(site, clean_file, full, frag)
+    let _ = ctx.resolved_urls.insert(out.clone())
+    out
+}
+
+/// Converts a resolved local file referenced by CSS `url()` into either an inlined `data:` URL
+/// (for `<4KB` SVGs without `#fragment` or explicit `?inline`) or a root/browser URL.
+priv fn asset_url(site: state.Site, clean_file: str, full: str, frag: str) -> str needs { state.State, std.sys.Fs } {
+    if url.has_word(full, "inline") {
+        if (try std.sys.Fs.read(clean_file)).ok() is .Some(bytes) {
+            return serve.data_url(clean_file, bytes)
+        }
+    }
+    if clean_file.ends_with(".svg") && !url.has_word(full, "no-inline") && frag.is_empty() {
+        if (try std.sys.Fs.read(clean_file)).ok() is .Some(bytes) {
+            if bytes.len() < site.config.inline_limit && !std.text.from_utf8_lossy(bytes.view_of()).starts_with("version https://git-lfs.github.com") {
+                return serve.data_url(clean_file, bytes)
+            }
+        }
+    }
+    let root = site.config.root
+    let module = if full.starts_with("$root/") { full[root.len()..].clone() } else { "/@fs$full" }
+    let time = state.State.changed_at(state.State.url_of(clean_file) ?? module) ?? 0
+    if time > 0 { module = url.inject(module, "t=$time") }
+    url.encode_path(resolve.browser_url(site.config, module))
+}
+
+/// `skipUrlReplacer` of Vite's `css.ts`.
+priv fn skip_url(u: str) -> bool {
+    if u.is_empty() || url.is_external(u) || url.is_data(u) { return true }
+    // CSS function call like `var(--bg)`: `/^[A-Z_][.\w-]*\(/i`
+    let b0 = u.byte(0)
+    if (b0 >= 'a' && b0 <= 'z') || (b0 >= 'A' && b0 <= 'Z') || b0 == '_' {
+        let i: u64 = 1
+        while i < u.len() && (text.is_word(u.byte(i)) || u.byte(i) == '.' || u.byte(i) == '-') { i += 1 }
+        if i < u.len() && u.byte(i) == '(' { return true }
+    }
+    false
+}
+
+// ---------------------------------------------------------------- CSS Modules helpers
+
+priv enum Compose {
+    Local(str)
+    Global(str)
+    Dependency { name: str, specifier: str }
+}
+
+priv struct RawExport {
+    key: str
+    scoped: str
+    composes: Vec<Compose>
+}
+
+priv fn parse_module_exports(found_json: str) -> Vec<RawExport> {
+    let out: Vec<RawExport> = []
+    if found_json.is_empty() { return out }
+    let v = (try std.json.Value.parse(found_json)).ok() ?? { return out }
+    let .Some(ex) = v.get_view("exports") else { return out }
+    match ex {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let key = keys[i].clone()
+                let entry = values[i].clone()
+                let scoped = if entry.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+                if scoped.is_empty() { continue }
+                let composes: Vec<Compose> = []
+                if entry.get_view("composes") is .Some(list) {
+                    for j in 0..list.len() {
+                        let .Some(c) = list.at_view(j) else { continue }
+                        let kind = if c.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+                        let cname = if c.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+                        if kind == "local" { composes.push(.Local(cname)) }
+                        else if kind == "global" { composes.push(.Global(cname)) }
+                        else if kind == "dependency" {
+                            let spec = if c.get_view("specifier") is .Some(s) { s.as_str() ?? "" } else { "" }
+                            composes.push(.Dependency { name: cname, specifier: spec })
+                        }
+                    }
+                }
+                out.push(RawExport { key, scoped, composes })
+            }
+        }
+        _ => ()
+    }
+    out
+}
+
+/// Checks for `@value ... from ...` (imported values).
+priv fn has_value_from(source: str) -> bool {
+    if !contains_ci(source, "@value") { return false }
+    let i: u64 = 0
+    let n = source.len()
+    let depth: u64 = 0
+    while i < n {
+        let b = source.byte(i)
+        if b == '/' && i + 1 < n && source.byte(i + 1) == '*' { i = skip_comment(source, i); continue }
+        if b == '"' || b == '\'' { i = skip_string(source, i); continue }
+        if b == '{' { depth += 1; i += 1; continue }
+        if b == '}' { if depth > 0 { depth -= 1 }; i += 1; continue }
+        if depth == 0 && b == '@' && starts_ci(source, i, "@value") && (i + 6 >= n || !is_ident_char(source.byte(i + 6))) {
+            let end = find_stmt_end(source, i + 6)
+            let stmt = source[i + 6..end].clone()
+            if !stmt.contains(":") && contains_ci(stmt, " from ") { return true }
+            i = end
+            continue
+        }
+        i += 1
+    }
+    false
+}
+
+/// Expands PostCSS `@value name: value;` rules in CSS Modules and records them as exports.
+priv fn expand_values(source: str, mut values: Vec<Export>) -> str {
+    if !contains_ci(source, "@value") { return source.clone() }
+    let stripped = std.bytes.Bytes.with_capacity(source.len())
+    let i: u64 = 0
+    let n = source.len()
+    let depth: u64 = 0
+    while i < n {
+        let b = source.byte(i)
+        if b == '/' && i + 1 < n && source.byte(i + 1) == '*' {
+            let end = skip_comment(source, i)
+            stripped.push_str_range(source, i, end - i)
+            i = end
+            continue
+        }
+        if b == '"' || b == '\'' {
+            let end = skip_string(source, i)
+            stripped.push_str_range(source, i, end - i)
+            i = end
+            continue
+        }
+        if b == '{' { depth += 1; stripped.push_byte(b); i += 1; continue }
+        if b == '}' { if depth > 0 { depth -= 1 }; stripped.push_byte(b); i += 1; continue }
+        if depth == 0 && b == '@' && starts_ci(source, i, "@value") && (i + 6 >= n || !is_ident_char(source.byte(i + 6))) {
+            let end = find_stmt_end(source, i + 6)
+            let body = if end > i + 6 && source.byte(end - 1) == ';' { source[i + 6..end - 1].clone() } else { source[i + 6..end].clone() }
+            if text.find(body, ":") is .Some(colon) {
+                let name = text.trim(body[0..colon]).to_owned()
+                let raw_val = text.trim(body[colon + 1..]).to_owned()
+                let resolved = substitute_values(raw_val, values)
+                if !name.is_empty() { values.push(Export { key: name, value: resolved }) }
+                i = end
+                continue
+            }
+        }
+        stripped.push_byte(b)
+        i += 1
+    }
+    if values.is_empty() { return source.clone() }
+    substitute_values(text.of(move stripped), values)
+}
+
+/// Replaces whole-token `@value` identifiers outside comments and strings.
+priv fn substitute_values(s: str, values: Vec<Export>) -> str {
+    if values.is_empty() { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == '/' && i + 1 < n && s.byte(i + 1) == '*' {
+            let end = skip_comment(s, i)
+            out.push_str_range(s, i, end - i)
+            i = end
+            continue
+        }
+        if b == '"' || b == '\'' {
+            let end = skip_string(s, i)
+            out.push_str_range(s, i, end - i)
+            i = end
+            continue
+        }
+        // Skip `.class`, `#id`, `@atrule`, `:pseudo`, `--custom` prefixes so we don't rewrite selectors.
+        if (b == '.' || b == '#' || b == '@' || b == ':') && i + 1 < n && is_ident_char(s.byte(i + 1)) {
+            out.push_byte(b)
+            i += 1
+            while i < n && is_ident_char(s.byte(i)) { out.push_byte(s.byte(i)); i += 1 }
+            continue
+        }
+        if is_ident_char(b) {
+            let start = i
+            while i < n && is_ident_char(s.byte(i)) { i += 1 }
+            let word: view str = s[start..i]
+            let found: Option<str> = .None
+            for v in values { if v.key == word { found = .Some(v.value.clone()) } }
+            if found is .Some(val) { out.push_str(val) } else { out.push_str_range(s, start, i - start) }
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    text.of(move out)
+}
+
+/// Rewrites PostCSS switch-style `:global .h .i` / `:local .a` into `:global(.h) :global(.i)`
+/// so lightningcss (which only accepts `:global(...)` / `:local(...)`) accepts them cleanly.
+priv fn rewrite_global_switches(source: str) -> str {
+    if !source.contains(":global") && !source.contains(":local") { return source.clone() }
+    let out = std.bytes.Bytes.with_capacity(source.len() + 32)
+    let i: u64 = 0
+    let n = source.len()
+    let in_global = false
+    let paren_depth: u64 = 0
+    let bracket_depth: u64 = 0
+    while i < n {
+        let b = source.byte(i)
+        if b == '/' && i + 1 < n && source.byte(i + 1) == '*' {
+            let end = skip_comment(source, i)
+            out.push_str_range(source, i, end - i)
+            i = end
+            continue
+        }
+        if b == '"' || b == '\'' {
+            let end = skip_string(source, i)
+            out.push_str_range(source, i, end - i)
+            i = end
+            continue
+        }
+        if b == '(' { paren_depth += 1; out.push_byte(b); i += 1; continue }
+        if b == ')' { if paren_depth > 0 { paren_depth -= 1 }; out.push_byte(b); i += 1; continue }
+        if b == '[' { bracket_depth += 1; out.push_byte(b); i += 1; continue }
+        if b == ']' { if bracket_depth > 0 { bracket_depth -= 1 }; out.push_byte(b); i += 1; continue }
+        if b == '{' || b == '}' || b == ',' || b == ';' {
+            in_global = false
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if paren_depth == 0 && bracket_depth == 0 && b == ':' {
+            if source[i..].starts_with(":global") {
+                let after = i + 7
+                if after < n && source.byte(after) == '(' {
+                    out.push_str(":global")
+                    i = after
+                    continue
+                }
+                if after >= n || !is_ident_char(source.byte(after)) {
+                    in_global = true
+                    i = after
+                    while i < n && text.space_at(source, i) > 0 { i += text.space_at(source, i) }
+                    continue
+                }
+            }
+            if source[i..].starts_with(":local") {
+                let after = i + 6
+                if after < n && source.byte(after) == '(' {
+                    out.push_str(":local")
+                    i = after
+                    continue
+                }
+                if after >= n || !is_ident_char(source.byte(after)) {
+                    in_global = false
+                    i = after
+                    while i < n && text.space_at(source, i) > 0 { i += text.space_at(source, i) }
+                    continue
+                }
+            }
+        }
+        if in_global && paren_depth == 0 && bracket_depth == 0 && (b == '.' || b == '#') && i + 1 < n && is_ident_char(source.byte(i + 1)) {
+            let start = i
+            i += 1
+            while i < n && is_ident_char(source.byte(i)) { i += 1 }
+            out.push_str(":global(")
+            out.push_str_range(source, start, i - start)
+            out.push_byte(')')
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    text.of(move out)
+}
+
+/// Checks whether `scoped` is declared as a `@keyframes` name in `code`.
+priv fn is_keyframe_in(code: str, scoped: str) -> bool {
+    let needle = "@keyframes $scoped"
+    let from: u64 = 0
+    while text.find(code, needle, from) is .Some(at) {
+        let after = at + needle.len()
+        if after >= code.len() || !is_ident_char(code.byte(after)) { return true }
+        from = after
+    }
+    false
+}
+
+/// Replaces unscoped keyframe references inside `animation:` / `animation-name:` declarations
+/// (compensating for lightningcss's `customIdents: false` leaving `animation: 1s spin` unscoped
+/// while keeping `view-transition-name`, `grid`, and `container-name` unscoped per Trap #41).
+priv fn rewrite_keyframe_refs(code: str, pairs: Vec<(str, str)>) -> str {
+    let out = std.bytes.Bytes.with_capacity(code.len() + 32)
+    let i: u64 = 0
+    let n = code.len()
+    while i < n {
+        let b = code.byte(i)
+        if b == '/' && i + 1 < n && code.byte(i + 1) == '*' {
+            let end = skip_comment(code, i)
+            out.push_str_range(code, i, end - i)
+            i = end
+            continue
+        }
+        if b == '"' || b == '\'' {
+            let end = skip_string(code, i)
+            out.push_str_range(code, i, end - i)
+            i = end
+            continue
+        }
+        if (starts_ci(code, i, "animation:") || starts_ci(code, i, "animation-name:")) && (i == 0 || !is_ident_char(code.byte(i - 1))) {
+            let colon = text.find(code, ":", i) ?? i
+            out.push_str_range(code, i, colon + 1 - i)
+            i = colon + 1
+            while i < n && code.byte(i) != ';' && code.byte(i) != '}' {
+                let c = code.byte(i)
+                if c == '"' || c == '\'' {
+                    let end = skip_string(code, i)
+                    out.push_str_range(code, i, end - i)
+                    i = end
+                    continue
+                }
+                if is_ident_char(c) {
+                    let start = i
+                    while i < n && is_ident_char(code.byte(i)) { i += 1 }
+                    let word: view str = code[start..i]
+                    let mapped: Option<str> = .None
+                    for (orig, scoped) in pairs { if orig == word { mapped = .Some(scoped.clone()); break } }
+                    if mapped is .Some(m) { out.push_str(m) } else { out.push_str_range(code, start, i - start) }
+                    continue
+                }
+                out.push_byte(c)
+                i += 1
+            }
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    text.of(move out)
+}
+
+// ---------------------------------------------------------------- Error helpers
+
+priv fn css_broken(file: str, source: str, message: str, byte_offset: u64) -> state.Broken {
+    let pos = text.pos_at(source, byte_offset)
+    let frame = text.frame(source, byte_offset)
+    state.Broken {
+        message: "[css] $file:${pos.line}:${pos.column + 1}: $message"
+        id: file.clone()
+        frame
+        plugin: "vite:css"
+        code: source.clone()
+        loc: .Some(state.Loc { file: file.clone(), line: pos.line, column: pos.column })
+    }
+}
+
+priv fn lightning_error(file: str, source: str, problems: str) -> state.Broken {
+    let list: Vec<tools.Problem> = tools.problems(problems) catch { std.json.Bad { .. } => [] }
+    let msg: str = "CSS syntax error"
+    let line: u64 = 1
+    let col0: u64 = 0
+    for p in list {
+        if p.severity == "warning" || p.severity == "Warning" { continue }
+        msg = p.message.clone()
+        if p.loc is .Some(l) {
+            line = if l.line > 0 { l.line } else { 1 }
+            col0 = if l.column > 0 { l.column - 1 } else { 0 }
+        }
+        break
+    }
+    let at = offset_of_line_col(source, line, col0)
+    let frame = text.frame(source, at)
+    state.Broken {
+        message: "[lightningcss] $file:$line:${col0 + 1}: $msg"
+        id: file.clone()
+        frame
+        plugin: "vite:css"
+        code: source.clone()
+        loc: .Some(state.Loc { file: file.clone(), line, column: col0 })
+    }
+}
+
+priv fn offset_of_line_col(s: str, target_line: u64, col0: u64) -> u64 {
+    let line: u64 = 1
+    let i: u64 = 0
+    while i < s.len() && line < target_line {
+        if s.byte(i) == '\n' { line += 1 }
+        i += 1
+    }
+    let line_end = text.find(s, "\n", i) ?? s.len()
+    std.num.min(i + text.at16(s[i..line_end], col0), line_end)
+}
+
+// ---------------------------------------------------------------- Lexical helpers
+
+priv fn is_ident_char(b: u8) -> bool { text.is_word(b) || b == '-' || b >= 128 }
+
+priv fn starts_ci(s: str, at: u64, word: str) -> bool {
+    if at + word.len() > s.len() { return false }
+    for j in 0..word.len() {
+        if std.text.ascii_lower(s.byte(at + j)) != std.text.ascii_lower(word.byte(j)) { return false }
+    }
+    true
+}
+
+priv fn contains_ci(s: str, word: str) -> bool {
+    if word.is_empty() { return true }
+    if s.len() < word.len() { return false }
+    let first = std.text.ascii_lower(word.byte(0))
+    let limit = s.len() - word.len() + 1
+    for i in 0..limit {
+        if std.text.ascii_lower(s.byte(i)) == first && starts_ci(s, i, word) { return true }
+    }
+    false
+}
+
+priv fn skip_comment(s: str, at: u64) -> u64 {
+    let .Some(close) = text.find(s, "*/", at + 2) else { return s.len() }
+    close + 2
+}
+
+priv fn skip_string(s: str, at: u64) -> u64 {
+    let q = s.byte(at)
+    let i = at + 1
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' { i += 2; continue }
+        if b == q { return i + 1 }
+        if b == '\n' { return i }
+        i += 1
+    }
+    s.len()
+}
+
+priv fn skip_ws_comments(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() {
+        let sp = text.space_at(s, i)
+        if sp > 0 { i += sp; continue }
+        if s.byte(i) == '/' && i + 1 < s.len() && s.byte(i + 1) == '*' { i = skip_comment(s, i); continue }
+        break
+    }
+    i
+}
+
+priv fn find_stmt_end(s: str, at: u64) -> u64 {
+    let i = at
+    let paren: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '/' && i + 1 < s.len() && s.byte(i + 1) == '*' { i = skip_comment(s, i); continue }
+        if b == '"' || b == '\'' { i = skip_string(s, i); continue }
+        if b == '(' { paren += 1; i += 1; continue }
+        if b == ')' { if paren > 0 { paren -= 1 }; i += 1; continue }
+        if paren == 0 && b == ';' { return i + 1 }
+        if paren == 0 && b == '{' { return i }
+        i += 1
+    }
+    s.len()
+}
+
+/// If `@layer` starting at `at` (right after `@layer`) is a statement `@layer a, b;` (no `{`),
+/// returns the byte offset right after `;`.
+priv fn is_layer_statement(s: str, at: u64) -> Option<u64> {
+    let i = at
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '/' && i + 1 < s.len() && s.byte(i + 1) == '*' { i = skip_comment(s, i); continue }
+        if b == '"' || b == '\'' { i = skip_string(s, i); continue }
+        if b == ';' { return .Some(i + 1) }
+        if b == '{' || b == '}' { return .None }
+        i += 1
+    }
+    .None
+}
+
+priv fn read_quoted(s: str, at: u64) -> Option<(str, u64)> {
+    let q = s.byte(at)
+    let out = std.bytes.Bytes.new()
+    let i = at + 1
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' && i + 1 < s.len() {
+            out.push_byte(s.byte(i + 1))
+            i += 2
+            continue
+        }
+        if b == q { return .Some((text.of(move out), i + 1)) }
+        if b == '\n' { return .None }
+        out.push_byte(b)
+        i += 1
+    }
+    .None
+}
+
+priv fn find_matching_paren(s: str, open: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let i = open
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '/' && i + 1 < s.len() && s.byte(i + 1) == '*' { i = skip_comment(s, i); continue }
+        if b == '"' || b == '\'' { i = skip_string(s, i); continue }
+        if b == '(' { depth += 1 }
+        else if b == ')' {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn strip_comments(s: str) -> str {
+    if !s.contains("/*") { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '/' && i + 1 < s.len() && s.byte(i + 1) == '*' { i = skip_comment(s, i); continue }
+        if b == '"' || b == '\'' {
+            let end = skip_string(s, i)
+            out.push_str_range(s, i, end - i)
+            i = end
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    text.of(move out)
+}
+
+/// Valid JS identifier (for `export const` / `export { _arbitrary as key }`).
+pub fn is_js_ident(s: str) -> bool {
+    if s.is_empty() { return false }
+    let b0 = s.byte(0)
+    if !((b0 >= 'a' && b0 <= 'z') || (b0 >= 'A' && b0 <= 'Z') || b0 == '_' || b0 == '$' || b0 >= 128) { return false }
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        if !(text.is_word(b) || b == '$' || b >= 128) { return false }
+    }
+    true
+}
+
+/// ECMAScript strict-mode reserved keywords (matching `@rollup/pluginutils` `dataToEsm`).
+pub fn is_js_reserved(s: str) -> bool {
+    match s {
+        "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" | "delete" | "do" | "else" | "enum" | "export" | "extends" | "false" | "finally" | "for" | "function" | "if" | "import" | "in" | "instanceof" | "new" | "null" | "return" | "super" | "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with" | "yield" | "let" | "static" | "implements" | "interface" | "package" | "private" | "protected" | "public" | "await" | "arguments" | "eval" => true
+        _ => false
+    }
 }
