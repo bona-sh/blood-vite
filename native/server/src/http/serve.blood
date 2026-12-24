@@ -307,7 +307,7 @@ priv fn Loop.frame(mut l: Loop, i: u64) -> bool needs { Desk } {
 }
 
 /// Sends what the socket takes now.
-priv fn Loop.flush(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { Desk, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+priv fn Loop.flush(mut l: Loop, mut poller: std.sys.Poller, i: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Clock } {
     while l.conns[i].sent < l.conns[i].output.len() {
         let fd = std.os.from_raw(l.conns[i].raw)
         let got = try std.sys.Net.send_from(fd, l.conns[i].output, l.conns[i].sent)

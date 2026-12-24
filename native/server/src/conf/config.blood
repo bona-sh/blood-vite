@@ -316,7 +316,7 @@ priv fn load_env(dir: str, mode: str, prefixes: Vec<str>) -> Vars needs { std.sy
     let out = Vars {}
     for i in 0..parsed.names.len() { if has_prefix(parsed.names[i], prefixes) { out.set(parsed.names[i], parsed.values[i]) } }
     for e in std.sys.Env.vars_bytes() {
-        let name = e.key.to_str() catch { _ => continue }
+        let name = e.key.to_str() catch { std.Malformed { .. } => continue }
         if has_prefix(name, prefixes) { out.set(name, e.value.to_str() catch { _ => fail Decline { why: "the variable `$name` is no text" } }) }
     }
     out
@@ -476,16 +476,16 @@ priv fn File.resolve(f: File, v: Val, mut c: Config) fails { Decline } {
     }
 }
 
-priv fn File.alias(f: File, find: str, to: Val, mut c: Config) fails { Decline } {
-    let to = f.text("resolve.alias", to)?
+priv fn File.alias(f: File, find: str, given: Val, mut c: Config) fails { Decline } {
+    let to = f.text("resolve.alias", given)?
     if find.is_empty() { fail f.no("`resolve.alias`") }
     // `normalizeSingleAlias`
     if find.ends_with("/") && to.ends_with("/") { c.aliases.push(Alias { find: find[0..find.len() - 1].clone(), to: to[0..to.len() - 1].clone() }); return }
     c.aliases.push(Alias { find: find.clone(), to })
 }
 
-priv fn File.server(f: File, v: Val, cli: Cli, mut c: Config) fails { Decline } {
-    let .Object { keys, values } = v else { fail f.no("`server`") }
+priv fn File.server(f: File, given: Val, cli: Cli, mut c: Config) fails { Decline } {
+    let .Object { keys, values } = given else { fail f.no("`server`") }
     for i in 0..keys.len() {
         let key: view str = keys[i]
         let v = values[i].clone()

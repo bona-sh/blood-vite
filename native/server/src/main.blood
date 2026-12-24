@@ -65,7 +65,7 @@ priv fn started(c: conf.Config, cwd: str, begun: u64, t: term.Term, mut lock: Op
     let l = listen(c, t) catch { NoPort { message } => return not_started(t, message) }
     defer { for raw in l.raws { let_go(raw) } }
     if lock is .Some(mine) { let held = mine.clone(); held.publish(c, .Some((l.local.clone(), l.network.clone()))); lock = .Some(held) }
-    let site = state.Site { config: c.clone(), cwd: cwd.clone(), transformer: move transformer, resolver: move resolver, term: t.clone(), port: l.port, host: l.name.clone(), publics: move publics }
+    let site = state.Site { config: c.clone(), cwd: cwd.clone(), transformer: move transformer, resolver: move resolver, term: t, port: l.port, host: l.name.clone(), publics: move publics }
     let ran = try {
         let poller = std.sys.Poll.open()?
         let waker = poller.waker(std.sys.Token { raw: http.WAKE })?

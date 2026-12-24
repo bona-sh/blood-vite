@@ -72,6 +72,7 @@ pub fn listen(c: conf.Config, t: term.Term) -> Listening needs { std.sys.Net, st
     }
     let port = c.port
     let raws: Vec<i32> = []
+    let own = if c.host is .Name(n) { n.clone() } else { "localhost" }
     if port == 0 {
         // Free on every address, and not only on this one.
         for _ in 0..3 {
@@ -94,7 +95,7 @@ pub fn listen(c: conf.Config, t: term.Term) -> Listening needs { std.sys.Net, st
             }
             if !raws.is_empty() {
                 if !free {
-                    t.warn(t.yellow("Port $port is in use on a wildcard address, but ${if c.host is .All { "localhost" } else if c.host is .Name(n) { n.clone() } else { "localhost" }}:$port is available. There may be another server running on a wildcard IP on port $port."))
+                    t.warn(t.yellow("Port $port is in use on a wildcard address, but $own:$port is available. There may be another server running on a wildcard IP on port $port."))
                 }
                 break
             }

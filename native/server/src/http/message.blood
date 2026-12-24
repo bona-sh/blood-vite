@@ -196,7 +196,7 @@ priv fn words(status: u64) -> str {
 }
 
 /// Writes an answer. `date` is the value of the header, `head` that the request was HEAD.
-pub fn push_answer(mut out: std.bytes.Bytes, a: Answer, date: str, keep_alive: bool, head: bool) {
+priv fn push_answer(mut out: std.bytes.Bytes, a: Answer, date: str, keep_alive: bool, head: bool) {
     out.push_str("HTTP/1.1 ")
     out.push_u64(a.status)
     out.push_byte(' ')

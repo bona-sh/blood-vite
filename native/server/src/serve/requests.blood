@@ -10,10 +10,16 @@ priv enum Got {
     Parked
 }
 
+/// What a URL stands for: itself when nothing is there.
+priv fn id_of(site: state.Site, asked: str, page: str) -> str needs { state.State, tools.Native, std.sys.Fs } fails { state.Unsupported } {
+    state.State.id_of(asked) ?? (resolve.find(site, asked, page)? ?? asked.clone())
+}
+
 /// `transformRequest`: the module of a URL, built when it is not or when its files are different.
 priv fn module(site: state.Site, asked: str, from: Option<From>) -> Got needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, Denied, state.Broken, state.Unsupported } {
+    let page = "${site.config.root}/index.html"
     loop {
-        let id = state.State.id_of(asked) ?? (resolve.find(site, asked, "${site.config.root}/index.html")? ?? asked.clone())
+        let id = id_of(site, asked, page)?
         let job = if from is .Some(f) { state.Job.Http { conn: f.conn, request: f.request.clone() } } else { state.Job.Warm(asked.clone()) }
         match move state.State.begin(asked, id, false, move job) {
             .Wait => return .Parked
@@ -41,7 +47,8 @@ priv fn warm(site: state.Site, asked: str) needs { state.State, tools.Native, st
     let t = site.term
     try { let _ = module(site, asked, .None)? } catch {
         state.Unsupported { why } => state.State.stop(why)
-        Denied { .. } => ()
+        // Only what a page asks for is checked.
+        Denied { path } => t.error("$path may not be loaded")
         Missing { message } => t.error("${t.stamp(.Error)} ${t.dim("(client)")} Pre-transform error: $message")
         state.Broken { message, id, frame, plugin, code, loc } => {
             let e = state.Broken { message, id, frame, plugin, code, loc }
@@ -299,7 +306,7 @@ priv fn page_of(site: state.Site, r: http.Request) -> str needs { std.sys.Fs } {
 }
 
 /// `indexHtmlMiddleware`
-priv fn page(site: state.Site, r: http.Request, vary: Vec<http.Header>, path: str) -> Option<http.Answer> needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Denied, state.Unsupported } {
+priv fn page(site: state.Site, r: http.Request, vary: Vec<http.Header>, path: str) -> Option<http.Answer> needs { state.State, tools.Native, std.sys.Fs, std.sys.Stdio } fails { Denied, state.Unsupported } {
     let name = url.decode_component(path) catch { url.Bad { .. } => return .None }
     if name.contains("\0") { return .None }
     let full = if name.starts_with("/@fs/") { url.normalize(name[4..].clone()) } else { url.normalize("${site.config.root}/$name") }

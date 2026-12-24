@@ -4,6 +4,7 @@ namespace term
 @derive(Copy, Eq, Show)
 pub enum Level { Silent, Error, Warn, Info }
 
+@derive(Copy)
 pub struct Term {
     level: Level = .Info
     colors: bool = false

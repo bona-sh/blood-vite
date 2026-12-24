@@ -230,7 +230,7 @@ pub fn make(site: state.Site, asked: str, id: str, for_page: bool) -> Made needs
         files.push(l.stamp)
     } else if url.has_word(id, "url") || url.is_asset(file) {
         let l = load(file_of(site, id)) ?? { fail not_there(site, asked, id) }
-        source = "export default ${text.quote(asset(site, id, move l, mut files))}"
+        source = "export default ${text.quote(url.encode_path(asset(site, id, move l, mut files)))}"
         is_code = false
     } else {
         if !may_load(site, file) { fail not_there(site, asked, id) }
@@ -306,11 +306,11 @@ priv fn style(site: state.Site, id: str, source: str, files: Vec<graph.Stamp>) -
         code = "export default ${text.quote(content)}"
         let _ = state.State.link(id, [], [], false)
     } else {
-        let source = css.module_of(id, content)
-        let read = site.transformer.module("$id.js", source, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js }) catch {
+        let script = css.module_of(id, content)
+        let read = site.transformer.module("$id.js", script, tools.How { transform: false, read: true, sourcemap: false, refresh: false, lang: .Js }) catch {
             tools.Failed { .. } => fail state.Unsupported { why: "the stylesheet ${url.base_name(url.clean(id))}" }
         }
-        let done = js.analyse(site, id, source, read.records)?
+        let done = js.analyse(site, id, script, read.records)?
         code = done.code
         warm = done.warm
     }

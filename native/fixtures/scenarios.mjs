@@ -231,6 +231,21 @@ export const scenarios = {
     },
   },
 
+  // What a project without a plugin has, but for what "features" has: nothing in it needs Node.
+  plain: {
+    app: "vanilla-ts",
+    overlay: "plain",
+    async run(t) {
+      await t.page("first load", "/");
+      await t.page("a page in a folder", "/sub/");
+      await t.page("another page there", "/sub/page");
+      const asks = ["/src/lib/%C3%BCn%C3%AF.ts", "/src/lib/a%20b.ts?t=1700000000000", "/@/plain.js", "/src/notes.txt", "/src/notes.txt?import", "/src/big.svg?raw", "/src/big.svg?inline", "/src/assets/vite.svg?no-inline", "/src/plain.ts?url", "/with space.txt?url", "/src/hot.ts?import&t=1700000000000", "/@id//src/self.ts", "/src/nope"];
+      for (const url of asks) await t.get(`${url} as a script`, encodeURI(decodeURI(url)), SCRIPT);
+      for (const url of ["/@/plain.js", "/src/notes.txt", "/with%20space.txt", "/src/lib/a%20b.ts", "/sub", "/sub/page.html", "/src/../index.html", "/.env", "/.ENV"]) await t.get(`${url} by fetch`, url, FETCH);
+      await t.get("a route with a query", "/some/route?x=%zz", DOCUMENT);
+    },
+  },
+
   "routes and errors": {
     app: "react-ts",
     prepare: secrets,

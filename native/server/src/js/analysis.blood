@@ -179,8 +179,10 @@ pub fn analyse(site: state.Site, id: str, source: str, records: tools.Records) -
     }
     if helper { front = "import { injectQuery as __vite__injectQuery } from \"/@vite/client\";$front" }
     for d in deps {
-        let own = try { target(site, id, source, d.url, d.from)?.own } catch { state.Broken { .. } => "", state.Unsupported { why } => fail state.Unsupported { why } }
-        if own.is_empty() { fail fail_at(source, id, "Failed to resolve ${text.quote(d.url)} from $id.", d.from) }
+        let own = try { target(site, id, source, d.url, d.from)?.own } catch {
+            state.Broken { .. } => fail fail_at(source, id, "Failed to resolve ${text.quote(d.url)} from $id.", d.from)
+            state.Unsupported { why } => fail state.Unsupported { why }
+        }
         edits.push(Edit { from: d.from, to: d.to, with: text.quote(own) })
         accepted.push(own)
     }

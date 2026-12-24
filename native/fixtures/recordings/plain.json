@@ -1,0 +1,936 @@
+{
+ "first load: document": {
+  "request": "GET /",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/html",
+   "etag": "of the body",
+   "vary": "Origin, Sec-Fetch-Dest",
+   "x-test": "yes"
+  },
+  "body": "<!DOCTYPE html>\n<HTML lang=en>\n<!-- <script src=\"/commented.js\"></script> -->\n\t<head data-x=\"a >\n\t\t<script type=\"module\" src=\"/@vite/client\"></script>\n b\">\n\t\t<title>plain %VITE_NOT_THERE% 100% development</title>\n\t\t<link rel=\"stylesheet\" href=\"/src/page.css\">\n\t\t<link rel=modulepreload href=/src/plain.js>\n\t\t<meta property=\"og:image\" content=\"./src/assets/hero.png\" />\n\t\t<style>p { color: red }</style>\n\t</head>\n<body class=\"a&amp;b\">\n<IMG src=\"./src/assets/hero.png?x=1#y\" alt=\"<not a tag>\">\n<img src=\"https://example.invalid/a.png\"><a href=\"./other\">1 < 2</a>\n<script>window.classic = \"</b>\" + 1 < 2</script>\n<script type=\"module\" src=\"/index.html?html-proxy&amp;index=0.js\"></script>\n<script type=\"application/json\">{ \"import\": 1 }</script>\n<script type=\"module\" src=\"./src/plain.ts\"></script>\n<script type=module async src=/src/plain.js></script>\n</body>\n</HTML>\n"
+ },
+ "first load: /@vite/client": {
+  "request": "GET /@vite/client",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": {
+   "bytes": 42540,
+   "sha1": "y9RSf9wyULOB2gfrYqseJJvjjyo=",
+   "starts": "import \"/<client>/env.mjs\";\n// ../../node_modules/.pnpm/nanoid@5.1.16/node_modules/nanoid/non-secure/index.js\nlet urlAlphabet = \"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict\";\nlet nanoid = (size = 21) => {\n\tlet id = \"\";\n\tlet i = size | 0;\n\twhile (i-- > 0) id += urlAlphabet[Math.r"
+  },
+  "map": {
+   "version": 3,
+   "sources": [
+    "client"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": {
+    "lines": 1331
+   }
+  }
+ },
+ "first load: /commented.js": {
+  "request": "GET /commented.js",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "first load: /index.html?html-proxy&index=0.js": {
+  "request": "GET /index.html?html-proxy&index=0.js",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "import.meta.env = {\"BASE_URL\": \"/\", \"BUILD\": \"b1\", \"DEV\": true, \"MODE\": \"development\", \"PROD\": false, \"SSR\": false, \"VITE_LONG\": \"plain and more\", \"VITE_MODE_FILE\": \"dev \\\"quoted\\\" <b>\", \"VITE_NAME\": \"plain\"};\n  import { one } from \"/src/lib/a b.ts\"\n  console.log(one, import.meta.env.VITE_LONG, \"日本語\")\n",
+  "map": {
+   "version": 3,
+   "file": "<root>/index.html",
+   "sources": [
+    "index.html"
+   ],
+   "sourcesContent": [
+    "= <root>/index.html"
+   ],
+   "names": [],
+   "mappings": ";AAeA,CAAC,CAAC,MAAM,CAAC,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,CAAC,EAAE;AACnC,CAAC,CAAC,OAAO,CAAC,GAAG,CAAC,GAAG,CAAC,CAAC,MAAM,CAAC,IAAI,CAAC,GAAG,CAAC,SAAS,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;"
+  }
+ },
+ "first load: /src/page.css": {
+  "request": "GET /src/page.css",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/css",
+   "etag": "of the body",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "= <root>/src/page.css"
+ },
+ "first load: /src/plain.ts": {
+  "request": "GET /src/plain.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "import { injectQuery as __vite__injectQuery } from \"/@vite/client\";import.meta.env = {\"BASE_URL\": \"/\", \"BUILD\": \"b1\", \"DEV\": true, \"MODE\": \"development\", \"PROD\": false, \"SSR\": false, \"VITE_LONG\": \"plain and more\", \"VITE_MODE_FILE\": \"dev \\\"quoted\\\" <b>\", \"VITE_NAME\": \"plain\"};import \"/src/page.css\";\nimport { uni } from \"/src/lib/ünï.ts\";\nimport dir from \"/src/index-dir/index.js\";\nimport raw from \"/src/notes.txt?import&raw\";\nimport png, * as all from \"/src/assets/hero.png?import\";\nimport text from \"/src/notes.txt?import&url\";\nimport big from \"/src/big.svg?import\";\nimport icon from \"/favicon.svg?import\";\nimport css from \"/src/page.css?inline\";\nimport { Deep as D } from \"/src/lib/deep/index.ts\";\nexport { value } from \"/src/hot.ts\";\nimport \"/src/self.ts\";\nconst other = \"./self\";\nconst lazy = () => import(\"/src/lib/a b.ts\");\nconst dyn = () => import(\n\t/* @vite-ignore */\n\t__vite__injectQuery(other, 'import')\n);\nconst far = () => import(\"https://example.invalid/x.js\");\nconst tpl = () => import(\"/src/self.ts\");\nexport const all_ = [\n\tuni,\n\tdir,\n\traw,\n\tpng,\n\tall,\n\ttext,\n\tbig,\n\ticon,\n\tcss,\n\tnew D(\"x\"),\n\tlazy,\n\tdyn,\n\tfar,\n\ttpl,\n\t\"high\",\n\t__APP__,\n\timport.meta.env,\n\timport.meta.env.BUILD,\n\timport.meta.env?.MODE,\n\t\"import.meta.env.DEV\"\n].join();\n",
+  "map": {
+   "mappings": "AAAA,OAAO;AAEP,SAAS,WAAY;AACrB,OAAO,SAAS;AAChB,OAAO,SAAS;AAChB,OAAO,UAAU,SAAS;AAC1B,OAAO,UAAU;AACjB,OAAO,SAAS;AAChB,OAAO,UAAU;AACjB,OAAO,SAAS;AAChB,SAAoB,QAAQ,SAAS;AACrC,SAAS,aAAa;AACtB,OAAO;AAIP,MAAM,QAAQ;AACd,MAAM,aAAa,OAAO;AAC1B,MAAM,YAAY;;CAA0B;;AAC5C,MAAM,YAAY,OAAO;AACzB,MAAM,YAAY,OAAO;AACzB,OAAO,MAAM,OAAa;CAAC;CAAK;CAAK;CAAK;CAAK;CAAK;CAAM;CAAK;CAAM;CAAK,IAAI,EAAQ,GAAG;CAAG;CAAM;CAAK;CAAK;;CAAiB;CAAS,YAAY;CAAK,YAAY,IAAI;CAAO,YAAY,KAAK;CAAM;AAAqB,CAAC,CAAC,KAAK",
+   "names": [],
+   "sources": [
+    "plain.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/plain.ts"
+   ]
+  }
+ },
+ "first load: /favicon.svg?import": {
+  "request": "GET /favicon.svg?import",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"/favicon.svg\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "favicon.svg?import"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,OAAO,CAAC,GAAG"
+  }
+ },
+ "first load: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "// src/client/env.ts\nconst context = (() => {\n\tif (typeof globalThis !== \"undefined\") return globalThis;\n\telse if (typeof self !== \"undefined\") return self;\n\telse if (typeof window !== \"undefined\") return window;\n\telse return Function(\"return this\")();\n})();\nconst defines = {\"__APP__\": \"app\", \"__COUNT__\": 3};\nObject.keys(defines).forEach((key) => {\n\tconst segments = key.split(\".\");\n\tlet target = context;\n\tfor (let i = 0; i < segments.length; i++) {\n\t\tconst segment = segments[i];\n\t\tif (i === segments.length - 1) target[segment] = defines[key];\n\t\telse target = target[segment] || (target[segment] = {});\n\t}\n});\n",
+  "map": {
+   "version": 3,
+   "sources": [
+    "env.mjs"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,GAAG,CAAC;AAClB,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AACvB,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,UAAU,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,UAAU;AACzD,CAAC,IAAI,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,IAAI;AAClD,CAAC,IAAI,CAAC,EAAE,CAAC,CAAC,MAAM,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,MAAM,CAAC,MAAM;AACtD,CAAC,IAAI,CAAC,MAAM,CAAC,QAAQ,CAAC,CAAC,MAAM,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC;AACtC,CAAC,CAAC,CAAC,CAAC;AACJ,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,SAAS,CAAC,CAAC,CAAC,CAAC,CAAC;AAClD,MAAM,CAAC,IAAI,CAAC,OAAO,CAAC,CAAC,OAAO,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,CAAC;AACtC,CAAC,KAAK,CAAC,QAAQ,CAAC,CAAC,CAAC,GAAG,CAAC,KAAK,CAAC,CAAC,CAAC,CAAC,CAAC;AAChC,CAAC,GAAG,CAAC,MAAM,CAAC,CAAC,CAAC,OAAO;AACrB,CAAC,GAAG,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AAC3C,CAAC,CAAC,KAAK,CAAC,OAAO,CAAC,CAAC,CAAC,QAAQ,CAAC,CAAC,CAAC;AAC7B,CAAC,CAAC,EAAE,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,QAAQ,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,OAAO,CAAC,GAAG,CAAC;AAC/D,CAAC,CAAC,IAAI,CAAC,MAAM,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC;AACzD,CAAC;AACD,CAAC,CAAC;"
+  }
+ },
+ "first load: /src/assets/hero.png?import": {
+  "request": "GET /src/assets/hero.png?import",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"/src/assets/hero.png\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "hero.png?import"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,IAAI,CAAC,GAAG"
+  }
+ },
+ "first load: /src/big.svg?import": {
+  "request": "GET /src/big.svg?import",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"/src/big.svg\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "big.svg?import"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,GAAG,CAAC,GAAG"
+  }
+ },
+ "first load: /src/hot.ts": {
+  "request": "GET /src/hot.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/src/hot.ts\");import { crlf } from \"/src/lib/crlf.ts\";\nexport let value = crlf;\nif (import.meta.hot) {\n\timport.meta.hot.accept([\"/src/lib/crlf.ts\", \"/src/lib/ünï.ts\"], ([m]) => {\n\t\tvalue = m?.crlf ?? value;\n\t});\n\timport.meta.hot.dispose(() => {});\n}\n",
+  "map": {
+   "mappings": "AAAA,SAAS,YAAY;AACrB,OAAO,IAAI,QAAgB;AAC3B,IAAI,YAAY,KAAK;CACnB,YAAY,IAAI,OAAO,CAAC,cAAc,cAAc,IAAI,CAAC,OAAO;EAAE,QAAQ,GAAG,QAAQ;CAAM,CAAC;CAC5F,YAAY,IAAI,cAAc,CAAC,CAAC;AAClC",
+   "names": [],
+   "sources": [
+    "hot.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/hot.ts"
+   ]
+  }
+ },
+ "first load: /src/index-dir/index.js": {
+  "request": "GET /src/index-dir/index.js",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "= <root>/src/index-dir/index.js",
+  "map": {
+   "version": 3,
+   "sources": [
+    "index.js"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,GAAG;"
+  }
+ },
+ "first load: /src/lib/%C3%BCn%C3%AF.ts": {
+  "request": "GET /src/lib/%C3%BCn%C3%AF.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "// 😀 in front\nconst s = \"😀\";\nimport { one } from \"/src/lib/one.mjs\";\nexport const uni = s + one;\n",
+  "map": {
+   "mappings": ";AACA,MAAM,IAAY;AAAM,SAAS,WAAW;AAC5C,OAAO,MAAM,MAAM,IAAI",
+   "names": [],
+   "sources": [
+    "ünï.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/lib/ünï.ts"
+   ]
+  }
+ },
+ "first load: /src/lib/a%20b.ts": {
+  "request": "GET /src/lib/a%20b.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export const one = 1;\n",
+  "map": {
+   "mappings": "AAAA,OAAO,MAAM,MAAc",
+   "names": [],
+   "sources": [
+    "a b.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/lib/a b.ts"
+   ]
+  }
+ },
+ "first load: /src/lib/deep/index.ts": {
+  "request": "GET /src/lib/deep/index.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export class Deep {\n\tt;\n\tdeclare_;\n\t#x = 1;\n\tconstructor(t, declare_) {\n\t\tthis.t = t;\n\t\tthis.declare_ = declare_;\n\t}\n\tget x() {\n\t\treturn this.#x;\n\t}\n}\n",
+  "map": {
+   "mappings": "AACA,OAAO,MAAe,KAAQ;CAEP;CAAa;CADlC,KAAK;CACL,YAAqB,GAAa,UAAmB;EAAhC;EAAa;CAAoB;CACtD,IAAI,IAAI;EAAE,OAAO,KAAK;CAAG;AAC3B",
+   "names": [],
+   "sources": [
+    "index.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/lib/deep/index.ts"
+   ]
+  }
+ },
+ "first load: /src/notes.txt?import&raw": {
+  "request": "GET /src/notes.txt?import&raw",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"line one\\n\\\"two\\\" \\\\   \\u0007 </script>\\n\""
+ },
+ "first load: /src/notes.txt?import&url": {
+  "request": "GET /src/notes.txt?import&url",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"/src/notes.txt\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "notes.txt?import&url"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,KAAK,CAAC,GAAG"
+  }
+ },
+ "first load: /src/page.css?inline": {
+  "request": "GET /src/page.css?inline",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"h1 { color: \\\"é\\\"; }\\n\""
+ },
+ "first load: /src/self.ts": {
+  "request": "GET /src/self.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/src/self.ts\");export const self = 1;\nimport.meta.hot?.accept();\n",
+  "map": {
+   "mappings": "AAAA,OAAO,MAAM,OAAO;AACpB,YAAY,KAAK,OAAO",
+   "names": [],
+   "sources": [
+    "self.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/self.ts"
+   ]
+  }
+ },
+ "first load: /favicon.svg": {
+  "request": "GET /favicon.svg",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "image/svg+xml",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "= <root>/public/favicon.svg"
+ },
+ "first load: /src/assets/hero.png": {
+  "request": "GET /src/assets/hero.png",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "image/png",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": {
+   "bytes": 13057,
+   "sha1": "ATyZLDByC/FWtivUyKJ2DnH+hCo="
+  }
+ },
+ "first load: /src/big.svg": {
+  "request": "GET /src/big.svg",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "image/svg+xml",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "= <root>/src/big.svg"
+ },
+ "first load: /src/lib/crlf.ts": {
+  "request": "GET /src/lib/crlf.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "import { one } from \"/src/lib/one.mjs\";\nexport const crlf = one;\n",
+  "map": {
+   "mappings": "AAAA,SAAS,WAAW;AACpB,OAAO,MAAM,OAAe",
+   "names": [],
+   "sources": [
+    "crlf.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "= <root>/src/lib/crlf.ts"
+   ]
+  }
+ },
+ "first load: /src/lib/one.mjs": {
+  "request": "GET /src/lib/one.mjs",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "= <root>/src/lib/one.mjs",
+  "map": {
+   "version": 3,
+   "sources": [
+    "one.mjs"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,KAAK,CAAC,GAAG,CAAC,CAAC,CAAC;AACnB,MAAM,CAAC,KAAK,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,KAAK,CAAC,KAAK,CAAC,CAAC,CAAC,MAAM,CAAC,IAAI,CAAC;"
+  }
+ },
+ "a page in a folder: document": {
+  "request": "GET /sub/",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/html",
+   "etag": "of the body",
+   "vary": "Origin, Sec-Fetch-Dest",
+   "x-test": "yes"
+  },
+  "body": "<script type=\"module\" src=\"/@vite/client\"></script>\n<h1>no head</h1>\n<img src=\"./x.png\"><script type=\"module\" src=\"/sub/index.html?html-proxy&amp;index=0.js\"></script>\n"
+ },
+ "a page in a folder: /@vite/client": {
+  "request": "GET /@vite/client",
+  "sameAs": "first load: /@vite/client"
+ },
+ "a page in a folder: /sub/index.html?html-proxy&index=0.js": {
+  "request": "GET /sub/index.html?html-proxy&index=0.js",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "import \"/src/plain.js\"",
+  "map": {
+   "version": 3,
+   "file": "<root>/sub/index.html",
+   "sources": [
+    "index.html"
+   ],
+   "sourcesContent": [
+    "= <root>/sub/index.html"
+   ],
+   "names": [],
+   "mappings": "AACyC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,GAAG,CAAC,KAAK,CAAC,EAAE"
+  }
+ },
+ "a page in a folder: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
+  "sameAs": "first load: /<client>/env.mjs"
+ },
+ "a page in a folder: /src/plain.js": {
+  "request": "GET /src/plain.js",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "// Plain JavaScript stays as it is, but for its imports.\nimport * as deep from \"/src/lib/deep/index.ts\"\nexport * from \"/src/lib/one.mjs\"\nexport { one as 'uno' } from \"/src/lib/a b.ts\"\nconst say = `import('./no.js')` // import './no.js'\nexport default () => [deep, say, /import '.\\/x'/.test('')]\n",
+  "map": {
+   "version": 3,
+   "sources": [
+    "plain.js"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,CAAC,CAAC,CAAC,KAAK,CAAC,UAAU,CAAC,KAAK,CAAC,EAAE,CAAC,EAAE,CAAC,EAAE,CAAC,CAAC,GAAG,CAAC,GAAG,CAAC,GAAG,CAAC,OAAO;AACvD,MAAM,CAAC,CAAC,CAAC,EAAE,CAAC,IAAI,CAAC,IAAI,CAAC,CAAC,CAAC,GAAG,CAAC,GAAG,CAAC,IAAI,CAAC,KAAK,CAAC,EAAE;AAC7C,MAAM,CAAC,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,GAAG,CAAC,GAAG,CAAC,GAAG,CAAC,GAAG;AAC/B,MAAM,CAAC,CAAC,CAAC,GAAG,CAAC,EAAE,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,GAAG,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,CAAC,EAAE;AAC7C,KAAK,CAAC,GAAG,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,EAAE,CAAC,EAAE,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,EAAE,CAAC,EAAE;AAClD,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,IAAI,CAAC,CAAC,GAAG,CAAC,CAAC,CAAC,MAAM,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,CAAC,IAAI,CAAC,CAAC,CAAC,CAAC;"
+  }
+ },
+ "a page in a folder: /src/lib/deep/index.ts": {
+  "request": "GET /src/lib/deep/index.ts",
+  "sameAs": "first load: /src/lib/deep/index.ts"
+ },
+ "a page in a folder: /src/lib/one.mjs": {
+  "request": "GET /src/lib/one.mjs",
+  "sameAs": "first load: /src/lib/one.mjs"
+ },
+ "another page there: document": {
+  "request": "GET /sub/page",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/html",
+   "etag": "of the body",
+   "vary": "Origin, Sec-Fetch-Dest",
+   "x-test": "yes"
+  },
+  "body": "<html>\n<script type=\"module\" src=\"/@vite/client\"></script>\n\n<body>\n<script type=\"module\" src=\"../src/plain.js\"></script>\n<script type=\"module\" src=\"/sub/page.html?html-proxy&amp;index=0.js\"></script>\n</body></html>\n"
+ },
+ "another page there: /@vite/client": {
+  "request": "GET /@vite/client",
+  "sameAs": "first load: /@vite/client"
+ },
+ "another page there: /src/plain.js": {
+  "request": "GET /src/plain.js",
+  "sameAs": "a page in a folder: /src/plain.js"
+ },
+ "another page there: /sub/page.html?html-proxy&index=0.js": {
+  "request": "GET /sub/page.html?html-proxy&index=0.js",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/sub/page.html?html-proxy&index=0.js\");\nimport.meta.hot.accept()\n",
+  "map": {
+   "version": 3,
+   "file": "<root>/sub/page.html",
+   "sources": [
+    "page.html"
+   ],
+   "sourcesContent": [
+    "= <root>/sub/page.html"
+   ],
+   "names": [],
+   "mappings": ";AAIA,MAAM,CAAC,IAAI,CAAC,GAAG,CAAC,MAAM,CAAC;"
+  }
+ },
+ "another page there: /<client>/env.mjs": {
+  "request": "GET /<client>/env.mjs",
+  "sameAs": "first load: /<client>/env.mjs"
+ },
+ "another page there: /src/lib/deep/index.ts": {
+  "request": "GET /src/lib/deep/index.ts",
+  "sameAs": "first load: /src/lib/deep/index.ts"
+ },
+ "another page there: /src/lib/one.mjs": {
+  "request": "GET /src/lib/one.mjs",
+  "sameAs": "first load: /src/lib/one.mjs"
+ },
+ "/src/lib/%C3%BCn%C3%AF.ts as a script": {
+  "request": "GET /src/lib/%C3%BCn%C3%AF.ts",
+  "sameAs": "first load: /src/lib/%C3%BCn%C3%AF.ts"
+ },
+ "/src/lib/a%20b.ts?t=1700000000000 as a script": {
+  "request": "GET /src/lib/a%20b.ts?t=<t1>",
+  "sameAs": "first load: /src/lib/a%20b.ts"
+ },
+ "/@/plain.js as a script": {
+  "request": "GET /@/plain.js",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "/src/notes.txt as a script": {
+  "request": "GET /src/notes.txt",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"/src/notes.txt\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "notes.txt"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,KAAK,CAAC,GAAG"
+  }
+ },
+ "/src/notes.txt?import as a script": {
+  "request": "GET /src/notes.txt?import",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"/src/notes.txt\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "notes.txt?import"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,KAAK,CAAC,GAAG"
+  }
+ },
+ "/src/big.svg?raw as a script": {
+  "request": "GET /src/big.svg?raw",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the body",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"<svg xmlns=\\\"http://www.w3.org/2000/svg\\\"><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/><path d=\\\"M0 0h1v1z\\\"/></svg>\\n\""
+ },
+ "/src/big.svg?inline as a script": {
+  "request": "GET /src/big.svg?inline",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3cpath%20d='M0%200h1v1z'/%3e%3c/svg%3e\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "big.svg?inline"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": {
+    "bytes": 14509,
+    "sha1": "9bMGIthhgmtprGPOiiwPYPdBgtE="
+   }
+  }
+ },
+ "/src/assets/vite.svg?no-inline as a script": {
+  "request": "GET /src/assets/vite.svg?no-inline",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"/src/assets/vite.svg?no-inline\"",
+  "map": {
+   "version": 3,
+   "sources": [
+    "vite.svg?no-inline"
+   ],
+   "sourcesContent": [
+    "= the code"
+   ],
+   "names": [],
+   "mappings": "AAAA,MAAM,CAAC,OAAO,CAAC,CAAC,CAAC,GAAG,CAAC,MAAM,CAAC,IAAI,CAAC,GAAG,CAAC,EAAE,CAAC,MAAM"
+  }
+ },
+ "/src/plain.ts?url as a script": {
+  "request": "GET /src/plain.ts?url",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "export default \"/src/plain.ts\";\n",
+  "map": {
+   "mappings": "AAAA,eAAe",
+   "names": [],
+   "sources": [
+    "plain.ts?url"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "export default \"/src/plain.ts\""
+   ]
+  }
+ },
+ "/with space.txt?url as a script": {
+  "request": "GET /with%20space.txt?url",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "/src/hot.ts?import&t=1700000000000 as a script": {
+  "request": "GET /src/hot.ts?import&t=<t1>",
+  "sameAs": "first load: /src/hot.ts"
+ },
+ "/@id//src/self.ts as a script": {
+  "request": "GET /@id//src/self.ts",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/javascript",
+   "etag": "of the code, without its source map",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "import { createHotContext as __vite__createHotContext } from \"/@vite/client\";import.meta.hot = __vite__createHotContext(\"/src/self.ts\");export const self = 1;\nimport.meta.hot?.accept();\n",
+  "map": {
+   "mappings": "AAAA,OAAO,MAAM,OAAO;AACpB,YAAY,KAAK,OAAO",
+   "names": [],
+   "sources": [
+    "self.ts"
+   ],
+   "version": 3,
+   "sourcesContent": [
+    "export const self = 1\nimport.meta.hot?.accept()\n"
+   ]
+  }
+ },
+ "/src/nope as a script": {
+  "request": "GET /src/nope",
+  "status": 404,
+  "headers": {
+   "content-length": "of the body",
+   "vary": "Origin"
+  }
+ },
+ "/@/plain.js by fetch": {
+  "request": "GET /@/plain.js",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/html",
+   "etag": "of the body",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "<!DOCTYPE html>\n<HTML lang=en>\n<!-- <script src=\"/commented.js\"></script> -->\n\t<head data-x=\"a >\n\t\t<script type=\"module\" src=\"/@vite/client\"></script>\n b\">\n\t\t<title>plain %VITE_NOT_THERE% 100% development</title>\n\t\t<link rel=\"stylesheet\" href=\"/src/page.css\">\n\t\t<link rel=modulepreload href=/src/plain.js>\n\t\t<meta property=\"og:image\" content=\"/src/assets/hero.png\" />\n\t\t<style>p { color: red }</style>\n\t</head>\n<body class=\"a&amp;b\">\n<IMG src=\"/src/assets/hero.png?x=1#y\" alt=\"<not a tag>\">\n<img src=\"https://example.invalid/a.png\"><a href=\"./other\">1 < 2</a>\n<script>window.classic = \"</b>\" + 1 < 2</script>\n<script type=\"module\" src=\"/index.html?html-proxy&amp;index=0.js\"></script>\n<script type=\"application/json\">{ \"import\": 1 }</script>\n<script type=\"module\" src=\"/src/plain.ts\"></script>\n<script type=module async src=/src/plain.js></script>\n</body>\n</HTML>\n"
+ },
+ "/src/notes.txt by fetch": {
+  "request": "GET /src/notes.txt",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/plain",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "= <root>/src/notes.txt"
+ },
+ "/with%20space.txt by fetch": {
+  "request": "GET /with%20space.txt",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/plain",
+   "etag": "of the file's size and mtime",
+   "last-modified": "of the file",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "= <root>/public/with space.txt"
+ },
+ "/src/lib/a%20b.ts by fetch": {
+  "request": "GET /src/lib/a%20b.ts",
+  "sameAs": "first load: /src/lib/a%20b.ts"
+ },
+ "/sub by fetch": {
+  "request": "GET /sub",
+  "sameAs": "/@/plain.js by fetch"
+ },
+ "/sub/page.html by fetch": {
+  "request": "GET /sub/page.html",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/html",
+   "etag": "of the body",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "<html>\n<script type=\"module\" src=\"/@vite/client\"></script>\n\n<body>\n<script type=\"module\" src=\"../src/plain.js\"></script>\n<script type=\"module\" src=\"/sub/page.html?html-proxy&amp;index=0.js\"></script>\n</body></html>\n"
+ },
+ "/src/../index.html by fetch": {
+  "request": "GET /src/../index.html",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/html",
+   "etag": "of the body",
+   "vary": "Origin",
+   "x-test": "yes"
+  },
+  "body": "<!DOCTYPE html>\n<HTML lang=en>\n<!-- <script src=\"/commented.js\"></script> -->\n\t<head data-x=\"a >\n\t\t<script type=\"module\" src=\"/@vite/client\"></script>\n b\">\n\t\t<title>plain %VITE_NOT_THERE% 100% development</title>\n\t\t<link rel=\"stylesheet\" href=\"/src/page.css\">\n\t\t<link rel=modulepreload href=/src/plain.js>\n\t\t<meta property=\"og:image\" content=\"./src/assets/hero.png\" />\n\t\t<style>p { color: red }</style>\n\t</head>\n<body class=\"a&amp;b\">\n<IMG src=\"./src/assets/hero.png?x=1#y\" alt=\"<not a tag>\">\n<img src=\"https://example.invalid/a.png\"><a href=\"./other\">1 < 2</a>\n<script>window.classic = \"</b>\" + 1 < 2</script>\n<script type=\"module\" src=\"/src/../index.html?html-proxy&amp;index=0.js\"></script>\n<script type=\"application/json\">{ \"import\": 1 }</script>\n<script type=\"module\" src=\"./src/plain.ts\"></script>\n<script type=module async src=/src/plain.js></script>\n</body>\n</HTML>\n"
+ },
+ "/.env by fetch": {
+  "request": "GET /.env",
+  "status": 403,
+  "headers": {
+   "transfer-encoding": "chunked",
+   "vary": "Origin"
+  },
+  "body": "\n    <body>\n      <h1>403 Restricted</h1>\n      <p>The request id &quot;<root>/.env&quot; is outside of Vite serving allow list.<br/><br/>- <root><br/><br/>Refer to docs https://vite.dev/config/server-options.html#server-fs-allow for configurations and more details.</p>\n      <style>\n        body {\n          padding: 1em 2em;\n        }\n      </style>\n    </body>\n  "
+ },
+ "/.ENV by fetch": {
+  "request": "GET /.ENV",
+  "status": 403,
+  "headers": {
+   "transfer-encoding": "chunked",
+   "vary": "Origin"
+  },
+  "body": "\n    <body>\n      <h1>403 Restricted</h1>\n      <p>The request id &quot;<root>/.ENV&quot; is outside of Vite serving allow list.<br/><br/>- <root><br/><br/>Refer to docs https://vite.dev/config/server-options.html#server-fs-allow for configurations and more details.</p>\n      <style>\n        body {\n          padding: 1em 2em;\n        }\n      </style>\n    </body>\n  "
+ },
+ "a route with a query": {
+  "request": "GET /some/route?x=%zz",
+  "status": 200,
+  "headers": {
+   "cache-control": "no-cache",
+   "content-length": "of the body",
+   "content-type": "text/html",
+   "etag": "of the body",
+   "vary": "Origin, Sec-Fetch-Dest",
+   "x-test": "yes"
+  },
+  "body": "<!DOCTYPE html>\n<HTML lang=en>\n<!-- <script src=\"/commented.js\"></script> -->\n\t<head data-x=\"a >\n\t\t<script type=\"module\" src=\"/@vite/client\"></script>\n b\">\n\t\t<title>plain %VITE_NOT_THERE% 100% development</title>\n\t\t<link rel=\"stylesheet\" href=\"/src/page.css\">\n\t\t<link rel=modulepreload href=/src/plain.js>\n\t\t<meta property=\"og:image\" content=\"/src/assets/hero.png\" />\n\t\t<style>p { color: red }</style>\n\t</head>\n<body class=\"a&amp;b\">\n<IMG src=\"/src/assets/hero.png?x=1#y\" alt=\"<not a tag>\">\n<img src=\"https://example.invalid/a.png\"><a href=\"./other\">1 < 2</a>\n<script>window.classic = \"</b>\" + 1 < 2</script>\n<script type=\"module\" src=\"/index.html?html-proxy&amp;index=0.js\"></script>\n<script type=\"application/json\">{ \"import\": 1 }</script>\n<script type=\"module\" src=\"/src/plain.ts\"></script>\n<script type=module async src=/src/plain.js></script>\n</body>\n</HTML>\n"
+ }
+}
