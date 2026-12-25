@@ -15,7 +15,7 @@
 
 **blood-vite** is a drop-in fork of [Vite](https://github.com/vitejs/vite) 8.4.5 built with [Blood](https://github.com/anomalyco/blood). It ships two layers behind the `vite` / `blood-vite` command:
 
-1. **A native Blood CLI & server** (`blood-vite-<platform>-<arch>`, ~26,000 lines of Blood linking Rolldown 1.5.1, Oxc, `oxc_resolver`, Lightning CSS, and `grass_compiler` via a static C ABI library) that handles supported `vite` / `vite dev`, `vite build`, and `vite preview` workflows directly without starting Node.
+1. **A native Blood CLI & server** (`blood-vite-<platform>-<arch>`, ~27,600 lines of Blood linking Rolldown 1.5.1, Oxc, `oxc_resolver`, Lightning CSS, and `grass_compiler` via a static C ABI library) that handles supported `vite` / `vite dev`, `vite build`, and `vite preview` workflows directly — serving all **7/7** official `create-vite` TypeScript templates natively (`vanilla-ts`, `react-ts`, `lit-ts`, `preact-ts` with zero Node processes ever; `solid-ts`, `vue-ts`, `svelte-ts` with disk-cached lazy compiler workers and zero Node processes on warm boot).
 2. **A transparent Node handover** (in-process `execv` on the same port) to Vite 8.4.5 with Blood WebAssembly modules (`engine.wasm`) for HMR propagation and import analysis whenever a project or command needs Node.
 
 ## Install
@@ -46,14 +46,18 @@ Config, plugins and all commands (`vite`, `vite build`, `vite preview`, `vite op
 
 > Version 8.4.501 is **not on npm yet**. What is there (0.1.x) is an older, much more limited engine. Until then, [build it](#work-on-it), run `npm pack ./packages/blood-vite` (and `npm pack ./packages/blood-vite-darwin-arm64` for the native binary) and point to the `.tgz` files instead of `npm:blood-vite@8.4.501`.
 
-It needs the Node versions Vite 8.4.5 needs (20.19+ or 22.12+) for Node handover and worker-assisted features (Tailwind CSS v4 cold compile, TanStack Start SSR/RPC worker). The version number is Vite's with two digits added, so 8.4.501 is the first build of 8.4.5, and it fits the peer range of plugins made for Vite 8. The `version` that plugins see is `8.4.5`.
+It needs the Node versions Vite 8.4.5 needs (20.19+ or 22.12+) for Node handover and worker-assisted features (Tailwind CSS v4, Solid/Vue/Svelte cold compiles & edits, TanStack Start SSR/RPC worker). The version number is Vite's with two digits added, so 8.4.501 is the first build of 8.4.5, and it fits the peer range of plugins made for Vite 8. The `version` that plugins see is `8.4.5`.
 
 ## What runs natively vs on Node
 
 ### Runs natively in Blood (`vite`, `vite dev`, `vite build`, `vite preview`)
 
 - **Static config & env loading**: `vite.config.{ts,js,mts,mjs}`, `defineConfig`, `loadEnv`, `.env*` files, `base` (root and non-root), `root`, `publicDir`, `envDir`, `envPrefix`, `define`, `resolve.alias`, `resolve.tsconfigPaths` (and `vite-tsconfig-paths`), `server.{host,port,strictPort,cors,headers,fs,proxy,hmr,open,origin}`, `build.{outDir,assetsDir,sourcemap,minify,target,cssCodeSplit,emptyOutDir}`, `preview.{host,port,strictPort,cors,headers,open}`, `optimizeDeps`, `css`, `json`, `assetsInclude`, plus live config & `.env` restart/reload.
-- **TypeScript, JSX, decorators & React Fast Refresh**: native Oxc transpilation (including TypeScript legacy/stage-3 decorators and `@oxc-project/runtime` helpers — `lit-ts` runs natively and 711/712 transform cases are native), ES module resolution (`oxc_resolver`), `resolve.tsconfigPaths` / `vite-tsconfig-paths`, input `sourceMappingURL=` VLQ source map chaining, npm/pnpm workspace resolution, Rolldown dependency pre-bundling, and `@vitejs/plugin-react` (verified across 13 builds, 6.0.0–6.4.0).
+- **Pure 0-Node frameworks (`vanilla-ts`, `react-ts`, `lit-ts`, `preact-ts`)**: native Oxc transpilation (including TypeScript legacy/stage-3 decorators and `@oxc-project/runtime` helpers — `lit-ts` runs natively and 711/712 transform cases are native), ES module resolution (`oxc_resolver`), `resolve.tsconfigPaths` / `vite-tsconfig-paths`, input `sourceMappingURL=` VLQ source map chaining, npm/pnpm workspace resolution, Rolldown dependency pre-bundling, `@vitejs/plugin-react` React Fast Refresh (verified across 13 builds, 6.0.0–6.4.0), and 100% native `@preact/preset-vite` Preact + Prefresh HMR (`react`→`preact/compat` aliasing, state-preserving updates, zero Node processes on cold and warm boot).
+- **Disk-cached lazy-worker frameworks (`solid-ts`, `vue-ts`, `svelte-ts`)**: served natively by the Blood dev server using a persistent lazy Node compiler worker (`packages/blood-vite/blood/{solid,vue,svelte}-worker.mjs`) spawned only on a cold cache miss or file edit, caching compiled outputs on disk under `node_modules/.vite/blood-{solid,vue,svelte}`:
+  - **SolidJS (`vite-plugin-solid`)**: Babel `babel-preset-solid` + `solid-refresh` compilation, live component & CSS HMR, error overlay recovery, **0 Node processes on warm boot**, and guaranteed worker teardown on `SIGTERM`/`SIGKILL`.
+  - **Vue 3 SFC (`@vitejs/plugin-vue`)**: `.vue` `<script setup lang="ts">` / `<template>` / `<style scoped>` & native `grass_compiler` `<style scoped lang="scss">` compilation, state-preserving `<template>` HMR and live scoped style HMR, error overlay recovery, **0 Node processes on warm boot**, and guaranteed teardown on `SIGTERM`/`SIGKILL`.
+  - **Svelte 5 (`@sveltejs/vite-plugin-svelte`)**: `.svelte` runes + `<script lang="ts">`, `.svelte.ts` / `.svelte.js` rune modules, native `grass_compiler` `<style lang="scss">`, scoped CSS virtual modules (enforcing `server.fs.strict` path normalization), live component & CSS HMR, error overlay recovery, **0 Node processes on warm boot**, and guaranteed teardown on `SIGTERM`/`SIGKILL`.
 - **CSS, CSS Modules & native Sass/SCSS**: plain CSS, recursive `@import` inlining, `url()` / `image-set()` asset rewriting, `.module.css` via Lightning CSS (`:global`/`:local`, `composes`, `@value`, `@keyframes`, HMR, unclosed-block syntax errors), and 100% native Sass/SCSS compilation via `grass_compiler` (`.scss`, `.sass`, `.module.scss`, `_partial` dependency graph & live HMR with zero Node processes, plus `resolve.alias` and `tsconfigPaths` resolution inside Sass `@use`/`@import`).
 - **Tailwind CSS v4 (`@tailwindcss/vite`)**: served by the native dev server using a persistent disk-cached Node CSS worker (`packages/blood-vite/blood/css-worker.mjs`). Cold boot runs one worker for compilation and live HMR; warm restarts serve compiled CSS directly from disk cache with **zero Node processes**; worker teardown is guaranteed on graceful exit and parent `SIGKILL`.
 - **Native `vite build` & `vite preview`**: zero-Node production bundling via Rolldown 1.5.1 + Lightning CSS (HTML script/link rewriting, CSS code-splitting & minification, hashed assets, custom `base` and `outDir`), paired with a native `vite preview` static server enforcing Vite 8 Host validation (`CVE-2025-24010`). Unsupported build/preview configs fall back quietly to Node.
@@ -65,8 +69,8 @@ It needs the Node versions Vite 8.4.5 needs (20.19+ or 22.12+) for Node handover
 
 When any unsupported feature or command is encountered, the native binary hands over cleanly to Node (same process via `execv`, same port) so projects still work:
 
-- **Other CLI commands & advanced build modes**: `vite optimize`, library mode (`build.lib`), SSR builds (`build.ssr`), multi-page / custom Rollup/Rolldown build plugins, and unsupported `build.*` / `preview.*` options.
-- **Other plugins & dynamic configs**: framework plugins other than `@vitejs/plugin-react`, `@tailwindcss/vite`, `@tanstack/react-start`, and `vite-tsconfig-paths` (Vue, Svelte, Preact, Solid, custom plugins) or arbitrary JS execution / Node imports in `vite.config.*`.
+- **Other CLI commands & advanced build modes**: `vite optimize`, library mode (`build.lib`), SSR builds (`build.ssr`), multi-page / custom Rollup/Rolldown build plugins, framework-plugin production builds (Preact/Solid/Vue/Svelte `vite build`), and unsupported `build.*` / `preview.*` options.
+- **Custom plugin options, multi-framework configs & dynamic configs**: non-default plugin options passed to `@vitejs/plugin-react`, `@preact/preset-vite`, `vite-plugin-solid`, `@vitejs/plugin-vue`, or `@sveltejs/vite-plugin-svelte`; mixing multiple framework plugins in one config (e.g. React + Vue or Solid + Preact); custom Svelte preprocessors in `svelte.config.*` beyond `vitePreprocess()`; other third-party Vite plugins; or arbitrary JS execution / Node imports in `vite.config.*`.
 - **Other stylesheets & options**: PostCSS configs (`postcss.config.*`), Less (`.less`), Stylus (`.styl`), `server.proxy.bypass`, custom `css.modules` options, and `optimizeDeps.include` overrides.
 - **Programmatic API & other SSR frameworks**: `createServer()` / custom SSR module runner / Yarn PnP / platforms without a native binary.
 
@@ -79,9 +83,39 @@ In the Node engine itself, HMR propagation (`server/hmr.ts`, 277 lines) and impo
 
 ## Benchmarks
 
-Measured on **Apple M4 Max, 16 cores, Darwin 25.6.0, Node v22.22.0** (values are **median (min)** across rounds, alternating server order each round; `cold` removes `node_modules/.vite`).
+Measured on **Apple M4 Max, 16 cores, Darwin 25.6.0, Node v22.22.0** (values are **median (min)** across rounds, alternating server order each round; `cold` removes `node_modules/.vite`, clearing both dependency and framework compiler caches).
 
-### Single-app dev startup & memory (`node scripts/bench.mjs --rounds 5`, integrated Phase 2 binary `f6d6bd6`, load avg 34.2)
+### All 7 official `create-vite` TypeScript templates (`node scripts/bench-frameworks.mjs --rounds 5`, Phase 3 binary `605f180`, load avg 209.4*)
+
+All 7/7 templates run natively on `blood-vite` with **0 Node child processes on warm boot**. Pure 0-Node templates (`vanilla-ts`, `react-ts`, `lit-ts`, `preact-ts`) never spawn Node even on a cold boot; disk-cached lazy-worker templates (`solid-ts`, `vue-ts`, `svelte-ts`) spawn 1 Node compiler worker on cold miss or source edit and serve warm restarts straight from disk cache with 0 Node processes.
+
+#### Warm (disk caches populated)
+
+| Template | Architecture | blood-vite first 200 | Vite 8.4.5 first 200 | blood-vite full page | Vite 8.4.5 full page | blood-vite RSS | Vite 8.4.5 RSS | Warm Node procs |
+|---|---|---:|---:|---:|---:|---:|---:|:---:|
+| `vanilla-ts` | pure 0-Node | **35 (30) ms** | 991 (335) ms | **100 (77) ms** | 1475 (553) ms | **24 MB** | 94 MB | **0** |
+| `react-ts` | pure 0-Node | **33 (14) ms** | 807 (513) ms | **111 (85) ms** | 1266 (1063) ms | **52 MB** | 144 MB | **0** |
+| `lit-ts` | pure 0-Node | **24 (15) ms** | 295 (222) ms | **68 (67) ms** | 442 (331) ms | **26 MB** | 97 MB | **0** |
+| `preact-ts` | pure 0-Node | **32 (19) ms** | 800 (589) ms | **138 (84) ms** | 1201 (971) ms | **27 MB** | 150 MB | **0** |
+| `solid-ts` | lazy worker (0-Node warm) | **38 (12) ms** | 1614 (695) ms | **148 (72) ms** | 3495 (1298) ms | **40 MB** | 132 MB | **0** |
+| `vue-ts` | lazy worker (0-Node warm) | **25 (24) ms** | 722 (552) ms | **99 (84) ms** | 996 (842) ms | **35 MB** | 134 MB | **0** |
+| `svelte-ts` | lazy worker (0-Node warm) | **35 (29) ms** | 893 (664) ms | **138 (111) ms** | 1303 (905) ms | **36 MB** | 145 MB | **0** |
+
+#### Cold (dep + framework compiler caches cleared)
+
+| Template | Architecture | blood-vite first 200 | Vite 8.4.5 first 200 | blood-vite full page | Vite 8.4.5 full page | blood-vite RSS | Vite 8.4.5 RSS | Cold Node procs |
+|---|---|---:|---:|---:|---:|---:|---:|:---:|
+| `vanilla-ts` | pure 0-Node | **44 (12) ms** | 628 (521) ms | **113 (93) ms** | 1200 (681) ms | **24 MB** | 104 MB | **0** |
+| `react-ts` | pure 0-Node | **28 (18) ms** | 1035 (665) ms | **420 (327) ms** | 1802 (1152) ms | **99 MB** | 180 MB | **0** |
+| `lit-ts` | pure 0-Node | **36 (12) ms** | 486 (361) ms | **231 (208) ms** | 720 (534) ms | **46 MB** | 121 MB | **0** |
+| `preact-ts` | pure 0-Node | **43 (25) ms** | 1047 (529) ms | **194 (158) ms** | 1670 (840) ms | **46 MB** | 163 MB | **0** |
+| `solid-ts` | lazy worker (0-Node warm) | **20 (15) ms** | 1364 (1032) ms | **497 (458) ms** | 2361 (1734) ms | **150 MB** | 181 MB | 1 |
+| `vue-ts` | lazy worker (0-Node warm) | **34 (22) ms** | 690 (628) ms | **635 (424) ms** | 1117 (942) ms | **132 MB** | 159 MB | 1 |
+| `svelte-ts` | lazy worker (0-Node warm) | **36 (26) ms** | 2224 (923) ms | **1282 (639) ms** | 2576 (1169) ms | **170 MB** | 310 MB | 1 |
+
+\* Measured on a heavily loaded shared host (load average 209.4); server order alternated each round so both servers faced the same contention. Under quieter load (see `bench.mjs` below), Vite 8.4.5 starts in ~150 ms and `blood-vite` starts in ~11 ms.
+
+### Single-app dev startup & memory (`node scripts/bench.mjs --rounds 5`, Phase 2 binary `f6d6bd6`, load avg 34.2)
 
 | Server | first 200, warm | first 200, cold | page, warm | page, cold | memory, warm |
 |---|---:|---:|---:|---:|---:|
@@ -121,23 +155,27 @@ Measured on **Apple M4 Max, 16 cores, Darwin 25.6.0, Node v22.22.0** (values are
 
 ## Verification
 
-Verified on macOS arm64 with Node v22.22.0 against real Vite 8.4.5 on the integrated Phase 2 `native` binary (`f6d6bd6`):
+Verified on macOS arm64 with Node v22.22.0 against real Vite 8.4.5 on the integrated Phase 3 `native` binary (`605f180`):
 
 | Suite | Result |
 |---|---|
 | Blood Rust FFI unit tests (`cd native/rust/blood && blood test`) | **13 / 13** passed |
-| Blood server compiler checks & unit tests (`cd native && blood check && blood lint && blood test`) | `check` ok, 0 lint findings, **161 / 161** passed |
+| Blood server compiler checks & unit tests (`cd native && blood check && blood lint && blood test`) | `check` ok, 0 lint findings, **173 / 173** passed |
+| New `create-vite` browser templates ([`test/templates/run.mjs`](test/templates/run.mjs)) | **66 / 66** checks across **7 / 7** templates served natively (**0 Node Vite fallbacks**: `vanilla-ts`, `react-ts`, `lit-ts`, `preact-ts` pure 0-Node; `solid-ts`, `vue-ts`, `svelte-ts` lazy worker, 0 Node on warm boot) |
+| Native Preact + Prefresh E2E ([`test/preact.test.mjs`](test/preact.test.mjs)) | **4 / 4** checks (Prefresh state-preserving HMR, `react`→`preact/compat` alias, CSS HMR, error overlay recovery, **0 Node processes**) |
+| Native SolidJS E2E ([`test/solid.test.mjs`](test/solid.test.mjs)) | **6 / 6** checks (100% `resolveConfig` parity, cold boot + HMR, error overlay recovery, warm disk-cache **0 Node processes**, 0 orphans on `SIGTERM`/`SIGKILL`) |
+| Native Vue 3 SFC E2E ([`test/vue.test.mjs`](test/vue.test.mjs)) | **6 / 6** checks (`<template>` state-preserving HMR, `<style scoped>` & `<style scoped lang="scss">` HMR, error overlay recovery, warm disk-cache **0 Node processes**, 0 orphans on `SIGTERM`/`SIGKILL`) |
+| Native Svelte 5 E2E ([`test/svelte.test.mjs`](test/svelte.test.mjs)) | **7 / 7** checks (100% `resolveConfig` parity, Svelte 5 runes/TS/scoped CSS/SCSS/`.svelte.ts`, live HMR, error overlay recovery, `server.fs.strict` traversal block, warm disk-cache **0 Node processes**, 0 orphans on `SIGTERM`/`SIGKILL`) |
 | Vite's playground suite via `vite` CLI ([`test/conformance/run.mjs --native`](test/conformance/run.mjs)) | **1,280 / 1,281** counted tests pass (**21 specs native: 74/75***, incl. `wasm` 15/15, `multiple-entrypoints`, `tsconfig-json`; 53 Node: 1,038/1,038; 22 embedded-server: 168/168) |
 | Differential module transform parity ([`test/transform/run.mjs --native`](test/transform/run.mjs)) | **711 / 711** native + **1 / 1** Node handover = **712 / 712** identical to Vite (25 Node-only config/API cases not asked) |
 | Native HTTP/WS/HMR contract ([`native/fixtures/contract.mjs`](native/fixtures/contract.mjs)) | **467 / 467** steps byte-identical across 8 core scenarios; `features` **53 / 59** byte-identical (6 diffs are PostCSS vs Lightning CSS formatting/hash/error prefix) |
 | Native `vite build` & `vite preview` E2E ([`test/build-preview.test.mjs`](test/build-preview.test.mjs)) | **3 / 3** checks (0-Node React+TS build+preview in Chromium, custom `base`/`outDir`, quiet Node fallback) |
 | Native Sass/SCSS E2E ([`test/sass.test.mjs`](test/sass.test.mjs)) | **5 / 5** checks (`.scss`/`.sass`/`.module.scss`/`_partial` HMR, error overlay recovery, recursive mixin 500, 0 Node processes) |
-| TanStack Start route-tree parity ([`test/tanstack/routes-parity.mjs`](test/tanstack/routes-parity.mjs)) | **PASS** (19 routes 100% parity with `@tanstack/router-generator` + strict `tsc --noEmit` clean) |
+| Tailwind CSS v4 E2E & worker lifecycle ([`test/tailwind.test.mjs`](test/tailwind.test.mjs)) | **5 / 5** checks (cold boot + live HMR, error overlay & recovery, graceful exit 0 orphans, warm disk-cache 0 Node processes, SIGKILL 0 orphans) |
+| TanStack Start route-tree parity ([`test/tanstack/routes-parity.mjs`](test/tanstack/routes-parity.mjs)) | **PASS** (19 / 19 routes 100% parity with `@tanstack/router-generator` + strict `tsc --noEmit` clean) |
 | TanStack Start differential oracle ([`test/tanstack/oracle.mjs`](test/tanstack/oracle.mjs)) | **PASS** (native HTTP/SSR/API/DOM/hydration/nav/RPC/HMR parity, 0 console/hydration errors, 0 secret leaks across 524 responses + 8 probes + 514 inline sourcemaps, 0 worker ports, 0 orphans on SIGTERM/SIGKILL) |
 | Multi-folder & real-world browser projects ([`test/projects.test.mjs`](test/projects.test.mjs)) | **8 / 8** projects in **36** states (6 native: npm/pnpm workspaces, Tailwind `@tailwindcss/vite`, workspace CSS modules, live JS config & `.env`; 2 Node for PostCSS) |
-| New `create-vite` browser templates ([`test/templates/run.mjs`](test/templates/run.mjs)) | **66 / 66** checks across 7 templates (`vanilla-ts`, `react-ts`, **`lit-ts`** native; 4 others cleanly hand over to Node) |
-| Tailwind CSS v4 E2E & worker lifecycle ([`test/tailwind.test.mjs`](test/tailwind.test.mjs)) | **5 / 5** checks (cold boot + live HMR, error overlay & recovery, graceful exit 0 orphans, warm disk-cache 0 Node processes, SIGKILL 0 orphans) |
-| Static config decision & fuzzing ([`test/decision.test.mjs`](test/decision.test.mjs)) | **180 / 180** shapes (83 native, 97 Node) + **400** generated configs (364 matched Vite, 36 refused) |
+| Static config decision & fuzzing ([`test/decision.test.mjs`](test/decision.test.mjs)) | **223 / 223** shapes (99 native, 124 Node) + **400** generated configs (364 matched Vite, 36 refused) |
 | `@vitejs/plugin-react` build matrix ([`test/react.test.mjs`](test/react.test.mjs)) | **15 / 15** checks (13 builds 6.0.0–6.4.0 native + 2 modified-runtime fallbacks) |
 | Security parity ([`test/security.test.mjs`](test/security.test.mjs)) | **14 / 14** checks match Vite (**11 native** incl. `server.fs.deny` globs, 1 Node handover, 2 Node API) |
 | Vite's Node unit tests + Blood WASM specs ([`test/unit.mjs`](test/unit.mjs)) | **89 / 89** files, **1,408** passed (7 skipped) |
@@ -159,6 +197,10 @@ cd native/rust/blood && blood test
 cd native && blood check && blood lint && blood test
 node test/decision.test.mjs
 node test/security.test.mjs
+node test/preact.test.mjs
+node test/solid.test.mjs
+node test/vue.test.mjs
+node test/svelte.test.mjs
 node test/sass.test.mjs
 node test/tailwind.test.mjs
 node test/build-preview.test.mjs
@@ -178,6 +220,7 @@ node test/worker.test.mjs
 Benchmarks:
 
 ```sh
+node scripts/bench-frameworks.mjs --rounds 5
 node scripts/bench.mjs --rounds 5
 node scripts/bench-build.mjs --rounds 5
 node test/tanstack/oracle.mjs --bench
@@ -187,9 +230,9 @@ node scripts/bench-scale.mjs --rounds 5 --sizes 5,250,1000
 Repository layout:
 
 ```
-native/server/          the native Blood CLI, dev server, builder, preview server, and TanStack Start support
+native/server/          the native Blood CLI, dev server, builder, preview server, framework & TanStack Start support
 native/rust/            static C-ABI library wrapping Rolldown 1.5.1, Oxc, oxc_resolver, Lightning CSS, and grass_compiler
-native/package/         launcher, native probe, Tailwind CSS worker (css-worker.mjs), and TanStack SSR/RPC worker (tanstack-ssr-worker.mjs)
+native/package/         launcher, native probe, and lazy workers (css-worker.mjs, solid-worker.mjs, vue-worker.mjs, svelte-worker.mjs, tanstack-ssr-worker.mjs)
 native/fixtures/        recorded Vite 8.4.5 HTTP/WS/HMR contract suite
 engine/upstream.json    the Vite release this is built from
 engine/patches/         patches to Vite's files for the Node/WASM fallback engine
