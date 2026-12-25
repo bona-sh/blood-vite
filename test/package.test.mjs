@@ -99,7 +99,8 @@ const project = (name, dependencies) => {
 const DEPENDENCIES = { vite: `npm:${PACKAGE}@${VERSION}`, "@vitejs/plugin-react": "^6.0.0", react: "^19.0.0", "react-dom": "^19.0.0" };
 
 const NATIVE_CONFIG = 'import react from "@vitejs/plugin-react";\nimport { defineConfig } from "vite";\nexport default defineConfig({ plugins: [react()] });\n';
-const comm = (pid) => { try { return path.basename(execFileSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8" }).trim()); } catch { return ""; } };
+const normalizeComm = (name) => (name === "node-MainThread" ? "node" : name);
+const comm = (pid) => { try { return normalizeComm(path.basename(execFileSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8" }).trim())); } catch { return ""; } };
 /** Starts `vite` in a project: which engine serves it, which process that is, and what it prints. */
 async function serve(dir, { config, command = path.join(dir, "node_modules/.bin/vite"), args = [], more = {} } = {}) {
   const file = path.join(dir, "vite.config.ts");
@@ -116,7 +117,7 @@ async function serve(dir, { config, command = path.join(dir, "node_modules/.bin/
       const last = events.at(-1);
       // The process that has the port, whoever started it
       const pid = Number(execFileSync("lsof", ["-t", "-nP", `-iTCP:${new URL(url).port}`, "-sTCP:LISTEN"], { encoding: "utf8" }).split("\n")[0]);
-      const others = execFileSync("ps", ["-axo", "pgid=,comm="], { encoding: "utf8" }).split("\n").map((l) => l.trim().split(/\s+/)).filter(([g]) => Number(g) === child.pid).map(([, c]) => path.basename(c));
+      const others = execFileSync("ps", ["-axo", "pgid=,comm="], { encoding: "utf8" }).split("\n").map((l) => l.trim().split(/\s+/)).filter(([g]) => Number(g) === child.pid).map(([, c]) => normalizeComm(path.basename(c)));
       return { engine: last?.event === "listen" ? last.engine : "node", reason: last?.reason, process: comm(pid), others, page, main, output };
     } finally {
       await child.stop();

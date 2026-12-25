@@ -20,6 +20,12 @@ const pinned = path.join(cacheDir, `create-vite-${CREATE_VITE}-${NPM_BEFORE.slic
 const INSTALLED = new Set(["node_modules", "package.json", "package-lock.json"]);
 
 const exec = promisify(execFile);
+let npxQueue = Promise.resolve();
+const serializedNpx = (args, opts) => {
+  const run = npxQueue.then(() => exec("npx", args, opts));
+  npxQueue = run.catch(() => {});
+  return run;
+};
 const npm = (args, cwd) => exec("npm", [...args, "--no-audit", "--no-fund", "--loglevel=error"], { cwd, maxBuffer: 1 << 26 });
 const remove = (p) => fs.rmSync(p, { recursive: true, force: true, maxRetries: 5 });
 const copy = (from, to) => fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
@@ -41,7 +47,7 @@ export async function prepare(template, ours) {
   if (!fs.existsSync(path.join(dir, "ready"))) {
     remove(dir);
     fs.mkdirSync(dir, { recursive: true });
-    await exec("npx", ["--yes", `create-vite@${CREATE_VITE}`, "scaffold", "--template", template, "--no-interactive"], { cwd: dir });
+    await serializedNpx(["--yes", `create-vite@${CREATE_VITE}`, "scaffold", "--template", template, "--no-interactive"], { cwd: dir });
     copy(scaffold, vite);
     await npm(["install", `--before=${NPM_BEFORE}`], vite);
     const { version } = readJson(path.join(vite, "node_modules/vite/package.json"));

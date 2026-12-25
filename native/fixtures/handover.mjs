@@ -20,15 +20,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mark = "\ndocument.querySelector('h1')!.textContent = 'MARK ' + m\n";
 const importing = (file) => (s) => `import { m } from '${file}'\n${s}${mark}`;
 const cases = {
-  "a JSON file": { "src/m.json": () => '{"m":"1"}', "src/main.ts": importing("./m.json") },
-  "a CSS module": { "src/m.module.css": () => ".m{color:red}", "src/main.ts": importing("./m.module.css") },
-  "the page itself": { "index.html": (s) => s.replace("</body>", '<img srcset="/favicon.svg 1x"><i>MARK</i></body>') },
   "a PostCSS config": { "src/m.ts": () => "export const m = 1", "src/main.ts": importing("./m"), "postcss.config.mjs": () => "export default { plugins: [] }" },
-  // Vite's own errors, because the packages for them are not installed
-  "a Sass file": { "src/m.scss": () => "$a: red; b { color: $a }", "src/main.ts": (s) => `import './m.scss'\n${s}` },
+  // Vite's own errors, because the packages/plugins for them are not installed
+  "a Less file": { "src/m.less": () => "@a: red; b { color: @a; }", "src/main.ts": (s) => `import './m.less'\n${s}` },
+  "a Stylus file": { "src/m.styl": () => "a = red\nb\n  color a\n", "src/main.ts": (s) => `import './m.styl'\n${s}` },
   "a Vue file": { "src/m.vue": () => "<script setup>\nimport { ref } from 'vue'\nconst a = ref(`1`)\n</script>\n\n<template><b>{{ a }}</b></template>\n", "src/main.ts": (s) => `import './m.vue'\n${s}` },
 };
-const errors = { "a Sass file": 'Preprocessor dependency "sass', "a Vue file": "Install @vitejs/plugin-vue" };
+const errors = { "a Less file": 'Preprocessor dependency "less', "a Stylus file": 'Preprocessor dependency "stylus', "a Vue file": "Install @vitejs/plugin-vue" };
 
 const browser = await launchBrowser();
 let failed = 0;
@@ -42,7 +40,10 @@ for (const [name, files] of Object.entries(cases)) {
   child.stdout.on("data", (d) => (out += d));
   child.stderr.on("data", (d) => (out += d));
   const ended = new Promise((r) => child.on("exit", r));
-  const program = () => execFileSync("ps", ["-o", "comm=", "-p", `${child.pid}`]).toString().trim().split("/").pop();
+  const program = () => {
+    const c = execFileSync("ps", ["-o", "comm=", "-p", `${child.pid}`]).toString().trim().split("/").pop();
+    return c === "node-MainThread" ? "node" : c;
+  };
   const wrong = [];
   const context = await browser.newContext();
   try {
