@@ -161,12 +161,17 @@ try {
   assert(printed.engine === "native", `expected native engine for real @solidjs/vite-plugin, got ${JSON.stringify(printed)}`);
   const viteMod = await import(pathToFileURL(path.join(root, "node_modules/vite/dist/node/index.js")).href);
   const prevCwd = process.cwd();
+  const prevEnv = { ...process.env };
+  for (const k of Object.keys(process.env)) delete process.env[k];
+  Object.assign(process.env, { PATH: prevEnv.PATH, HOME: prevEnv.HOME, TMPDIR: prevEnv.TMPDIR });
   process.chdir(root);
   let viteVals;
   try {
     viteVals = await valuesOf(viteMod, {});
   } finally {
     process.chdir(prevCwd);
+    for (const k of Object.keys(process.env)) delete process.env[k];
+    Object.assign(process.env, prevEnv);
   }
   const diffs = differences(printed.config, viteVals);
   assert(diffs.length === 0, `resolveConfig() parity mismatch with real @solidjs/vite-plugin:\n  ${diffs.join("\n  ")}`);

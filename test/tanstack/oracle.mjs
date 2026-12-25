@@ -11,6 +11,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
@@ -548,22 +549,47 @@ async function measureEngine(label, bin, dir, browser, isBlood) {
 }
 
 async function runBenchmark(viteDir, bloodDir, browser) {
+  const roundsIdx = process.argv.indexOf("--rounds");
+  const rounds = roundsIdx >= 0 ? Math.max(1, Number(process.argv[roundsIdx + 1]) || 5) : 5;
   const viteBin = path.join(viteDir, "node_modules/.bin/vite");
   const bloodBin = path.join(bloodDir, "node_modules/.bin/vite");
-  console.log("\nRunning paired TanStack Start benchmark (blood-vite native vs real Vite 8.4.5)...");
-  const viteRes = await measureEngine("real-vite-8.4.5", viteBin, viteDir, browser, false);
-  const bloodRes = await measureEngine("blood-vite-native", bloodBin, bloodDir, browser, true);
+  console.log(`\nRunning paired TanStack Start benchmark (${rounds} alternating rounds, blood-vite native vs real Vite 8.4.5)...`);
+  const viteRuns = [];
+  const bloodRuns = [];
+  const loads = [];
+  for (let r = 0; r < rounds; r++) {
+    loads.push(os.loadavg()[0]);
+    if (r % 2 === 0) {
+      viteRuns.push(await measureEngine("real-vite-8.4.5", viteBin, viteDir, browser, false));
+      bloodRuns.push(await measureEngine("blood-vite-native", bloodBin, bloodDir, browser, true));
+    } else {
+      bloodRuns.push(await measureEngine("blood-vite-native", bloodBin, bloodDir, browser, true));
+      viteRuns.push(await measureEngine("real-vite-8.4.5", viteBin, viteDir, browser, false));
+    }
+  }
 
-  const fmt = (n) => `${n.toFixed(1)}`;
-  const ratio = (v, b) => (b > 0 ? `${(v / b).toFixed(2)}x` : "n/a");
-  console.log("\n| Metric | Real Vite 8.4.5 | blood-vite (native) | Speedup / Ratio |");
+  const med = (arr) => {
+    const s = [...arr].sort((a, b) => a - b);
+    return (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2;
+  };
+  const fmtPair = (runs, key) => {
+    const vals = runs.map((x) => x[key]);
+    return `${med(vals).toFixed(1)} (${Math.min(...vals).toFixed(1)})`;
+  };
+  const ratio = (key) => {
+    const v = med(viteRuns.map((x) => x[key]));
+    const b = med(bloodRuns.map((x) => x[key]));
+    return b > 0 ? `${(v / b).toFixed(2)}x` : "n/a";
+  };
+  console.log(`Rounds: ${rounds} (alternating order), median load avg: ${med(loads).toFixed(1)}`);
+  console.log("\n| Metric | Real Vite 8.4.5 med (min) | blood-vite (native) med (min) | Speedup / Ratio |");
   console.log("|---|---:|---:|---:|");
-  console.log(`| Cold boot -> first SSR 200 (ms) | ${fmt(viteRes.coldBootSsrMs)} | ${fmt(bloodRes.coldBootSsrMs)} | ${ratio(viteRes.coldBootSsrMs, bloodRes.coldBootSsrMs)} |`);
-  console.log(`| Warm boot -> first SSR 200 (ms) | ${fmt(viteRes.warmBootSsrMs)} | ${fmt(bloodRes.warmBootSsrMs)} | ${ratio(viteRes.warmBootSsrMs, bloodRes.warmBootSsrMs)} |`);
-  console.log(`| Chromium render + hydration + RPC (ms) | ${fmt(viteRes.chromiumRenderAndRpcMs)} | ${fmt(bloodRes.chromiumRenderAndRpcMs)} | ${ratio(viteRes.chromiumRenderAndRpcMs, bloodRes.chromiumRenderAndRpcMs)} |`);
-  console.log(`| TSX HMR edit -> DOM update (ms) | ${fmt(viteRes.tsxHmrMs)} | ${fmt(bloodRes.tsxHmrMs)} | ${ratio(viteRes.tsxHmrMs, bloodRes.tsxHmrMs)} |`);
-  console.log(`| CSS HMR edit -> style update (ms) | ${fmt(viteRes.cssHmrMs)} | ${fmt(bloodRes.cssHmrMs)} | ${ratio(viteRes.cssHmrMs, bloodRes.cssHmrMs)} |`);
-  console.log(`| Process-tree RSS after workload (MB) | ${fmt(viteRes.peakRssMb)} | ${fmt(bloodRes.peakRssMb)} | ${ratio(viteRes.peakRssMb, bloodRes.peakRssMb)} |`);
+  console.log(`| Cold boot -> first SSR 200 (ms) | ${fmtPair(viteRuns, "coldBootSsrMs")} | ${fmtPair(bloodRuns, "coldBootSsrMs")} | ${ratio("coldBootSsrMs")} |`);
+  console.log(`| Warm boot -> first SSR 200 (ms) | ${fmtPair(viteRuns, "warmBootSsrMs")} | ${fmtPair(bloodRuns, "warmBootSsrMs")} | ${ratio("warmBootSsrMs")} |`);
+  console.log(`| Chromium render + hydration + RPC (ms) | ${fmtPair(viteRuns, "chromiumRenderAndRpcMs")} | ${fmtPair(bloodRuns, "chromiumRenderAndRpcMs")} | ${ratio("chromiumRenderAndRpcMs")} |`);
+  console.log(`| TSX HMR edit -> DOM update (ms) | ${fmtPair(viteRuns, "tsxHmrMs")} | ${fmtPair(bloodRuns, "tsxHmrMs")} | ${ratio("tsxHmrMs")} |`);
+  console.log(`| CSS HMR edit -> style update (ms) | ${fmtPair(viteRuns, "cssHmrMs")} | ${fmtPair(bloodRuns, "cssHmrMs")} | ${ratio("cssHmrMs")} |`);
+  console.log(`| Process-tree RSS after workload (MB) | ${fmtPair(viteRuns, "peakRssMb")} | ${fmtPair(bloodRuns, "peakRssMb")} | ${ratio("peakRssMb")} |`);
 }
 
 async function main() {

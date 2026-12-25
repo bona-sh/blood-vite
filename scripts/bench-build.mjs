@@ -270,15 +270,26 @@ for (const size of SIZES) {
   const viteWall = [];
   const viteRss = [];
   for (let r = 0; r < ROUNDS; r++) {
-    fs.rmSync(path.join(bloodDir, "dist"), { recursive: true, force: true });
-    const b = await measureBuild(bloodBin, ["build"], bloodDir, { BLOOD_VITE_ENGINE: "native" });
-    bloodWall.push(b.wallMs);
-    bloodRss.push(b.peakRssMb);
-
-    fs.rmSync(path.join(viteDir, "dist"), { recursive: true, force: true });
-    const v = await measureBuild(viteBin, ["build"], viteDir);
-    viteWall.push(v.wallMs);
-    viteRss.push(v.peakRssMb);
+    const runBlood = async () => {
+      fs.rmSync(path.join(bloodDir, "dist"), { recursive: true, force: true });
+      const b = await measureBuild(bloodBin, ["build"], bloodDir, { BLOOD_VITE_ENGINE: "native" });
+      bloodWall.push(b.wallMs);
+      bloodRss.push(b.peakRssMb);
+    };
+    const runVite = async () => {
+      fs.rmSync(path.join(viteDir, "dist"), { recursive: true, force: true });
+      const v = await measureBuild(viteBin, ["build"], viteDir);
+      viteWall.push(v.wallMs);
+      viteRss.push(v.peakRssMb);
+    };
+    // Alternate order each round to avoid order bias.
+    if (r % 2 === 0) {
+      await runBlood();
+      await runVite();
+    } else {
+      await runVite();
+      await runBlood();
+    }
   }
 
   // Verify the built output renders cleanly in headless Chromium via native `blood-vite preview`!

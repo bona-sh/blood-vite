@@ -71,6 +71,15 @@ jobs:
           node test/conformance/run.mjs --native
           node test/transform/run.mjs --native
           node test/react.test.mjs
+          node test/preact.test.mjs
+          node test/solid.test.mjs
+          node test/vue.test.mjs
+          node test/svelte.test.mjs
+          node test/sass.test.mjs
+          node test/tailwind.test.mjs
+          node test/build-preview.test.mjs
+          node test/tanstack/routes-parity.mjs
+          node test/tanstack/oracle.mjs
           node test/projects.test.mjs
           node native/fixtures/handover.mjs
           npm install --prefix "$RUNNER_TEMP/workerd" --no-audit --no-fund workerd

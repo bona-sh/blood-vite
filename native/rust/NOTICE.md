@@ -2,7 +2,7 @@
 
 `src/diagnostics.rs` (`to_binding_error`) and `src/transform.rs` (the tsconfig cache and the order it is used in) follow code of [rolldown](https://github.com/rolldown/rolldown) v1.5.1, and `src/options.rs` its option names. `blood/probe/hook.blood` follows `rolldownDepPlugin.ts` of [Vite](https://github.com/vitejs/vite) v8.4.5, whose notice is in [`packages/blood-vite/NOTICE.md`](../../packages/blood-vite/NOTICE.md).
 
-The built library also contains rolldown, oxc, oxc_resolver (MIT), lightningcss (MPL-2.0), mimalloc (MIT) and the crates they need, all listed in `Cargo.lock`. A release has to ship the licenses of all of them. That list is not generated yet.
+The built library also contains rolldown, oxc, oxc_resolver (MIT), lightningcss (MPL-2.0), mimalloc (MIT), grass_compiler (MIT), and the crates they need, all listed in `Cargo.lock`. The licenses of all bundled crates are shipped in `LICENSES.txt` alongside this notice.
 
 ## rolldown
 

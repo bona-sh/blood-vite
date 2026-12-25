@@ -10,7 +10,7 @@
 // Metrics (median across rounds, alternating server order each round):
 //   first 200   process spawn -> end of first HTTP 200 for GET /
 //   full page   process spawn -> Chromium load event + counter UI rendered (empty HTTP cache)
-//   RSS         peak resident set size of the server process tree (MB)
+//   RSS         post-load resident set size of the server process tree (MB)
 //   Node procs  count of Node processes observed in the server process tree
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -21,7 +21,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { descendants } from "../native/fixtures/harness.mjs";
 import { dependencies, hasNative, VERSION } from "../test/package.mjs";
-import { launchBrowser, prepare, VITE_VERSION } from "../test/templates/projects.mjs";
+import { cacheDir, launchBrowser, prepare, VITE_VERSION } from "../test/templates/projects.mjs";
 
 const ALL_TEMPLATES = [
   { name: "vanilla-ts", mode: "pure 0-Node" },
@@ -58,6 +58,26 @@ const selected = options.templates
     })
   : ALL_TEMPLATES;
 
+// Acquire the shared template cache lock so parallel template test runs cannot corrupt projects.
+fs.mkdirSync(cacheDir, { recursive: true });
+const lockFile = path.join(cacheDir, "lock");
+for (let waited = false; ; waited = true) {
+  try {
+    fs.writeFileSync(lockFile, String(process.pid), { flag: "wx" });
+    await sleep(100);
+    if (fs.existsSync(lockFile) && fs.readFileSync(lockFile, "utf8") === String(process.pid)) break;
+  } catch {
+    try {
+      const pid = Number(fs.readFileSync(lockFile, "utf8"));
+      if (pid) process.kill(pid, 0);
+    } catch (e) {
+      if (e.code === "ESRCH" || e.code === "ENOENT") fs.rmSync(lockFile, { force: true });
+    }
+    if (!waited) console.error("waiting for template cache lock...");
+    await sleep(500);
+  }
+}
+
 const ours = dependencies();
 const projects = {};
 for (const t of selected) {
@@ -71,6 +91,7 @@ const alive = new Set();
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "bv-bench-fw-")));
 process.on("exit", () => {
   for (const child of alive) try { process.kill(-child.pid, "SIGKILL"); } catch {}
+  try { if (fs.readFileSync(lockFile, "utf8") === String(process.pid)) fs.rmSync(lockFile, { force: true }); } catch {}
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
 });
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process.exit(130));
@@ -84,29 +105,27 @@ const get = (url) => new Promise((ok) => {
 
 /** Inspect server process tree (descendants + same process group) for RSS (MB) and Node count. */
 function inspectTree(pid) {
-  try {
-    const out = execFileSync("ps", ["-axo", "pid=,ppid=,pgid=,rss=,comm="], { encoding: "utf8" }).trim();
-    const rows = [];
-    for (const line of out.split("\n")) {
-      const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
-      if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), rss: Number(m[4]), comm: m[5] });
-    }
-    const byPid = new Map(rows.map((r) => [r.pid, r]));
-    const inTree = new Set();
-    for (const d of descendants(pid)) inTree.add(d.pid);
-    for (const r of rows) if (r.pgid === pid) inTree.add(r.pid);
-    let rssKb = 0;
-    let nodeCount = 0;
-    for (const p of inTree) {
-      const r = byPid.get(p);
-      if (!r) continue;
-      rssKb += r.rss;
-      if (path.basename(r.comm) === "node") nodeCount++;
-    }
-    return { rssMb: rssKb / 1024, nodeCount };
-  } catch {
-    return { rssMb: 0, nodeCount: 0 };
+  const out = execFileSync("ps", ["-axo", "pid=,ppid=,pgid=,rss=,comm="], { encoding: "utf8", maxBuffer: 1 << 26 }).trim();
+  const rows = [];
+  for (const line of out.split("\n")) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
+    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), rss: Number(m[4]), comm: m[5] });
   }
+  const byPid = new Map(rows.map((r) => [r.pid, r]));
+  const inTree = new Set();
+  for (const d of descendants(pid)) inTree.add(d.pid);
+  for (const r of rows) if (r.pgid === pid) inTree.add(r.pid);
+  if (inTree.size === 0) throw new Error(`inspectTree: server process ${pid} not found in ps output`);
+  let rssKb = 0;
+  let nodeCount = 0;
+  for (const p of inTree) {
+    const r = byPid.get(p);
+    if (!r) continue;
+    rssKb += r.rss;
+    if (path.basename(r.comm) === "node") nodeCount++;
+  }
+  if (rssKb === 0) throw new Error(`inspectTree: measured 0 KB RSS for server process ${pid}`);
+  return { rssMb: rssKb / 1024, nodeCount };
 }
 
 const clearCaches = (dir) => {
@@ -240,7 +259,7 @@ const maxOf = (runs, key) => Math.max(...runs.map((r) => r[key]));
 console.log(`${os.cpus()[0].model}, ${os.cpus().length} cores, ${os.type()} ${os.release()}, Node ${process.version}. ${ROUNDS} rounds per template, load average ${median(load).toFixed(1)}.\n`);
 
 console.log("### Warm (disk caches populated)\n");
-console.log(`| Template | Native architecture | blood-vite first 200 | Vite ${VITE_VERSION} first 200 | blood-vite full page | Vite ${VITE_VERSION} full page | blood-vite RSS | Vite ${VITE_VERSION} RSS | Warm Node procs |`);
+console.log(`| Template | Native architecture | blood-vite first 200 | Vite ${VITE_VERSION} first 200 | blood-vite full page | Vite ${VITE_VERSION} full page | blood-vite RSS (post-load) | Vite ${VITE_VERSION} RSS (post-load) | Warm Node procs |`);
 console.log("|---|---|---:|---:|---:|---:|---:|---:|:---:|");
 for (const { name: t, mode } of selected) {
   const b = allResults[t]["blood-vite"].warm;
@@ -249,7 +268,7 @@ for (const { name: t, mode } of selected) {
 }
 
 console.log("\n### Cold (dep + framework caches cleared)\n");
-console.log(`| Template | Native architecture | blood-vite first 200 | Vite ${VITE_VERSION} first 200 | blood-vite full page | Vite ${VITE_VERSION} full page | blood-vite RSS | Vite ${VITE_VERSION} RSS | Cold Node procs |`);
+console.log(`| Template | Native architecture | blood-vite first 200 | Vite ${VITE_VERSION} first 200 | blood-vite full page | Vite ${VITE_VERSION} full page | blood-vite RSS (post-load) | Vite ${VITE_VERSION} RSS (post-load) | Cold Node procs |`);
 console.log("|---|---|---:|---:|---:|---:|---:|---:|:---:|");
 for (const { name: t, mode } of selected) {
   const b = allResults[t]["blood-vite"].cold;
