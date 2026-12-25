@@ -28,7 +28,7 @@ jobs:
     needs: native
     strategy:
       matrix:
-        os: [blacksmith-4vcpu-ubuntu-2404, blacksmith-6vcpu-macos-latest]
+        os: [blacksmith-4vcpu-ubuntu-2404, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
